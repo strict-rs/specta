@@ -28,3 +28,19 @@ node_modules
 
 # insta pending snapshots — review with `cargo insta`, never commit
 *.snap.new
+/target/
+**/*.rmeta
+cov/
+/report/
+/metrics/
+/mutants.out/
+/mutants.out.old/
+**/*.bk
+Cargo.lock
+.idea/
+.vscode/
+*.swp
+*.swo
+Thumbs.db
+.envrc
+.direnv/

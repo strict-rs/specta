@@ -5,7 +5,7 @@ version = "0.0.3"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta-java/latest/specta-java"
 keywords = ["specta", "java", "typesafe", "codegen"]
 categories = ["development-tools", "compilers"]

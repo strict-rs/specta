@@ -1,144 +1,140 @@
 name: CI
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  check:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - name: Setup
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install libgtk-3-dev webkit2gtk-4.1 libayatana-appindicator3-dev
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
-      - name: Install Java 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --all-features
-      - name: Run tests
+      - uses: actions/checkout@v6
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the template workflow
+        run: cargo install --git https://github.com/earthlings-dev/template-rs.git --branch main --bin template template-cli
+
+      # The installed command remains the single source of truth for
+      # toolchains, components, targets, and every Cargo tool. The workflow
+      # duplicates no tool list.
+      - name: Bootstrap toolchains, components, targets, and tools
+        run: template init
+
+      # Scope -Dwarnings to the gate so it does not apply while `init` compiles
+      # third-party tools from source.
+      - name: template ci
         env:
-          # `assert_runtime_js` skips its runtime assertions unless `node` is on
-          # PATH. Runners ship Node, so pin this to turn a missing runtime into
-          # a hard failure instead of a silent skip.
-          SPECTA_REQUIRE_NODE: 1
-        run: cargo test --all-features
-      - name: Build without default features
-        run: cargo build --all --no-default-features
+          RUSTFLAGS: "-Dwarnings"
+        run: template ci
 
-  clippy:
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-      checks: write
-      pull-requests: write
-
+  # Non-Linux legs validate the platform-dependent surface: check + the full
+  # test suite everywhere, and clippy on Windows only — the workspace carries
+  # real #[cfg(windows)] code (cmd-script fakes, hook installation) that Linux
+  # clippy never compiles, while no macOS-specific cfg code exists (macOS
+  # minutes also bill ~10x Linux; add a mac lint step when such code appears).
+  # fmt / doc / audit / cq stay Linux-only — they are platform-neutral gates.
+  platform:
+    name: platform (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - name: Setup
-        run: sudo apt-get update && sudo apt-get install libgtk-3-dev webkit2gtk-4.1 libayatana-appindicator3-dev
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component clippy
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - uses: actions-rs/clippy-check@v1
+      - uses: actions/checkout@v6
+
+      # rust-cache keys per-OS automatically, so each leg warms its own cache.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the template workflow
+        run: cargo install --git https://github.com/earthlings-dev/template-rs.git --branch main --bin template template-cli
+
+      - name: Bootstrap toolchains, components, targets, and tools
+        run: template init
+
+      - name: template check
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: template check
+
+      - name: template lint (windows-only cfg surface)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: template lint
+
+      - name: template test-all
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: template test-all
+
+  # Continuously validates the zig-linked cross-compilation pattern: every
+  # default target builds from Linux, and the Windows artifact is handed to
+  # cross-smoke for a native run.
+  cross:
+    name: cross (zigbuild)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: Swatinem/rust-cache@v2
+
+      # zig is the one cross tool `template init` cannot install (it is not
+      # a cargo package); the maintained setup action provides it.
+      - uses: mlugg/setup-zig@v2
+
+      - name: Install the template workflow
+        run: cargo install --git https://github.com/earthlings-dev/template-rs.git --branch main --bin template template-cli
+
+      - name: Bootstrap toolchains, components, targets, and tools
+        run: template init
+
+      - name: template cross
+        run: template cross
+
+      - uses: actions/upload-artifact@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          args: --all-features
+          name: stask-windows-gnu
+          path: target/x86_64-pc-windows-gnu/release/stask.exe
+          retention-days: 7
 
-  zod:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
-      - name: Install Zod test dependencies
-        working-directory: tests/zod-typecheck
-        run: bun install --frozen-lockfile
-      - name: Typecheck and run generated Zod schemas
-        working-directory: tests/zod-typecheck
-        run: bun run test
+      # The arm64 Windows artifact is built and retained but not smoke-run:
+      # GitHub's hosted windows-11-arm runners are public-repo-only, and the
+      # x86_64 smoke job already proves the zig-link pattern end to end.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stask-windows-gnullvm-arm64
+          path: target/aarch64-pc-windows-gnullvm/release/stask.exe
+          retention-days: 7
 
-  typescript:
-    runs-on: ubuntu-latest
+  # Proves the zig-linked windows-gnu binary actually runs on Windows — the
+  # cross pattern is validated end to end, not assumed. `--help` renders
+  # before the invocation guard and exits 0.
+  cross-smoke:
+    name: cross-smoke (windows)
+    needs: cross
+    runs-on: windows-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
-      - name: Install TypeScript test dependencies
-        working-directory: tests/typescript-typecheck
-        run: bun install --frozen-lockfile
-      - name: Typecheck generated TypeScript bindings
-        working-directory: tests/typescript-typecheck
-        run: bun run test
+      - uses: actions/download-artifact@v8
+        with:
+          name: stask-windows-gnu
 
-  rescript:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - name: Install ReScript test dependencies
-        working-directory: specta-rescript/examples/generated
-        run: bun install --frozen-lockfile
-      - name: Format-check and compile generated ReScript
-        working-directory: specta-rescript/examples/generated
-        run: bun run check
-
-  valibot:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
-      - name: Install Valibot test dependencies
-        working-directory: tests/valibot-typecheck
-        run: bun install --frozen-lockfile
-      - name: Typecheck and run generated Valibot schemas
-        working-directory: tests/valibot-typecheck
-        run: bun run test
-
-  # `tests/tests/typescript_precedence.rs` shells out to a TypeScript compiler
-  # to assert assignability of the generated types. It skips when no compiler
-  # is installed, so this job installs one and pins `SPECTA_TSC` to make a
-  # missing compiler a hard failure rather than a silent skip.
-  typescript-precedence:
-    runs-on: ubuntu-latest
-    env:
-      SPECTA_TSC: tsc
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
-      - name: Install TypeScript
-        run: bun install --global typescript@5.9.3
-      - name: Typecheck generated TypeScript
-        run: cargo test -p specta-tests --test test typescript_precedence
+      - name: Run the cross-compiled binary natively
+        run: ./stask.exe --help

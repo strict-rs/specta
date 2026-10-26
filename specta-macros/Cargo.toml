@@ -5,7 +5,7 @@ version = "2.0.0-rc.27"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
@@ -26,15 +26,7 @@ DO_NOT_USE_function = ["syn/full"]
 workspace = true
 
 [dependencies]
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "2", default-features = false, features = [
-  "clone-impls",
-  "derive",
-  "parsing",
-  "printing",
-  "proc-macro",
-  "visit",
-  "visit-mut",
-] }
-Inflector = { version = "0.11", default-features = false }
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true, default-features = false }
+Inflector = { workspace = true, default-features = false }

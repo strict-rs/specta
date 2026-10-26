@@ -5,7 +5,7 @@ version = "0.0.5"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta-csharp/latest/specta-csharp"
 keywords = ["specta", "csharp", "dotnet", "typesafe"]
 categories = ["development-tools::ffi"]
@@ -21,7 +21,7 @@ workspace = true
 specta = { version = "=2.0.0-rc.27", path = "../specta" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
+rustix = { workspace = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

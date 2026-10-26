@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-specta-util = { path = "../../specta-util", features = ["serde"] }
+specta-util = { workspace = true, features = ["serde"] }

@@ -5,7 +5,7 @@ version = "0.0.5"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta-go/latest/specta-go"
 keywords = ["async", "specta", "rspc", "go", "typesafe"]
 categories = ["web-programming", "asynchronous"]
@@ -20,8 +20,8 @@ workspace = true
 
 [dependencies]
 specta = { version = "=2.0.0-rc.27", path = "../specta" }
-unicode-general-category = "1.1.0"
+unicode-general-category = { workspace = true }
 
 [dev-dependencies]
 specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "collect"] }
-specta_serde = { package = "specta-serde", version = "=0.0.14", path = "../specta-serde" }
+specta_serde = { workspace = true }

@@ -5,7 +5,7 @@ version = "0.0.5"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta-jsonschema/latest/specta-jsonschema"
 keywords = ["async", "specta", "rspc", "jsonschema", "typesafe"]
 categories = ["web-programming", "asynchronous"]
@@ -29,7 +29,7 @@ thiserror = "2"
 
 [dev-dependencies]
 specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../specta-serde" }
-specta-util = { path = "../specta-util", features = ["serde"] }
+specta-serde = { path = "../specta-serde" , version = "0.0.14" }
+specta-util = { workspace = true, features = ["serde"] }
 insta = { version = "1", features = ["json"] }
-jsonschema = { version = "0.46.4", default-features = false }
+jsonschema = { version = "0.60.1", default-features = false }

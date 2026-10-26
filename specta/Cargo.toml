@@ -6,7 +6,7 @@ authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
 include = ["/src", "/examples", "/build.rs", "/LICENCE", "/README.md"]
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
@@ -108,10 +108,9 @@ geojson = ["dep:geojson", "serde_json"]
 workspace = true
 
 [dependencies]
-specta-macros = { version = "=2.0.0-rc.27", optional = true, path = "../specta-macros" }
-paste = { version = "1", optional = true }
-
-small_ctor = { version = "0.1.2", optional = true }
+specta-macros = { workspace = true, optional = true }
+paste = { workspace = true, optional = true }
+small_ctor = { workspace = true, optional = true }
 
 # TODO: To be deprecated
 serde_json = { version = "1", optional = true, default-features = false, features = ["std"] }
@@ -121,47 +120,37 @@ ulid = { version = "3", optional = true, default-features = false, features = []
 uuid = { version = "1", optional = true, default-features = false, features = [
 ] } # TODO: Downgraded for Bevy (argh)
 chrono = { version = "0.4", optional = true, default-features = false, features = ["clock"] }
-time = { version = "0.3", optional = true, default-features = false, features = [] }
-bigdecimal = { version = "0.4", optional = true, default-features = false, features = [] }
-rust_decimal = { version = "1", optional = true, default-features = false, features = [] }
-indexmap = { version = "2", optional = true, default-features = false, features = [
-  "std",
-] } # TODO: Don't require `std`
-ordered-float = { version = ">=3, <6", optional = true, default-features = false }
-heapless = { version = ">=0.7, <0.10", optional = true, default-features = false, features = [] }
-semver = { version = "1", optional = true, default-features = false, features = [] }
-smol_str = { version = "0.3", optional = true, default-features = false, features = [] }
-arrayvec = { version = ">=0.6, <0.8", optional = true, default-features = false, features = [] }
-smallvec = { version = "1", optional = true, default-features = false, features = [] }
-ipnetwork = { version = "0.21", optional = true, default-features = false, features = [] }
-mac_address = { version = "1", optional = true, default-features = false, features = [] }
-bit-vec = { version = "0.10", optional = true, default-features = false, features = [] }
-bson = { version = "3", optional = true, default-features = false, features = ["compat-3-0-0"] }
-bytes = { version = "1", optional = true, default-features = false, features = [] }
-uhlc = { version = "0.9", optional = true, default-features = false, features = [] }
-bytesize = { version = "2", optional = true, default-features = false, features = [] }
-glam = { version = "0.34", optional = true, default-features = false, features = ["std", "all-types"] }
-tokio = { version = "1", optional = true, default-features = false, features = ["sync"] }
-url = { version = "2", optional = true, default-features = false }
+time = { workspace = true, optional = true, default-features = false }
+bigdecimal = { workspace = true, optional = true, default-features = false }
+rust_decimal = { workspace = true, optional = true, default-features = false }
+indexmap = { workspace = true, optional = true, default-features = false } # TODO: Don't require `std`
+ordered-float = { workspace = true, optional = true, default-features = false }
+heapless = { workspace = true, optional = true, default-features = false }
+semver = { workspace = true, optional = true, default-features = false }
+smol_str = { workspace = true, optional = true, default-features = false }
+arrayvec = { workspace = true, optional = true, default-features = false }
+smallvec = { workspace = true, optional = true, default-features = false }
+ipnetwork = { workspace = true, optional = true, default-features = false }
+mac_address = { workspace = true, optional = true, default-features = false }
+bit-vec = { workspace = true, optional = true, default-features = false }
+bson = { workspace = true, optional = true, default-features = false }
+bytes = { workspace = true, optional = true, default-features = false }
+uhlc = { workspace = true, optional = true, default-features = false }
+bytesize = { workspace = true, optional = true, default-features = false }
+glam = { workspace = true, optional = true, default-features = false }
+tokio = { workspace = true, optional = true, default-features = false }
+url = { workspace = true, optional = true, default-features = false }
 either = { version = "1", optional = true, default-features = false }
-error-stack = { version = "0.8", optional = true, default-features = false }
-bevy_ecs = { version = "0.20", optional = true, default-features = false, features = ["std"] }
-bevy_input = { version = "0.20", optional = true, default-features = false, features = [
-  "std",
-  "bevy_reflect",
-  "keyboard",
-  "mouse",
-  "touch",
-  "gestures",
-  "gamepad",
-] }
-jiff = { version = "0.2", optional = true, default-features = false }
-camino = { version = "1", optional = true, default-features = false }
-geojson = { version = "1.0", optional = true, default-features = false }
+error-stack = { workspace = true, optional = true, default-features = false }
+bevy_ecs = { workspace = true, optional = true, default-features = false }
+bevy_input = { workspace = true, optional = true, default-features = false }
+jiff = { workspace = true, optional = true, default-features = false }
+camino = { workspace = true, optional = true, default-features = false }
+geojson = { workspace = true, optional = true, default-features = false }
 
 [build-dependencies]
-rustc_version = "0.4.1"
+rustc_version = { workspace = true }
 
 [dev-dependencies]
-specta-serde = { path = "../specta-serde" }
-specta-typescript = { path = "../specta-typescript" }
+specta-serde = { path = "../specta-serde" , version = "0.0.14" }
+specta-typescript = { path = "../specta-typescript" , version = "0.0.14" }

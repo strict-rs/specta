@@ -1,3 +1,5 @@
+<!-- Do not edit; generated file. -->
+
 <div align="center">
     <img height="150" src=".github/logo.png" alt="Specta Logo"></img>
     <h1>Specta</h1>

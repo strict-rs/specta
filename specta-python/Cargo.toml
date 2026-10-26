@@ -5,7 +5,7 @@ version = "0.0.3"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta-python/latest/specta-python"
 keywords = ["specta", "python", "typesafe", "typing", "codegen"]
 categories = ["development-tools"]
@@ -24,10 +24,10 @@ serde = ["dep:serde"]
 [dependencies]
 specta = { version = "=2.0.0-rc.27", path = "../specta" }
 serde = { version = "1", default-features = false, optional = true }
-unicode-ident = "1"
-unicode-normalization = "0.1"
+unicode-ident = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
 specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../specta-serde" }
+specta-serde = { path = "../specta-serde" , version = "0.0.14" }

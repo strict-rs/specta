@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-specta = { path = "../../specta", features = ["derive"] }
-specta-typescript = { path = "../../specta-typescript" }
-specta-serde = { path = "../../specta-serde" }
+specta = { path = "../../specta", features = ["derive"] , version = "2.0.0-rc.27" }
+specta-typescript = { path = "../../specta-typescript" , version = "0.0.14" }
+specta-serde = { path = "../../specta-serde" , version = "0.0.14" }
 serde = { version = "1", features = ["derive"] }

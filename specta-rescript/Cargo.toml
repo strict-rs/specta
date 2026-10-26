@@ -5,7 +5,7 @@ version = "0.0.2"
 authors = ["Rory Finnegan <rory@rofinn.dev>", "Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+repository = { workspace = true }
 documentation = "https://docs.rs/specta-rescript/latest/specta-rescript"
 keywords = ["specta", "rescript", "typesafe"]
 categories = ["web-programming"]
