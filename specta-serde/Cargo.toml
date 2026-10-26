@@ -3,12 +3,13 @@ name = "specta-serde"
 description = "Serde support for Specta"
 version = "0.0.14"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-serde/latest/specta-serde"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
+rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]

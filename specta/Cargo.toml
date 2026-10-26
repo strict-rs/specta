@@ -3,7 +3,7 @@ name = "specta"
 description = "Easily export your Rust types to other languages"
 version = "2.0.0-rc.27"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 include = ["/src", "/examples", "/build.rs", "/LICENCE", "/README.md"]
 repository = { workspace = true }
@@ -11,6 +11,7 @@ documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
 readme = "../README.md"
+rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]

@@ -3,13 +3,14 @@ name = "specta-python"
 description = "Export your Rust types to Python"
 version = "0.0.3"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-python/latest/specta-python"
 keywords = ["specta", "python", "typesafe", "typing", "codegen"]
 categories = ["development-tools"]
 readme = "README.md"
+rust-version = { workspace = true }
 
 [package.metadata."docs.rs"]
 all-features = true

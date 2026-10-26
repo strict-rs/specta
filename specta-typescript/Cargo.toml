@@ -3,13 +3,14 @@ name = "specta-typescript"
 description = "Export your Rust types to TypeScript"
 version = "0.0.14"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-typescript/latest/specta-typescript"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
 readme = "../README.md"
+rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]

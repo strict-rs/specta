@@ -3,13 +3,14 @@ name = "specta-go"
 description = "Export your Rust types to Go"
 version = "0.0.5"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-go/latest/specta-go"
 keywords = ["async", "specta", "rspc", "go", "typesafe"]
 categories = ["web-programming", "asynchronous"]
 readme = "../README.md"
+rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]

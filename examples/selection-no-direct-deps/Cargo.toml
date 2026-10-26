@@ -1,8 +1,9 @@
 [package]
 name = "selection-no-direct-deps"
 version = "0.0.0"
-edition = "2024"
+edition = { workspace = true }
 publish = false
+rust-version = { workspace = true }
 
 [dependencies]
 specta-util = { workspace = true, features = ["serde"] }

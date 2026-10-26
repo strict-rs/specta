@@ -1,8 +1,9 @@
 [package]
 name = "example-basic-ts"
 version = "0.0.0"
-edition = "2024"
+edition = { workspace = true }
 publish = false
+rust-version = { workspace = true }
 
 [dependencies]
 specta = { path = "../../specta", features = ["derive"] , version = "2.0.0-rc.27" }

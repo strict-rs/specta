@@ -3,13 +3,14 @@ name = "specta-openapi"
 description = "Export your Rust types to OpenAPI"
 version = "0.0.5"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-openapi/latest/specta-openapi"
 keywords = ["async", "specta", "rspc", "openapi", "typesafe"]
 categories = ["web-programming", "asynchronous"]
 readme = "../README.md"
+rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]

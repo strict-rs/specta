@@ -1,6 +1,6 @@
 [workspace]
 members = ["specta", "specta-*", "tests", "examples/*", "stask"]
-resolver = "2"
+resolver = "3"
 
 [workspace.lints.rust]
 unsafe_code = { level = "warn", priority = -1 } # ctor requires unsafe but is an optional feature
@@ -88,7 +88,7 @@ jiff = { version = "0.2", default-features = false }
 mac_address = { version = "1", default-features = false}
 ordered-float = { version = ">=3, <6", default-features = false }
 paste = { version = "1"}
-proc-macro2 = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
 rust_decimal = { version = "1", default-features = false}
 rustc_version = "0.4.1"
@@ -130,6 +130,7 @@ unicode-ident = "1"
 unicode-normalization = "0.1"
 url = { version = "2", default-features = false }
 wasm-bindgen = "0.2.129"
+jsonschema = { version = "0.60.1", default-features = false }
 [workspace.package]
 repository = "https://github.com/specta-rs/specta"
 authors = ["Takumi Shimada <hello@takumi.earth>"]
@@ -138,3 +139,4 @@ license-file = "LICENSE"
 publish = false
 readme = "README.md"
 version = "0.1.0"
+rust-version = "1.99.1"

@@ -1,9 +1,10 @@
 [package]
 name = "specta-tests"
 version = "0.0.0"
-edition = "2024"
+edition = { workspace = true }
 publish = false
 autotests = false
+rust-version = { workspace = true }
 
 [[test]]
 name = "test"
@@ -56,4 +57,4 @@ uhlc = { workspace = true, default-features = false }
 bit-vec = { workspace = true, features = ["serde"] , default-features = false }
 
 [dev-dependencies]
-jsonschema = { version = "0.60.1", default-features = false, features = ["resolve-file"] }
+jsonschema = { workspace = true, features = ["resolve-file"] , default-features = false }

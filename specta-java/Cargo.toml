@@ -3,13 +3,14 @@ name = "specta-java"
 description = "Export your Rust types to Java"
 version = "0.0.3"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-java/latest/specta-java"
 keywords = ["specta", "java", "typesafe", "codegen"]
 categories = ["development-tools", "compilers"]
 readme = "README.md"
+rust-version = { workspace = true }
 
 [package.metadata."docs.rs"]
 all-features = true

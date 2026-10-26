@@ -3,13 +3,14 @@ name = "specta-csharp"
 description = "Export your Rust types to C#"
 version = "0.0.5"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-csharp/latest/specta-csharp"
 keywords = ["specta", "csharp", "dotnet", "typesafe"]
 categories = ["development-tools::ffi"]
 readme = "../README.md"
+rust-version = { workspace = true }
 
 [package.metadata."docs.rs"]
 all-features = true

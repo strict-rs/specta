@@ -3,12 +3,13 @@ name = "specta-swift"
 description = "Export your Rust types to Swift"
 version = "0.0.5"
 authors = ["Jamie Pine <hello@jamiepine.com>", "Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+edition = { workspace = true }
 license = "MIT"
 repository = { workspace = true }
 documentation = "https://docs.rs/specta-swift/latest/specta-swift"
 keywords = ["async", "specta", "rspc", "swift", "typesafe"]
 categories = ["web-programming", "asynchronous"]
+rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
