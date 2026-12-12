@@ -65,8 +65,9 @@ pub use types::{types, types_phased};
 pub use utils::fs_to_string;
 
 #[test]
-fn compile_errors() {
-    let t = trybuild::TestCases::new();
-    t.compile_fail("tests/macro/associated_items.rs");
-    t.compile_fail("tests/macro/compile_error.rs");
+fn compile_errors() -> Result<(), trybuild::TryBuildError> {
+    let mut cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/macro/associated_items.rs");
+    cases.compile_fail("tests/macro/compile_error.rs");
+    cases.run()
 }

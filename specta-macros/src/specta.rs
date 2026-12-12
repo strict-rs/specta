@@ -106,7 +106,7 @@ pub fn attribute(
     let wrapper = format_fn_wrapper(&function.sig.ident);
 
     // While using wasm_bindgen and Specta is rare, this should make the DX nicer.
-    if function.sig.unsafety.is_some()
+    if matches!(function.sig.safety, syn::Safety::Unsafe(_))
         && function
             .sig
             .ident

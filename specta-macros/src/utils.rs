@@ -111,6 +111,7 @@ impl Attribute {
     pub fn parse_type(&self) -> Result<Type> {
         match &self.value {
             Some(AttributeValue::Path(path)) => Ok(Type::Path(TypePath {
+                attrs: Vec::new(),
                 qself: None,
                 path: path.clone(),
             })),

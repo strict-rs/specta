@@ -31,7 +31,7 @@ struct LegacyImpls {
     chrono_naive_date: chrono::NaiveDate,
     chrono_naive_time: chrono::NaiveTime,
     chrono_duration: chrono::Duration,
-    chrono_date: chrono::Date<chrono::Utc>,
+    chrono_date: chrono::DateTime<chrono::FixedOffset>,
     chrono_datetime: chrono::DateTime<chrono::Utc>,
     chrono_fixed_offset: chrono::FixedOffset,
     chrono_utc: chrono::Utc,

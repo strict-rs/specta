@@ -37,9 +37,9 @@ function = ["specta-macros?/DO_NOT_USE_function", "dep:paste"]
 
 #! Compatibility
 ## Support for [serde-json](https://github.com/serde-rs/json)
-serde_json = ["dep:serde_json"]
+serde_json = ["dep:serde_json", "std"]
 ## Support for [serde_yaml](https://github.com/dtolnay/serde-yaml)
-serde_yaml = ["dep:serde_yaml"]
+serde_yaml = ["dep:serde_yaml", "std"]
 ## Support for [toml](https://github.com/toml-rs/toml)
 toml = ["dep:toml", "std"]
 
@@ -79,7 +79,7 @@ mac_address = ["dep:mac_address"]
 ## [bit-vec](https://docs.rs/bit-vec) crate
 bit-vec = ["dep:bit-vec"]
 ## [bson](https://docs.rs/bson) crate
-bson = ["dep:bson"]
+bson = ["dep:bson", "std"]
 ## [bytes](https://docs.rs/bytes) crate
 bytes = ["dep:bytes"]
 ## [uhlc](https://docs.rs/uhlc) crate
@@ -91,7 +91,7 @@ glam = ["dep:glam"]
 ## [tokio](https://docs.rs/tokio) crate
 tokio = ["dep:tokio"]
 ## [url](https://docs.rs/url) crate
-url = ["dep:url"]
+url = ["dep:url", "std"]
 ## [either](https://docs.rs/either) crate
 either = ["dep:either"]
 ## [error-stack](https://docs.rs/error-stack) crate
@@ -99,7 +99,7 @@ error-stack = ["dep:error-stack"]
 # [bevy_ecs](https://docs.rs/bevy_ecs) crate
 bevy_ecs = ["dep:bevy_ecs"]
 # [bevy_input](https://docs.rs/bevy_input) crate
-bevy_input = ["dep:bevy_input", "dep:bevy_ecs", "dep:glam", "smol_str"]
+bevy_input = ["dep:bevy_input", "bevy_ecs", "dep:glam", "smol_str"]
 # [camino](https://docs.rs/camino) crate
 camino = ["dep:camino"]
 ## [geojson](https://docs.rs/geojson) crate
@@ -116,11 +116,11 @@ small_ctor = { workspace = true, optional = true }
 # TODO: To be deprecated
 serde_json = { version = "1", optional = true, default-features = false, features = ["std"] }
 serde_yaml = { version = "0.9", optional = true, default-features = false, features = [] }
-toml = { version = "1.1", optional = true, default-features = false, features = ["serde"] }
+toml = { version = "1.2", optional = true, default-features = false, features = ["serde"] }
 ulid = { version = "3", optional = true, default-features = false, features = [] }
 uuid = { version = "1", optional = true, default-features = false, features = [
 ] } # TODO: Downgraded for Bevy (argh)
-chrono = { version = "0.4", optional = true, default-features = false, features = ["clock"] }
+chrono = { workspace = true, optional = true, features = ["clock"] }
 time = { workspace = true, optional = true, default-features = false }
 bigdecimal = { workspace = true, optional = true, default-features = false }
 rust_decimal = { workspace = true, optional = true, default-features = false }

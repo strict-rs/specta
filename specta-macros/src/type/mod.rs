@@ -272,7 +272,7 @@ pub fn derive(input: proc_macro::TokenStream) -> syn::Result<proc_macro::TokenSt
 
         let default = match (&t.default, skip_default) {
             (_, true) | (None, false) => quote!(None),
-            (Some(default), false) => {
+            (Some((_, default)), false) => {
                 // A default may reference another parameter (`U = T`), so
                 // resolve it with the same placeholder rewriting.
                 let resolve =

@@ -47,6 +47,27 @@ fn assert_variable_list<T: Type>(element: Primitive) {
     assert_eq!(list.ty.as_ref(), &DataType::Primitive(element));
 }
 
+/// Offsets and named time zones both travel as strings in the exported data model.
+#[test]
+fn offset_and_zoned_datetimes_use_string_wire_types()
+-> Result<(), strict_test_support::PredicateFailure<[DataType; 2]>> {
+    let mut types = Types::default();
+    let definitions = [
+        chrono::DateTime::<chrono::FixedOffset>::definition(&mut types),
+        jiff::ZonedDateTime::definition(&mut types),
+    ];
+    strict_test_support::ensure_that(
+        definitions,
+        "date-time types must inline to strings without exposing their internal fields",
+        |observed| {
+            observed
+                .iter()
+                .all(|dt| inline_data_type(dt) == &DataType::Primitive(Primitive::str))
+        },
+    )
+    .map(drop)
+}
+
 #[test]
 fn nested_passthrough_wrappers_use_concrete_generics() {
     let mut types = Types::default();

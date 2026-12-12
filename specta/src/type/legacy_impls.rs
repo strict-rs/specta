@@ -404,7 +404,6 @@ impl_ndt!(
 
 #[cfg(feature = "chrono")]
 #[cfg_attr(docsrs, doc(cfg(feature = "chrono")))]
-#[allow(deprecated)]
 const _: () = {
     impl_ndt!(
         chrono::NaiveDateTime as str = inline;
@@ -416,7 +415,6 @@ const _: () = {
         chrono::Local as str = inline;
         chrono::Weekday as str = inline;
         chrono::Month as str = inline;
-        chrono::Date<T> where { T: Type + chrono::TimeZone } as str = inline;
         chrono::DateTime<T> where { T: Type + chrono::TimeZone } as str = inline;
     );
 };
@@ -439,7 +437,7 @@ impl_ndt!(
 #[cfg_attr(docsrs, doc(cfg(feature = "jiff")))]
 impl_ndt!(
     jiff::Timestamp as str = inline;
-    jiff::Zoned as str = inline;
+    jiff::ZonedDateTime as str = inline;
     jiff::SignedDuration as str = inline;
     jiff::civil::Date as str = inline;
     jiff::civil::Time as str = inline;

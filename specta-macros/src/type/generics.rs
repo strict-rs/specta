@@ -95,6 +95,7 @@ fn strip_lifetime_bounds(predicate: &syn::WherePredicate) -> Option<syn::WherePr
 
     (!bounds.is_empty()).then(|| {
         syn::WherePredicate::Type(syn::PredicateType {
+            attrs: bounded.attrs.clone(),
             lifetimes: bounded.lifetimes.clone(),
             bounded_ty: bounded.bounded_ty.clone(),
             colon_token: bounded.colon_token,
@@ -735,7 +736,9 @@ impl GenericTypeUseVisitor<'_> {
         let qualified_associated_item = qself
             .as_ref()
             .and_then(|qself| match qself.ty.as_ref() {
-                syn::Type::Path(syn::TypePath { qself: None, path }) => path.segments.first(),
+                syn::Type::Path(syn::TypePath {
+                    qself: None, path, ..
+                }) => path.segments.first(),
                 _ => None,
             })
             .is_some_and(|first| self.known_generics.contains(&first.ident.to_string()));

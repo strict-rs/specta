@@ -44,3 +44,6 @@ Cargo.lock
 Thumbs.db
 .envrc
 .direnv/
+!/Cargo.lock
+!/stask/Cargo.lock
+/stask/target/
