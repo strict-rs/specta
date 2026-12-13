@@ -29,6 +29,8 @@ pub enum Layout {
 }
 
 /// How exported schemas establish their TypeScript output types.
+///
+/// Both modes require valid Unicode for Rust strings and exactly one Unicode scalar for `char`, including map keys.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TypeAnnotations {
     /// Use the standard schema declarations, including inferred generic outputs.

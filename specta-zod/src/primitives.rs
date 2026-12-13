@@ -941,7 +941,7 @@ fn datatype(
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(p) => s.push_str(primitive_dt(p, location, exporter.type_annotations)?),
+        DataType::Primitive(p) => s.push_str(primitive_dt(*p, location)?),
         DataType::List(l) => list_dt(s, exporter, types, l, location, generics, type_render_stack)?,
         DataType::Map(m) => map_dt(s, exporter, types, m, location, generics, type_render_stack)?,
         DataType::Nullable(def) => {
@@ -1164,13 +1164,12 @@ fn intersection_member<'a>(part: &'a DataType, types: &Types) -> Result<Cow<'a, 
     Ok(Cow::Owned(resolved))
 }
 
-/// Render a primitive using the selected decoder output contract.
+/// Render the Rust primitive's wire domain in every annotation mode.
 fn primitive_dt(
-    p: &Primitive,
+    primitive: Primitive,
     location: Vec<Cow<'static, str>>,
-    annotations: TypeAnnotations,
 ) -> Result<&'static str, Error> {
-    Ok(match p {
+    Ok(match primitive {
         Primitive::I8 => "z.int().min(-128).max(127)",
         Primitive::I16 => "z.int().min(-32768).max(32767)",
         Primitive::I32 => "z.int().min(-2147483648).max(2147483647)",
@@ -1186,24 +1185,12 @@ fn primitive_dt(
         | Primitive::I128
         | Primitive::U128
         | Primitive::F128 => {
-            return Err(Error::bigint_forbidden(*p, location));
+            return Err(Error::bigint_forbidden(primitive, location));
         }
         Primitive::Bool => "z.boolean()",
-        Primitive::Str => text_schema(annotations, false),
-        Primitive::Char => text_schema(annotations, true),
+        Primitive::Str => RUST_STRING_SCHEMA,
+        Primitive::Char => RUST_CHAR_SCHEMA,
     })
-}
-
-/// Keep the standard text rendering and validate Unicode in checked output.
-const fn text_schema(annotations: TypeAnnotations, scalar: bool) -> &'static str {
-    match (annotations, scalar) {
-        (TypeAnnotations::Inferred, false) => "z.string()",
-        (TypeAnnotations::Inferred, true) => {
-            "z.string().refine((value) => [...value].length === 1)"
-        }
-        (TypeAnnotations::Explicit, false) => RUST_STRING_SCHEMA,
-        (TypeAnnotations::Explicit, true) => RUST_CHAR_SCHEMA,
-    }
 }
 
 fn list_dt(
@@ -1336,12 +1323,10 @@ fn map_key_is_finite(
 )]
 fn primitive_key_schema(
     primitive: Primitive,
-    annotations: TypeAnnotations,
     location: Vec<Cow<'static, str>>,
 ) -> Result<&'static str, Error> {
     Ok(match primitive {
-        Primitive::Str => text_schema(annotations, false),
-        Primitive::Char => text_schema(annotations, true),
+        Primitive::Str | Primitive::Char => return primitive_dt(primitive, location),
         Primitive::Bool => r#"z.enum(["true", "false"])"#,
         Primitive::I8 => {
             r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -128 && Number(value) <= 127)"
@@ -1384,11 +1369,7 @@ fn map_key_datatype(
 ) -> Result<(), Error> {
     match dt {
         DataType::Primitive(primitive) => {
-            s.push_str(primitive_key_schema(
-                *primitive,
-                exporter.type_annotations,
-                location,
-            )?);
+            s.push_str(primitive_key_schema(*primitive, location)?);
         }
         DataType::Struct(strct) => {
             let Some(field) = map_keys::newtype_payload(&strct.fields) else {

@@ -435,7 +435,7 @@ specta-swift = { path = "specta-swift" , version = "0.0.7" }
 specta-typescript = { version = "=0.1.0", path = "specta-typescript", registry = "strict" }
 specta-util = { path = "specta-util", version = "0.0.16" }
 specta-valibot = { path = "specta-valibot", features = ["serde"] , version = "0.0.7" }
-specta-zod = { version = "=0.1.0", path = "specta-zod", registry = "strict", features = ["serde"] }
+specta-zod = { version = "=0.2.0", path = "specta-zod", registry = "strict", features = ["serde"] }
 syn = { version = "3", default-features = false, features = [
   "clone-impls",
   "derive",

@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import {
+import * as inferred from '../../.runtime-fixtures/inferred';
+import * as explicit from '../../.runtime-fixtures/schemas';
+
+const {
   AliasGroups_DeserializeSchema,
   AliasGroups_SerializeSchema,
   ClosedOuterSchema,
@@ -17,9 +20,7 @@ import {
   StrictUntaggedSchema,
   TaggedAliases_DeserializeSchema,
   TaggedAliases_SerializeSchema,
-  TextDomainsSchema,
-  TextKeysSchema,
-} from '../../.runtime-fixtures/schemas';
+} = explicit;
 
 const zeroes = {
   signed8: 0, signed16: 0, signed32: 0,
@@ -49,35 +50,50 @@ describe('Rust integer domains', () => {
   }
 });
 
-test('Rust text and char preserve Unicode scalar semantics', () => {
-  for (const scalar of ['a', 'é', '🦀', '\u0000']) {
-    const input = { text: `first ${scalar} last`, scalar };
-    expect(TextDomainsSchema.safeParse(input)).toEqual({ success: true, data: input });
-  }
-  for (const scalar of ['', 'ab', 'e\u0301', '\uD800', '\uDC00']) {
-    expect(TextDomainsSchema.safeParse({ text: 'valid', scalar }).success).toBe(false);
-  }
-  for (const text of ['\uD800', '\uDC00', 'before\uD800after']) {
-    expect(TextDomainsSchema.safeParse({ text, scalar: 'a' }).success).toBe(false);
-  }
-});
+const validScalars = ['a', 'é', '🦀', '\u0000', '\uD7FF', '\uE000', '\u{10FFFF}'];
+const stringsOnly = ['', 'ab', 'e\u0301', 'two 🦀'];
+const malformed = ['\uD800', '\uDC00', 'before\uD800after', 'left\uDFFFright', '\uDC00\uD800'];
+
+for (const [mode, { TextDomainsSchema, TextKeysSchema }] of [['inferred', inferred], ['explicit', explicit]] as const) {
+  describe(mode, () => {
+    test('Rust text and char preserve Unicode scalar semantics', () => {
+      for (const scalar of validScalars) {
+        const input = { text: `first ${scalar} last`, scalar };
+        expect(TextDomainsSchema.safeParse(input)).toEqual({ success: true, data: input });
+      }
+      for (const text of stringsOnly) {
+        const input = { text, scalar: 'a' };
+        expect(TextDomainsSchema.safeParse(input)).toEqual({ success: true, data: input });
+      }
+      for (const scalar of [...stringsOnly, ...malformed]) {
+        expect(TextDomainsSchema.safeParse({ text: 'valid', scalar }).success).toBe(false);
+      }
+      for (const text of malformed) {
+        expect(TextDomainsSchema.safeParse({ text, scalar: 'a' }).success).toBe(false);
+      }
+    });
+
+    test('map keys enforce the same Unicode domains as their Rust values', () => {
+      const valid = {
+        words: Object.fromEntries([...validScalars, ...stringsOnly].map(key => [key, 1])),
+        scalars: Object.fromEntries(validScalars.map(key => [key, 2])),
+      };
+      expect(TextKeysSchema.safeParse(valid)).toEqual({ success: true, data: valid });
+      for (const key of malformed) {
+        expect(TextKeysSchema.safeParse({ ...valid, words: { [key]: 1 } }).success).toBe(false);
+      }
+      for (const key of [...stringsOnly, ...malformed]) {
+        expect(TextKeysSchema.safeParse({ ...valid, scalars: { [key]: 1 } }).success).toBe(false);
+      }
+    });
+  });
+}
 
 test('declared strict objects reject additional keys without restricting ordinary objects', () => {
   const input = { value: 'present', maybe: null };
   expect(StrictRecordSchema.safeParse(input)).toEqual({ success: true, data: input });
   expect(StrictRecordSchema.safeParse({ ...input, unexpected: true }).success).toBe(false);
   expect(LooseRecordSchema.safeParse({ value: 'present', ignored: true })).toEqual({ success: true, data: { value: 'present' } });
-});
-
-test('map keys enforce the same Unicode domains as their Rust values', () => {
-  const valid = { words: { '': 0, 'two 🦀': 1 }, scalars: { '🦀': 2, 'é': 3 } };
-  expect(TextKeysSchema.safeParse(valid)).toEqual({ success: true, data: valid });
-  for (const key of ['\uD800', '\uDC00', 'left\uDFFFright']) {
-    expect(TextKeysSchema.safeParse({ ...valid, words: { [key]: 1 } }).success).toBe(false);
-  }
-  for (const key of ['', 'ab', 'e\u0301', '\uD800', '\uDC00']) {
-    expect(TextKeysSchema.safeParse({ ...valid, scalars: { [key]: 1 } }).success).toBe(false);
-  }
 });
 
 test('only the outer record closes a flattened object', () => {

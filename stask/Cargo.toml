@@ -20,8 +20,8 @@ name = "stask"
 path = "src/main.rs"
 
 [dependencies]
-template-core = { version = "0.6.3", registry = "strict" }
-template-stask = { version = "0.6.3", registry = "strict" }
+template-core = { version = "0.7.0", registry = "strict" }
+template-stask = { version = "0.7.0", registry = "strict" }
 
 [dev-dependencies]
 strict-test-support = { version = "0.2.0", registry = "strict" }

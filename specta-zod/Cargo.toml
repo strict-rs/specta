@@ -1,7 +1,7 @@
 [package]
 name = "specta-zod"
 description = "Export your Rust types to Zod schemas for TypeScript"
-version = "0.1.0"
+version = "0.2.0"
 publish = ["strict"]
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }

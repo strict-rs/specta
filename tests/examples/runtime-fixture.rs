@@ -1,4 +1,4 @@
-//! Generate checked TypeScript decoders for the executable Zod contracts.
+//! Generate both annotation modes from one wire projection for the executable Zod contracts.
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -174,18 +174,24 @@ fn main() -> Result<(), FixtureFailure> {
         .register::<StrictExternal>()
         .register::<StrictUntagged>();
     let resolved = specta_serde::PhasesFormat.resolve_types(&types)?;
-    let declarations = primitives::export(
-        &Zod::default().type_annotations(TypeAnnotations::Explicit),
-        &resolved,
-        resolved.into_sorted_iter(),
-        "",
-    )?;
-    let source = format!("import {{ z }} from 'zod';\n{declarations}");
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.runtime-fixtures");
     fs::create_dir_all(&directory).map_err(|source| FixtureFailure::Directory {
         path: directory.clone(),
         source,
     })?;
-    let path = directory.join("schemas.ts");
-    fs::write(&path, source).map_err(|source| FixtureFailure::Write { path, source })
+    for (filename, annotations) in [
+        ("schemas.ts", TypeAnnotations::Explicit),
+        ("inferred.ts", TypeAnnotations::Inferred),
+    ] {
+        let declarations = primitives::export(
+            &Zod::default().type_annotations(annotations),
+            &resolved,
+            resolved.into_sorted_iter(),
+            "",
+        )?;
+        let source = format!("import {{ z }} from 'zod';\n{declarations}");
+        let path = directory.join(filename);
+        fs::write(&path, source).map_err(|source| FixtureFailure::Write { path, source })?;
+    }
+    Ok(())
 }

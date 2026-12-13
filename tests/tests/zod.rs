@@ -8,7 +8,11 @@ use specta::{
 use specta_typescript::Typescript;
 use specta_util::Remapper;
 use specta_zod::{Any, Layout, Never, Unknown, Zod, define, primitives};
+use strict_test_support::{PredicateFailure, ensure_that};
 use tempfile::TempDir;
+
+/// Retain either the generated declarations or the native export failure.
+type ExportCheck = Result<(), PredicateFailure<Result<String, specta_zod::Error>>>;
 
 #[derive(Type)]
 #[specta(collect = false)]
@@ -272,7 +276,7 @@ fn zod_high_level_export_supports_zod_opaque_types() {
 }
 
 #[test]
-fn zod_define_map_key_uses_a_valid_typescript_property_key() {
+fn zod_define_map_key_uses_a_valid_typescript_property_key() -> ExportCheck {
     #[derive(Type)]
     #[specta(collect = false)]
     struct DefinedMapKey {
@@ -287,16 +291,20 @@ fn zod_define_map_key_uses_a_valid_typescript_property_key() {
     let types = Remapper::new()
         .rule(Primitive::I64.into(), define("z.string()").into())
         .remap_types(Types::default().register::<DefinedMapKey>());
-    let out = Zod::default().export(&types, specta_serde::Format).unwrap();
-
-    assert!(
-        out.contains("values: Partial<{ [key in string]: string }>"),
-        "unexpected export: {out}"
-    );
-    assert!(out.contains("values: z.record(z.string(), z.string())"));
-    assert!(out.contains("named: Partial<{ [key in string]: string }>"));
-    assert!(out.contains("named: z.record(z.string(), z.string())"));
-    assert!(!out.contains("[key in unknown]"));
+    ensure_that(
+        Zod::default().export(&types, specta_serde::Format),
+        "preserve custom string keys and validate Rust string values in both map shapes",
+        |result| {
+            let Ok(out) = result else {
+                return false;
+            };
+            ["values", "named"].iter().all(|field| {
+                out.contains(&format!("{field}: Partial<{{ [key in string]: string }}>"))
+                    && out.contains(&format!("{field}: z.record(z.string(), z.string().refine("))
+            }) && !out.contains("[key in unknown]")
+        },
+    )
+    .map(drop)
 }
 
 #[test]
@@ -1136,16 +1144,24 @@ struct ZodWireTypes {
 }
 
 #[test]
-fn zod_char_and_json_map_key_wire_schemas() {
-    let rendered = export_for::<ZodWireTypes>().unwrap();
-    assert!(rendered.contains("[...value].length === 1"));
-    assert!(rendered.contains(
-        r"z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string())"
-    ));
-    assert!(rendered.contains(r#"z.partialRecord(z.enum(["true", "false"]), z.string())"#));
-    assert!(rendered.contains(
-        r#"z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string())"#
-    ));
+fn zod_char_and_json_map_key_wire_schemas() -> ExportCheck {
+    ensure_that(
+        export_for::<ZodWireTypes>(),
+        "retain scalar, integer, boolean, and enum key constraints alongside Rust string validation",
+        |result| {
+            let Ok(rendered) = result else {
+                return false;
+            };
+            [
+                "character: z.string().refine(",
+                "Array.from(value).length === 1",
+                r"integer_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine(",
+                r#"boolean_keys: z.partialRecord(z.enum(["true", "false"]), z.string().refine("#,
+                r#"enum_keys: z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string().refine("#,
+            ].iter().all(|part| rendered.contains(*part))
+        },
+    )
+    .map(drop)
 }
 
 #[test]
@@ -1313,7 +1329,7 @@ struct ZLaterReference {
 
 #[test]
 #[allow(deprecated)]
-fn zod_datatype_generics_comments_and_escaping() {
+fn zod_datatype_generics_comments_and_escaping() -> Result<(), PredicateFailure<String>> {
     let types = Types::default()
         .register::<ZodCoverage>()
         .register::<ZodGenericDefaults>()
@@ -1337,11 +1353,22 @@ fn zod_datatype_generics_comments_and_escaping() {
         "export function ZodGenericDefaultsSchema<T extends z.ZodType, U extends z.ZodType>(T: T, U: U): z.ZodType<ZodGenericDefaults<z.output<T>, z.output<U>>>;"
     ));
     assert!(rendered.contains("z.array(z.number().nullable())"));
-    assert!(rendered.contains("z.record(z.string(), z.int().min(0).max(65535))"));
     assert!(rendered.contains("z.lazy(() => ZLaterReferenceSchema)"));
     assert!(rendered.contains("ZodFlattenOuterSchema"));
     assert!(rendered.contains(".and("));
     assert!(rendered.contains("ZodOptionalFlattenSchema"));
+    ensure_that(
+        rendered,
+        "preserve Unicode keys and u16 bounds in the same record",
+        |output| {
+            output.lines().any(|line| {
+                line.trim_start()
+                    .starts_with("map: z.record(z.string().refine(")
+                    && line.ends_with(", z.int().min(0).max(65535)),")
+            })
+        },
+    )
+    .map(drop)
 }
 
 #[test]

@@ -1,0 +1,53 @@
+name: Decoder runtime
+
+on:
+  push:
+    branches: [strict]
+  pull_request:
+    branches: [strict]
+
+permissions:
+  contents: read
+
+jobs:
+  registry:
+    name: Check registry configuration
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.config.outputs.ready }}
+    steps:
+      - id: config
+        env:
+          READY: >-
+            ${{ vars.CARGO_REGISTRIES_STRICT_INDEX != '' &&
+                secrets.STRICT_READ_TOKEN != '' }}
+        run: echo "ready=$READY" >> "$GITHUB_OUTPUT"
+      - name: Explain skipped decoder tests
+        if: steps.config.outputs.ready != 'true'
+        run: echo "::notice::Missing registry configuration. Skipping decoders."
+
+  decoders:
+    name: Check generated types and run Zod decoders
+    needs: registry
+    if: needs.registry.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRIES_STRICT_INDEX: ${{ vars.CARGO_REGISTRIES_STRICT_INDEX }}
+      CARGO_REGISTRIES_STRICT_CREDENTIAL_PROVIDER: cargo:token
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Fetch Rust dependencies with read-only access
+        env:
+          CARGO_REGISTRIES_STRICT_TOKEN: ${{ secrets.STRICT_READ_TOKEN }}
+        run: cargo fetch
+      # oven-sh/setup-bun v2.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run test:runtime
