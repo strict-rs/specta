@@ -11,7 +11,7 @@ use quote::{ToTokens, quote};
 use std::collections::HashSet;
 use syn::{DataEnum, Fields, spanned::Spanned};
 
-pub fn parse_enum(
+pub(super) fn parse_enum(
     crate_ref: &TokenStream,
     container_attrs: &ContainerAttr,
     data: &DataEnum,
@@ -164,6 +164,6 @@ pub fn parse_enum(
     Ok(quote!({
         let mut e = datatype::Enum::default();
         e.variants = vec![#(#variant_types),*];
-        e.into()
+        e
     }))
 }

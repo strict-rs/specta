@@ -143,7 +143,7 @@ fn validate_map_key_inner(
                 )),
             };
 
-            visiting.remove(&key);
+            drop(visiting.take(&key));
             result
         }
         DataType::Generic(_) => Ok(()),
@@ -225,32 +225,32 @@ fn substitute_field_generics(fields: &mut Fields, generics: &[(Generic, DataType
     }
 }
 
-fn primitive_is_valid_key(primitive: Primitive) -> bool {
+const fn primitive_is_valid_key(primitive: Primitive) -> bool {
     matches!(
         primitive,
-        Primitive::bool
-            | Primitive::i8
-            | Primitive::i16
-            | Primitive::i32
-            | Primitive::i64
-            | Primitive::i128
-            | Primitive::isize
-            | Primitive::u8
-            | Primitive::u16
-            | Primitive::u32
-            | Primitive::u64
-            | Primitive::u128
-            | Primitive::usize
-            | Primitive::f32
-            | Primitive::f64
-            | Primitive::str
-            | Primitive::char
+        Primitive::Bool
+            | Primitive::I8
+            | Primitive::I16
+            | Primitive::I32
+            | Primitive::I64
+            | Primitive::I128
+            | Primitive::Isize
+            | Primitive::U8
+            | Primitive::U16
+            | Primitive::U32
+            | Primitive::U64
+            | Primitive::U128
+            | Primitive::Usize
+            | Primitive::F32
+            | Primitive::F64
+            | Primitive::Str
+            | Primitive::Char
     )
 }
 
-fn invalid_primitive_reason(primitive: Primitive) -> &'static str {
+const fn invalid_primitive_reason(primitive: Primitive) -> &'static str {
     match primitive {
-        Primitive::f16 | Primitive::f128 => {
+        Primitive::F16 | Primitive::F128 => {
             "f16 and f128 keys are not supported by serde_json map key serialization"
         }
         _ => "unsupported primitive key type for serde_json map key serialization",

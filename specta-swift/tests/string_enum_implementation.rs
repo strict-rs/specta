@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(clippy::unwrap_used, dead_code, missing_docs)]
 
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,7 @@ use specta_swift::Swift;
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum JobStatus {
+enum JobStatus {
     Queued,
     Running,
     Paused,
@@ -17,7 +18,7 @@ pub enum JobStatus {
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
-pub enum Priority {
+enum Priority {
     Low,
     Medium,
     High,
@@ -25,7 +26,7 @@ pub enum Priority {
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LogLevel {
+enum LogLevel {
     Debug,
     Info,
     Warning,
@@ -34,7 +35,7 @@ pub enum LogLevel {
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum UserRole {
+enum UserRole {
     Admin,
     Moderator,
     User,
@@ -43,7 +44,7 @@ pub enum UserRole {
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ApiStatus {
+enum ApiStatus {
     Online,
     Offline,
     Maintenance,
@@ -51,7 +52,7 @@ pub enum ApiStatus {
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING-KEBAB-CASE")]
-pub enum DatabaseStatus {
+enum DatabaseStatus {
     Connected,
     Disconnected,
     Reconnecting,
@@ -60,15 +61,15 @@ pub enum DatabaseStatus {
 // This should NOT be a string enum (has data fields)
 #[derive(Type, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MixedEnum {
+enum MixedEnum {
     Unit,
     WithData(String),
     WithFields { name: String, value: i32 },
 }
 
 // This should NOT be a string enum (no rename_all)
-#[derive(Type)]
-pub enum RegularEnum {
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+enum RegularEnum {
     Variant1,
     Variant2,
     Variant3,

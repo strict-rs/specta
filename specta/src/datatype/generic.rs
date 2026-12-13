@@ -16,6 +16,7 @@ use crate::datatype::DataType;
 pub struct Generic(Cow<'static, str>);
 
 impl Generic {
+    #[must_use]
     /// Builds a new generic parameter reference with the given source-level name.
     ///
     /// The same name must appear in the parent [`GenericDefinition`] list.
@@ -23,11 +24,13 @@ impl Generic {
         Self(name)
     }
 
+    #[must_use]
     /// The source-level name of this generic parameter.
-    pub fn name(&self) -> &Cow<'static, str> {
+    pub const fn name(&self) -> &Cow<'static, str> {
         &self.0
     }
 
+    #[must_use]
     /// Get a stable reference identifier for this generic parameter.
     pub fn reference(&self) -> Self {
         self.clone()
@@ -52,11 +55,13 @@ pub struct GenericDefinition {
 }
 
 impl GenericDefinition {
+    #[must_use]
     /// Constructs metadata for a generic parameter.
     pub const fn new(name: Cow<'static, str>, default: Option<DataType>) -> Self {
         Self { name, default }
     }
 
+    #[must_use]
     /// Get a stable reference identifier for this generic parameter.
     pub fn reference(&self) -> Generic {
         Generic::new(self.name.clone())

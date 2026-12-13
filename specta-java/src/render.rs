@@ -521,7 +521,7 @@ fn fields<'a>(
     let mut names = BTreeSet::new();
     for field in &mut rendered {
         if names.insert(field.name.clone()) {
-            counts.insert(field.name.clone(), 1);
+            counts.extend([(field.name.clone(), 1)]);
             continue;
         }
         if field.nested.is_some() {
@@ -690,7 +690,7 @@ fn nested_type_identifier(ctx: &Context<'_>, name: &str, path: &str) -> Result<S
             .map(|generic| generic.identifier.clone()),
     );
     occupied.extend(ctx.nested_type_scope.iter().cloned());
-    occupied.insert(class_name(ctx.java)?);
+    occupied.extend([class_name(ctx.java)?]);
     if !occupied.contains(&base) {
         return Ok(base);
     }
@@ -823,23 +823,23 @@ fn optional_type(java: &Java, inner: String) -> String {
     }
 }
 
-fn primitive_type(primitive: &Primitive) -> &'static str {
+const fn primitive_type(primitive: &Primitive) -> &'static str {
     match primitive {
-        Primitive::i8 => "java.lang.Byte",
-        Primitive::u8 | Primitive::i16 => "java.lang.Short",
-        Primitive::u16 | Primitive::i32 => "java.lang.Integer",
-        Primitive::u32 | Primitive::i64 => "java.lang.Long",
-        Primitive::i128
-        | Primitive::u64
-        | Primitive::u128
-        | Primitive::isize
-        | Primitive::usize => "java.math.BigInteger",
-        Primitive::f16 | Primitive::f32 => "java.lang.Float",
-        Primitive::f64 => "java.lang.Double",
-        Primitive::f128 => "java.math.BigDecimal",
-        Primitive::bool => "java.lang.Boolean",
-        Primitive::char => "java.lang.String",
-        Primitive::str => "java.lang.String",
+        Primitive::I8 => "java.lang.Byte",
+        Primitive::U8 | Primitive::I16 => "java.lang.Short",
+        Primitive::U16 | Primitive::I32 => "java.lang.Integer",
+        Primitive::U32 | Primitive::I64 => "java.lang.Long",
+        Primitive::I128
+        | Primitive::U64
+        | Primitive::U128
+        | Primitive::Isize
+        | Primitive::Usize => "java.math.BigInteger",
+        Primitive::F16 | Primitive::F32 => "java.lang.Float",
+        Primitive::F64 => "java.lang.Double",
+        Primitive::F128 => "java.math.BigDecimal",
+        Primitive::Bool => "java.lang.Boolean",
+        Primitive::Char => "java.lang.String",
+        Primitive::Str => "java.lang.String",
     }
 }
 
@@ -865,7 +865,7 @@ fn generic_bindings(
         .filter(|datatype| datatype.ty.is_some())
         .map(|datatype| rendered_type_name(java, datatype))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    occupied.insert(class_name(java)?);
+    occupied.extend([class_name(java)?]);
 
     Ok(ndt
         .generics
@@ -881,7 +881,7 @@ fn generic_bindings(
                     suffix += 1;
                 }
             }
-            occupied.insert(identifier.clone());
+            occupied.extend([identifier.clone()]);
             GenericBinding {
                 reference: generic.reference(),
                 identifier,
@@ -910,7 +910,7 @@ fn validate_nested_declarations(
     path: &str,
 ) -> Result<(), Error> {
     let mut seen = BTreeMap::<String, ()>::new();
-    seen.insert(enclosing_name.to_string(), ());
+    seen.extend([(enclosing_name.to_string(), ())]);
     for source in fields.iter().filter_map(|field| field.nested.as_deref()) {
         for line in source.lines() {
             let name = ["public record ", "public enum ", "public sealed interface "]

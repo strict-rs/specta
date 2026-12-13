@@ -7,27 +7,30 @@ use syn::{Lit, Result};
 use crate::utils::{Attribute, AttributeValue};
 
 // Copy of `specta/src/datatype/named.rs`
-pub struct Deprecated {
+pub(crate) struct Deprecated {
     note: Option<Cow<'static, str>>,
     since: Option<Cow<'static, str>>,
 }
 
 impl Deprecated {
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             note: None,
             since: None,
         }
     }
 
-    pub fn with_note(note: Cow<'static, str>) -> Self {
+    pub(crate) const fn with_note(note: Cow<'static, str>) -> Self {
         Self {
             note: Some(note),
             since: None,
         }
     }
 
-    pub fn with_since_note(since: Option<Cow<'static, str>>, note: Cow<'static, str>) -> Self {
+    pub(crate) const fn with_since_note(
+        since: Option<Cow<'static, str>>,
+        note: Cow<'static, str>,
+    ) -> Self {
         Self {
             note: Some(note),
             since,
@@ -36,30 +39,28 @@ impl Deprecated {
 }
 
 #[derive(Default)]
-pub struct RustCAttr {
+pub(crate) struct RustCAttr {
     pub doc: String,
     pub deprecated: Option<Deprecated>,
 }
 
 impl RustCAttr {
-    pub fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
+    pub(crate) fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
         let doc = attrs
             .extract_if(.., |attr| {
                 attr.key == "doc" && matches!(attr.value, Some(AttributeValue::Lit(Lit::Str(_))))
             })
-            .try_fold(String::new(), |mut s, doc| {
+            .try_fold(String::new(), |mut s, doc| -> Result<String> {
                 let doc = doc.parse_string()?;
                 if !s.is_empty() {
                     s.push('\n');
                 }
                 s.push_str(&doc);
-                Ok(s) as syn::Result<_>
+                Ok(s)
             })?;
 
         let mut deprecated = None;
-        if let Some(pos) = attrs.iter().position(|attr| attr.key == "deprecated") {
-            let attr_value = attrs[pos].clone();
-
+        if let Some(attr_value) = attrs.extract_if(.., |attr| attr.key == "deprecated").next() {
             match &attr_value.value {
                 Some(AttributeValue::Lit(lit)) => {
                     deprecated = Some(Deprecated::with_note(match lit {
@@ -67,11 +68,8 @@ impl RustCAttr {
                         _ => return Err(syn::Error::new_spanned(lit, "expected string")),
                     }));
                 }
-                Some(AttributeValue::Path(_)) => {
-                    unreachable!("deprecated attribute can't be a path!")
-                }
-                Some(AttributeValue::Expr(_)) => {
-                    unreachable!("deprecated attribute can't be an expression!")
+                Some(AttributeValue::Path(_) | AttributeValue::Expr(_)) => {
+                    return Err(syn::Error::new(attr_value.value_span(), "expected string"));
                 }
                 Some(AttributeValue::Attribute { attr, .. }) => {
                     let since = parse_deprecated_string_attr(attr, "since")?;
@@ -81,9 +79,7 @@ impl RustCAttr {
                 }
                 None => deprecated = Some(Deprecated::new()),
             }
-
-            attrs.swap_remove(pos);
-        };
+        }
 
         Ok(RustCAttr { doc, deprecated })
     }
@@ -98,7 +94,7 @@ fn parse_deprecated_string_attr(
     };
 
     match &attr.value {
-        Some(AttributeValue::Lit(syn::Lit::Str(s))) => Ok(Some(Cow::Owned(s.value()))),
+        Some(AttributeValue::Lit(Lit::Str(s))) => Ok(Some(Cow::Owned(s.value()))),
         _ => Err(syn::Error::new(
             attr.value_span(),
             format!("specta: deprecated `{key}` must be a string literal"),

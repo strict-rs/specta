@@ -1,3 +1,5 @@
+//! Generate a ReScript model for a task management API.
+
 use specta::{Type, Types};
 
 /// Comprehensive demonstration of all specta-rescript functionality.
@@ -8,7 +10,7 @@ use specta::{Type, Types};
 // ── Enums ──────────────────────────────────────────────────────────────────
 
 /// Current status of a task.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum TaskStatus {
     /// Waiting to be picked up.
     Todo,
@@ -42,7 +44,7 @@ enum TaskStatus {
 }
 
 /// Task importance level.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Priority {
     Low,
     Medium,
@@ -51,7 +53,7 @@ enum Priority {
 }
 
 /// User role with permission levels.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum UserRole {
     /// Standard user with no elevated access.
     User,
@@ -68,7 +70,7 @@ enum UserRole {
 }
 
 /// Seniority level for admin accounts.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum AdminLevel {
     Junior,
     Senior,
@@ -76,7 +78,7 @@ enum AdminLevel {
 }
 
 /// UI theme preference.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Theme {
     Light,
     Dark,
@@ -84,7 +86,7 @@ enum Theme {
 }
 
 /// How often notification digests are sent.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum NotificationFrequency {
     Immediate,
     Hourly,
@@ -93,7 +95,7 @@ enum NotificationFrequency {
 }
 
 /// Visibility scope for profile data.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Visibility {
     Public,
     FriendsOnly,
@@ -101,7 +103,7 @@ enum Visibility {
 }
 
 /// Status of a background service.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum HealthStatus {
     Healthy,
     Degraded,
@@ -109,7 +111,7 @@ enum HealthStatus {
 }
 
 /// Status of a subtask.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum SubTaskStatus {
     Pending,
     InProgress,
@@ -120,14 +122,14 @@ enum SubTaskStatus {
 // ── Generic types ───────────────────────────────────────────────────────────
 
 /// Generic API response with typed ok and error variants.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum TaskResult<T, E> {
     Ok(T),
     Err(E),
 }
 
 /// Paginated list of items.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Page<T> {
     items: Vec<T>,
     total: u32,
@@ -140,7 +142,7 @@ struct Page<T> {
 // ── Structs ─────────────────────────────────────────────────────────────────
 
 /// Notification delivery preferences.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct NotificationSettings {
     email_enabled: bool,
     push_enabled: bool,
@@ -148,7 +150,7 @@ struct NotificationSettings {
 }
 
 /// Privacy controls for a user's profile.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct PrivacySettings {
     profile_visibility: Visibility,
     activity_visibility: Visibility,
@@ -156,7 +158,7 @@ struct PrivacySettings {
 }
 
 /// Display and locale preferences.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct DisplaySettings {
     items_per_page: u32,
     date_format: String,
@@ -164,7 +166,7 @@ struct DisplaySettings {
 }
 
 /// Aggregated user preferences.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct UserPreferences {
     theme: Theme,
     notifications: NotificationSettings,
@@ -173,7 +175,7 @@ struct UserPreferences {
 }
 
 /// Public profile for a user account.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct UserProfile {
     first_name: String,
     last_name: String,
@@ -183,7 +185,7 @@ struct UserProfile {
 }
 
 /// A user account.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct User {
     id: u32,
     username: String,
@@ -197,7 +199,7 @@ struct User {
 }
 
 /// An uploaded file attachment.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Attachment {
     id: String,
     filename: String,
@@ -208,7 +210,7 @@ struct Attachment {
 }
 
 /// A code review comment on a task.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct ReviewComment {
     id: u32,
     author: u32,
@@ -219,7 +221,7 @@ struct ReviewComment {
 }
 
 /// A small unit of work within a parent task.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct SubTask {
     id: u32,
     title: String,
@@ -231,7 +233,7 @@ struct SubTask {
 }
 
 /// Metadata tracking creation and modification history.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct TaskMetadata {
     created_by: u32,
     last_modified_by: u32,
@@ -242,7 +244,7 @@ struct TaskMetadata {
 }
 
 /// A work item tracked through the task management system.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Task {
     id: u32,
     title: String,
@@ -260,7 +262,7 @@ struct Task {
 }
 
 /// Pagination metadata included in list responses.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct PaginationInfo {
     page: u32,
     per_page: u32,
@@ -269,7 +271,7 @@ struct PaginationInfo {
 }
 
 /// Performance metrics for a background service.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct ServiceStatus {
     name: String,
     status: HealthStatus,
@@ -278,7 +280,7 @@ struct ServiceStatus {
 }
 
 /// Application-level health summary.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct SystemHealth {
     status: HealthStatus,
     last_check: String,
@@ -287,7 +289,8 @@ struct SystemHealth {
     memory_usage: f64,
 }
 
-pub fn types() -> Types {
+/// Build the named declarations shared by the executable and its export test.
+fn types() -> Types {
     Types::default()
         // Enums
         .register::<TaskStatus>()
@@ -319,16 +322,28 @@ pub fn types() -> Types {
         .register::<SystemHealth>()
 }
 
-#[cfg(not(test))]
-fn main() {
-    use specta_rescript::ReScript;
+#[cfg(test)]
+mod tests;
 
+/// The generated declarations checked by the ReScript compiler.
+const OUTPUT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/generated/ComprehensiveDemo.res"
+);
+
+/// Use the same exporter for generation and comparison.
+fn exporter() -> specta_rescript::ReScript {
+    specta_rescript::ReScript::default()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<(), specta_rescript::Error> {
     println!("Comprehensive Demo - Full specta-rescript feature showcase");
     println!("{}", "=".repeat(60));
 
     let types = types();
 
-    let output = ReScript::default().export(&types).unwrap();
+    let output = exporter().export(&types)?;
     let lines = output.lines().count();
     let types_count = types.len();
 
@@ -339,15 +354,7 @@ fn main() {
     }
     println!("...\n[See ComprehensiveDemo.res for full output]");
 
-    ReScript::default()
-        .export_to(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/generated/ComprehensiveDemo.res"
-            ),
-            &types,
-        )
-        .unwrap();
+    exporter().export_to(OUTPUT, &types)?;
     println!("\nExported to ComprehensiveDemo.res");
 
     println!("\nKey Features Demonstrated:");
@@ -358,4 +365,5 @@ fn main() {
     println!("• Deeply nested struct references");
     println!("• option<t>, array<t>, dict<v> field types");
     println!("• Topological ordering (dependencies before dependents)");
+    Ok(())
 }

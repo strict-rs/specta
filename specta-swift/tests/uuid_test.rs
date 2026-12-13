@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Integration tests for Swift UUID and chrono support.
 
 #![allow(clippy::unwrap_used, dead_code, missing_docs)]

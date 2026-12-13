@@ -9,5 +9,7 @@ enum ReprTransparentEnum {
 
 #[test]
 fn repr_transparent_enum_derives_type() {
-    ReprTransparentEnum::definition(&mut specta::Types::default());
+    drop(ReprTransparentEnum::definition(
+        &mut specta::Types::default(),
+    ));
 }

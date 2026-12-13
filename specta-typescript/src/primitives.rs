@@ -5,7 +5,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeSet, HashMap, HashSet},
 };
 
 use specta::{
@@ -15,7 +15,10 @@ use specta::{
         NamedDataType, NamedReference, NamedReferenceType, OpaqueReference, Primitive, Reference,
         Struct, Tuple, Variant,
     },
-    markers::{ALIAS_EXCLUSION_MARKER, DEFERRED_ALIAS_UNION_MARKER, FINITE_NUMBER_MARKER},
+    markers::{
+        ALIAS_EXCLUSION_MARKER, DEFERRED_ALIAS_UNION_MARKER, FINITE_NUMBER_MARKER,
+        SERDE_CONTAINER_DENY_UNKNOWN_FIELDS,
+    },
 };
 
 use crate::{
@@ -871,7 +874,7 @@ fn resolve_scoped_generic_default(
 }
 
 fn resolved_reference_generics(
-    ndt: &specta::datatype::NamedDataType,
+    ndt: &NamedDataType,
     r: &NamedReference,
     parent_generics: &[(GenericReference, DataType)],
 ) -> Option<(Vec<DataType>, bool, Vec<(GenericReference, DataType)>)> {
@@ -891,11 +894,9 @@ fn resolved_reference_generics(
             .as_ref()
             .map(|default| resolve_scoped_generic_default(default, &scoped_generics));
 
-        let resolved = explicit.or_else(|| resolved_default.clone()).or_else(|| {
-            Some(DataType::Reference(Reference::opaque(
-                crate::opaque::Unknown,
-            )))
-        });
+        let resolved = explicit
+            .or_else(|| resolved_default.clone())
+            .or_else(|| Some(DataType::Reference(Reference::opaque(opaque::Unknown))));
 
         let resolved = resolved?;
         all_default &= resolved_default
@@ -1135,8 +1136,8 @@ fn push_list(s: &mut String, ty: &str, length: Option<usize>) {
 ///
 /// Floats render as `number | null` because NaN and Infinity are not
 /// representable as JSON numbers.
-fn primitive_is_union(p: &Primitive) -> bool {
-    matches!(p, Primitive::f16 | Primitive::f32 | Primitive::f64)
+const fn primitive_is_union(p: &Primitive) -> bool {
+    matches!(p, Primitive::F16 | Primitive::F32 | Primitive::F64)
 }
 
 /// Whether `ty` can be written as an operand of a TypeScript intersection
@@ -1230,11 +1231,12 @@ fn is_exhaustive_map_key(
                         .iter()
                         .map(|(generic, dt)| {
                             let mut dt = dt.clone();
-                            let _ = substitute_generics(&mut dt, &substitution);
-                            (generic.clone(), dt)
+                            substitute_generics(&mut dt, &substitution)?;
+                            Ok::<_, Cow<'static, str>>((generic.clone(), dt))
                         })
-                        .collect::<Vec<_>>();
-                    is_exhaustive_map_key(ty, types, &reference_generics)
+                        .collect::<Result<Vec<_>, _>>();
+                    reference_generics
+                        .is_ok_and(|resolved| is_exhaustive_map_key(ty, types, &resolved))
                 })
             })
             .unwrap_or(false),
@@ -1606,17 +1608,15 @@ pub(crate) fn datatype(
 }
 
 fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
-    use Primitive::*;
-
     Ok(match p {
-        i8 | i16 | i32 | u8 | u16 | u32 => "number",
+        Primitive::I8 | Primitive::I16 | Primitive::I32 | Primitive::U8 | Primitive::U16 | Primitive::U32 => "number",
         // `null` comes from `NaN`, `Infinity` and `-Infinity`. Is done by JS APIs and Serde JSON.
-        f16 | f32 | f64 /* this looks wrong but `f64` is the direct equivalent of `number` */ => "number | null",
-        usize | isize | i64 | u64 | i128 | u128 | f128 => {
+        Primitive::F16 | Primitive::F32 | Primitive::F64 /* this looks wrong but `f64` is the direct equivalent of `number` */ => "number | null",
+        Primitive::Usize | Primitive::Isize | Primitive::I64 | Primitive::U64 | Primitive::I128 | Primitive::U128 | Primitive::F128 => {
             return Err(Error::bigint_forbidden(location.join(".")));
         }
-        Primitive::bool => "boolean",
-        str | char => "string",
+        Primitive::Bool => "boolean",
+        Primitive::Str | Primitive::Char => "string",
     })
 }
 
@@ -1757,7 +1757,7 @@ fn map_key_path(location: &[Cow<'static, str>]) -> String {
 }
 
 fn map_key_render_type(dt: DataType) -> DataType {
-    if matches!(dt, DataType::Primitive(Primitive::bool)) {
+    if matches!(dt, DataType::Primitive(Primitive::Bool)) {
         return bool_key_literal_datatype();
     }
 
@@ -2093,7 +2093,7 @@ fn analyze_discriminator(
 
         match value {
             DiscriminatorValue::StringLiteral(value) => {
-                known_literals.insert(value);
+                known_literals.extend([value]);
             }
             DiscriminatorValue::String => {
                 if fallback_variant_idx.replace(idx).is_some() {
@@ -2122,7 +2122,7 @@ fn variant_discriminator(variant: &Variant) -> Option<(String, DiscriminatorValu
     let (name, field) = named.fields.iter().find(|(_, field)| !field.optional)?;
     let ty = field.ty.as_ref()?;
 
-    if matches!(ty, DataType::Primitive(Primitive::str)) {
+    if matches!(ty, DataType::Primitive(Primitive::Str)) {
         return Some((name.to_string(), DiscriminatorValue::String));
     }
 
@@ -2561,7 +2561,7 @@ fn enqueue_cycle_instantiation(
     Ok(())
 }
 
-fn node_enum(ndt: &NamedDataType) -> Option<&Enum> {
+const fn node_enum(ndt: &NamedDataType) -> Option<&Enum> {
     match ndt.ty.as_ref() {
         Some(DataType::Enum(e)) => Some(e),
         _ => None,
@@ -2681,8 +2681,8 @@ fn edge_substitution(
     let mut target_subst = GenericSubst::with_capacity(resolved.len());
     for (generic, mut value) in target.generics.iter().zip(resolved) {
         substitute_generics(&mut value, &scope)?;
-        scope.insert(generic.name.clone(), value.clone());
-        target_subst.insert(generic.name.clone(), value);
+        scope.extend([(generic.name.clone(), value.clone())]);
+        target_subst.extend([(generic.name.clone(), value)]);
     }
     Ok(target_subst)
 }
@@ -2801,7 +2801,7 @@ fn substitute_generics(dt: &mut DataType, subst: &GenericSubst) -> Result<(), Co
 /// characters, erring toward a match (and therefore rejection) around
 /// exotic identifiers.
 fn raw_ts_mentions_identifier(raw: &str, name: &str) -> bool {
-    fn is_ident_byte(b: u8) -> bool {
+    const fn is_ident_byte(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii()
     }
 
@@ -2956,23 +2956,23 @@ fn collapse_untagged_alias_cycle(
     // the substitution) and explored under its own identity, which keeps
     // raw reachability complete. If such a node does end up in a cycle,
     // the merge walk hits the same substitution error and fails honestly.
-    let mut nodes: HashMap<AliasId, AliasNode<'_>> = HashMap::new();
-    nodes.insert(
+    let mut nodes = HashMap::from([(
         root_id.clone(),
         AliasNode {
             ndt: root,
             substs: vec![identity.clone()],
             edges: Vec::new(),
         },
-    );
+    )]);
 
     let mut work: Vec<(AliasId, GenericSubst)> = vec![(root_id.clone(), identity.clone())];
     let mut cursor = 0;
-    while cursor < work.len() {
-        let (id, subst) = work[cursor].clone();
-        cursor += 1;
-
-        let ndt = nodes[&id].ndt;
+    while let Some((id, subst)) = work.get(cursor).cloned() {
+        cursor = cursor.saturating_add(1);
+        let source = nodes
+            .get_mut(&id)
+            .ok_or("missing source for a queued alias")?;
+        let ndt = source.ndt;
         let mut hops: Vec<(&NamedDataType, Option<GenericSubst>)> = Vec::new();
         match node_enum(ndt) {
             Some(enm) => {
@@ -3002,29 +3002,27 @@ fn collapse_untagged_alias_cycle(
             },
         }
 
+        for (target, _) in &hops {
+            let target_id = alias_id(target);
+            if !source.edges.contains(&target_id) {
+                source.edges.push(target_id);
+            }
+        }
         for (target, target_subst) in hops {
             let target_id = alias_id(target);
-            if let Entry::Vacant(entry) = nodes.entry(target_id.clone()) {
-                entry.insert(AliasNode {
-                    ndt: target,
-                    substs: Vec::new(),
-                    edges: Vec::new(),
-                });
-            }
-
-            let source = nodes
-                .get_mut(&id)
-                .expect("node was inserted before being visited");
-            if !source.edges.contains(&target_id) {
-                source.edges.push(target_id.clone());
-            }
+            let node = nodes.entry(target_id.clone()).or_insert_with(|| AliasNode {
+                ndt: target,
+                substs: Vec::new(),
+                edges: Vec::new(),
+            });
 
             // Fall back to the target's own identity when the hop's
             // instantiation couldn't be resolved, so its raw hops are
             // still explored.
             let target_subst = match target_subst {
                 Some(target_subst) => target_subst,
-                None => target
+                None => node
+                    .ndt
                     .generics
                     .iter()
                     .map(|g| (g.name.clone(), DataType::Generic(g.reference())))
@@ -3278,11 +3276,10 @@ fn enum_dt(
 /// intersection of unions. The latter distributes into one union member for
 /// every combination of aliased fields, which quickly reaches TS2590.
 ///
-/// The mapped type retains the original semantics for required fields: each
-/// must use exactly one accepted spelling. Fully optional alias groups render
-/// as their plain object intersection instead. TypeScript cannot retain their
-/// duplicate-key rejection without forcing consumers to expand an exponential
-/// union, while serde's optional/omitted behavior remains represented.
+/// Required fields select one spelling. Closed objects also preserve exclusivity
+/// for optional fields, whose mapped properties can all be omitted. On open
+/// objects, keep the wider intersection for fully optional alias groups so
+/// large declaration graphs remain tractable for the TypeScript compiler.
 fn alias_field_union_dt(
     s: &mut String,
     exporter: &Exporter,
@@ -3330,7 +3327,11 @@ fn alias_field_union_dt(
     }
 
     let source = fields.join(" & ");
-    if all_optional {
+    if all_optional
+        && !e
+            .attributes
+            .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
+    {
         s.push_str(&source);
         return Ok(());
     }

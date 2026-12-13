@@ -141,11 +141,12 @@ function $spectaIntersect<const TOptions extends v.IntersectOptions>(options: TO
 	>;
 }"#;
 
+#[must_use]
 /// TypeScript runtime support required by expressions from [`crate::primitives`].
 ///
 /// Low-level callers should emit this fragment once after binding the Valibot namespace to `v`.
 /// The high-level [`Valibot`] exporter includes it automatically.
-pub fn runtime_helpers() -> &'static str {
+pub const fn runtime_helpers() -> &'static str {
     RUNTIME_HELPERS
 }
 
@@ -169,11 +170,13 @@ impl fmt::Display for Layout {
     }
 }
 
+/// Framework callback that renders additional bindings using the projected graph.
+type RuntimeRenderer =
+    dyn Fn(FrameworkExporter<'_>) -> Result<Cow<'static, str>, Error> + Send + Sync;
+
+/// Share a configured renderer across cloned exporters.
 #[derive(Clone)]
-#[allow(clippy::type_complexity)]
-struct RuntimeFn(
-    Arc<dyn Fn(FrameworkExporter<'_>) -> Result<Cow<'static, str>, Error> + Send + Sync>,
-);
+struct RuntimeFn(Arc<RuntimeRenderer>);
 
 impl fmt::Debug for RuntimeFn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -201,6 +204,7 @@ impl Default for Valibot {
 }
 
 impl Valibot {
+    #[must_use]
     /// Construct a new exporter with default options configured.
     pub fn new() -> Self {
         Self {
@@ -242,8 +246,9 @@ impl Valibot {
         self
     }
 
+    #[must_use]
     /// Configure bindings layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -296,40 +301,9 @@ impl Valibot {
         types: &Types,
         format: impl Format,
     ) -> Result<(), Error> {
-        let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
         let path = path.as_ref();
-
-        if exporter.layout != Layout::Files {
-            let mut result = render_file_header(&exporter);
-
-            let manually_exported_user_types = RefCell::new(HashSet::new());
-            let mut runtime = Ok(Cow::default());
-            if let Some(framework_runtime) = &exporter.framework_runtime {
-                runtime = (framework_runtime.0)(FrameworkExporter {
-                    exporter: &exporter,
-                    format: Some(&format),
-                    manually_exported_user_types: &manually_exported_user_types,
-                    types,
-                });
-            }
-            let runtime = render_runtime(&exporter, runtime?);
-
-            if !runtime.is_empty() {
-                result.push('\n');
-                result.push_str(&runtime);
-                result.push('\n');
-            }
-
-            render_types(
-                &mut result,
-                &exporter,
-                types,
-                &manually_exported_user_types.into_inner(),
-                true,
-            )?;
-
+        if self.layout != Layout::Files {
+            let result = self.export(types, format)?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -337,10 +311,14 @@ impl Valibot {
             return Ok(());
         }
 
+        let exporter = self.clone();
+        let formatted_types = format_types(types, &format)?;
+        let types = formatted_types.as_ref();
+
         fn export(
             exporter: &Valibot,
             types: &Types,
-            module: &mut Module,
+            module: &mut Module<'_>,
             manually_exported_root_types: &HashSet<(String, String)>,
             s: &mut String,
             path: &Path,
@@ -422,7 +400,7 @@ impl Valibot {
                 } else {
                     name
                 };
-                let mut path = path.join(file_name);
+                let path = path.join(file_name);
                 let mut out = render_file_header(exporter);
                 let has_types = export(
                     exporter,
@@ -434,8 +412,7 @@ impl Valibot {
                     files,
                 )?;
                 if has_types {
-                    path.set_extension("ts");
-                    files.insert(path, out);
+                    files.extend([(path.with_extension("ts"), out)]);
                 }
             }
 
@@ -443,8 +420,7 @@ impl Valibot {
         }
 
         let mut files = HashMap::new();
-        let mut runtime_path = path.join("index");
-        runtime_path.set_extension("ts");
+        let runtime_path = path.join("index").with_extension("ts");
 
         let mut module_graph = build_module_graph(types.into_unsorted_iter());
         let mut root_types = String::new();
@@ -456,7 +432,8 @@ impl Valibot {
             &mut root_types,
             path,
             &mut files,
-        )?;
+        )
+        .map(drop)?;
 
         {
             let manually_exported_user_types = RefCell::new(HashSet::new());
@@ -492,13 +469,14 @@ impl Valibot {
                     &mut root_types,
                     path,
                     &mut files,
-                )?;
+                )
+                .map(drop)?;
             }
 
             let should_export_user_types = !root_types.is_empty();
 
             if !runtime.is_empty() || should_export_user_types {
-                files.insert(runtime_path, {
+                files.extend([(runtime_path, {
                     let mut out = render_file_header(&exporter);
                     let mut body = String::new();
 
@@ -568,7 +546,7 @@ impl Valibot {
                     }
 
                     out
-                });
+                })]);
             }
         }
 
@@ -588,7 +566,9 @@ impl Valibot {
         }
 
         for (path, content) in &files {
-            path.parent().map(std::fs::create_dir_all).transpose()?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             std::fs::write(path, content)?;
         }
 
@@ -619,65 +599,6 @@ fn map_datatype_format(
         return Ok(dt.clone());
     }
 
-    fn contains_generic_reference(dt: &DataType) -> bool {
-        match dt {
-            DataType::Primitive(_) => false,
-            DataType::List(list) => contains_generic_reference(&list.ty),
-            DataType::Map(map) => {
-                contains_generic_reference(map.key_ty())
-                    || contains_generic_reference(map.value_ty())
-            }
-            DataType::Nullable(inner) => contains_generic_reference(inner),
-            DataType::Struct(strct) => fields_contain_generic(&strct.fields),
-            DataType::Enum(enm) => enm
-                .variants
-                .iter()
-                .any(|(_, variant)| fields_contain_generic(&variant.fields)),
-            DataType::Tuple(tuple) => tuple.elements.iter().any(contains_generic_reference),
-            DataType::Intersection(types) => types.iter().any(contains_generic_reference),
-            DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-                specta::datatype::NamedReferenceType::Reference { generics, .. } => generics
-                    .iter()
-                    .any(|(_, generic)| contains_generic_reference(generic)),
-                specta::datatype::NamedReferenceType::Inline { .. }
-                | specta::datatype::NamedReferenceType::Recursive(_) => false,
-            },
-            DataType::Generic(_) => true,
-            DataType::Reference(Reference::Opaque(_)) => false,
-        }
-    }
-
-    fn fields_contain_generic(fields: &Fields) -> bool {
-        match fields {
-            Fields::Unit => false,
-            Fields::Unnamed(fields) => fields
-                .fields
-                .iter()
-                .filter_map(|field| field.ty.as_ref())
-                .any(contains_generic_reference),
-            Fields::Named(fields) => fields
-                .fields
-                .iter()
-                .filter_map(|(_, field)| field.ty.as_ref())
-                .any(contains_generic_reference),
-        }
-    }
-
-    if contains_generic_reference(dt) {
-        let Some(format) = format else {
-            return map_datatype_format_children(None, types, dt.clone());
-        };
-
-        return match format.map_type(types, dt) {
-            Ok(Cow::Borrowed(dt)) => map_datatype_format_children(Some(format), types, dt.clone()),
-            Ok(Cow::Owned(dt)) => map_datatype_format_children(Some(format), types, dt),
-            Err(err) if is_unresolved_generic_format_error(err.as_ref()) => {
-                map_datatype_format_children(Some(format), types, dt.clone())
-            }
-            Err(err) => Err(Error::format("datatype formatter failed", err)),
-        };
-    }
-
     let Some(format) = format else {
         return Ok(dt.clone());
     };
@@ -686,18 +607,10 @@ fn map_datatype_format(
         .map_type(types, dt)
         .map_err(|err| Error::format("datatype formatter failed", err))?;
 
-    match mapped {
-        Cow::Borrowed(dt) => map_datatype_format_children(Some(format), types, dt.clone()),
-        Cow::Owned(dt) => map_datatype_format_children(Some(format), types, dt),
-    }
+    map_datatype_format_children(Some(format), types, mapped.into_owned())
 }
 
-fn is_unresolved_generic_format_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    // `Format` erases its concrete error type, so matching the formatter's stable
-    // message is the narrowest fallback available before child substitution.
-    err.to_string().contains("Unresolved generic reference")
-}
-
+/// Project each nested datatype after the parent formatter has succeeded.
 fn map_datatype_format_children(
     format: Option<&dyn Format>,
     types: &Types,
@@ -1196,7 +1109,8 @@ fn render_types(
                         types,
                         module.types.iter().copied(),
                         &content_indent,
-                    )?;
+                    )
+                    .map(drop)?;
                     export(exporter, types, s, module.children.iter_mut(), depth + 1)?;
 
                     s.push_str(&namespace_indent);
@@ -1275,7 +1189,7 @@ fn render_types(
                 .into_sorted_iter()
                 .filter(|ndt| !manually_exported_user_types.contains(&manual_export_identity(ndt)))
                 .collect::<Vec<_>>();
-            render_flat_types(s, exporter, types, remaining_types.into_iter(), "")?;
+            render_flat_types(s, exporter, types, remaining_types.into_iter(), "").map(drop)?;
         }
         Layout::Files => {
             let remaining_types = types
@@ -1285,7 +1199,7 @@ fn render_types(
                         && !manually_exported_user_types.contains(&manual_export_identity(ndt))
                 })
                 .collect::<Vec<_>>();
-            render_flat_types(s, exporter, types, remaining_types.into_iter(), "")?;
+            render_flat_types(s, exporter, types, remaining_types.into_iter(), "").map(drop)?;
         }
     }
 
@@ -1361,7 +1275,7 @@ fn collect_existing_files(root: &Path) -> Result<HashSet<PathBuf>, Error> {
         if file_type.is_dir() {
             files.extend(collect_existing_files(&path)?);
         } else if matches!(path.extension().and_then(|e| e.to_str()), Some("ts")) {
-            files.insert(path);
+            files.extend([path]);
         }
     }
 
@@ -1498,8 +1412,8 @@ fn validate_file_bindings<'a>(
             return Err(Error::duplicate_file_binding(name.to_string()));
         }
 
-        file_bindings.insert(name.to_string());
-        file_bindings.insert(format!("{name}Schema"));
+        file_bindings.extend([name.to_string()]);
+        file_bindings.extend([format!("{name}Schema")]);
     }
 
     for module_path in import_paths {

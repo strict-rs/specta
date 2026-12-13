@@ -20,8 +20,8 @@ impl Format for IdentityFormat {
     fn map_type(
         &'_ self,
         _: &Types,
-        dt: &specta::datatype::DataType,
-    ) -> Result<Cow<'_, specta::datatype::DataType>, specta::FormatError> {
+        dt: &DataType,
+    ) -> Result<Cow<'_, DataType>, specta::FormatError> {
         Ok(Cow::Owned(dt.clone()))
     }
 }

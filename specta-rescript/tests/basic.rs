@@ -1,15 +1,18 @@
+#![cfg(test)]
+//! Integration tests for ReScript declarations, type relationships, and diagnostics.
+
 use specta::{
     Type, Types,
     datatype::{DataType, Field, NamedDataType, Primitive, Struct},
 };
 use specta_rescript::ReScript;
 
-fn export<T: specta::Type>() -> String {
+fn export<T: Type>() -> String {
     let types = Types::default().register::<T>();
     ReScript::default().without_serde().export(&types).unwrap()
 }
 
-fn export_err<T: specta::Type>() -> specta_rescript::Error {
+fn export_err<T: Type>() -> specta_rescript::Error {
     let types = Types::default().register::<T>();
     ReScript::default()
         .without_serde()
@@ -17,28 +20,28 @@ fn export_err<T: specta::Type>() -> specta_rescript::Error {
         .unwrap_err()
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct User {
     name: String,
     age: u32,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Status {
     Active,
     Inactive,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Shape {
     Circle(f64),
     Rect { width: f64, height: f64 },
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Wrapper<T>(T);
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Pair<A, B> {
     first: A,
     second: B,
@@ -92,7 +95,7 @@ fn test_generic_struct() {
 #[test]
 fn test_result_type() {
     // Manually build a Result-shaped enum to test the detection logic
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum MyResult {
         Ok(String),
         Err(i32),
@@ -103,7 +106,7 @@ fn test_result_type() {
 
 #[test]
 fn test_option_field() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithOption {
         value: Option<String>,
     }
@@ -113,7 +116,7 @@ fn test_option_field() {
 
 #[test]
 fn test_array_field() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithVec {
         items: Vec<i32>,
     }
@@ -126,7 +129,7 @@ fn test_array_field() {
 fn test_dict_field() {
     use std::collections::HashMap;
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithMap {
         data: HashMap<String, i32>,
     }
@@ -159,7 +162,7 @@ fn test_empty_header() {
 
 #[test]
 fn test_unit_struct() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct Empty;
     let out = export::<Empty>();
     assert!(out.contains("type empty = unit"), "output: {out}");
@@ -167,7 +170,7 @@ fn test_unit_struct() {
 
 #[test]
 fn test_empty_named_struct_is_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct EmptyNamed {}
 
     assert!(matches!(
@@ -179,7 +182,7 @@ fn test_empty_named_struct_is_rejected() {
 
 #[test]
 fn test_optional_unnamed_field_is_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct OptionalTuple(i32, #[specta(optional)] i32);
 
     assert!(matches!(
@@ -191,7 +194,7 @@ fn test_optional_unnamed_field_is_rejected() {
 
 #[test]
 fn test_optional_named_field_uses_optional_record_key() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct OptionalNamed {
         #[specta(optional)]
         value: Option<String>,
@@ -219,10 +222,10 @@ fn test_serde_default_field_uses_optional_record_key() {
 
 #[test]
 fn test_empty_unnamed_fields_are_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct EmptyTuple();
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum EmptyTupleVariant {
         Empty(),
         Unit,
@@ -242,7 +245,7 @@ fn test_empty_unnamed_fields_are_rejected() {
 
 #[test]
 fn test_skipped_unnamed_field_is_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct SkippedTuple(#[specta(skip)] i32, String);
 
     assert!(matches!(
@@ -254,13 +257,13 @@ fn test_skipped_unnamed_field_is_rejected() {
 
 #[test]
 fn test_result_detection_validates_unnamed_fields() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum OptionalResult {
         Ok(#[specta(optional)] String),
         Err(String),
     }
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum SkippedResult {
         Ok(#[specta(skip)] i32, String),
         Err(String),
@@ -333,7 +336,7 @@ fn test_serde_type_name_is_validated() {
 
 #[test]
 fn test_serde_externally_tagged_data_enum_is_rejected() {
-    #[derive(Type, serde::Serialize)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     enum RenamedVariant {
         FooBar(String),
@@ -350,7 +353,7 @@ fn test_serde_externally_tagged_data_enum_is_rejected() {
 
 #[test]
 fn test_standard_result_uses_builtin_without_alias() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithResult {
         value: Result<String, i32>,
     }
@@ -362,7 +365,7 @@ fn test_standard_result_uses_builtin_without_alias() {
 
 #[test]
 fn test_serde_untagged_enum_is_rejected() {
-    #[derive(Type, serde::Serialize)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[serde(untagged)]
     enum UntaggedValue {
         Text(String),
@@ -380,14 +383,14 @@ fn test_serde_untagged_enum_is_rejected() {
 
 #[test]
 fn test_serde_tagged_enums_are_rejected() {
-    #[derive(Type, serde::Serialize)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[serde(tag = "kind")]
     enum InternallyTagged {
         Text { value: String },
         Empty,
     }
 
-    #[derive(Type, serde::Serialize)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[serde(tag = "kind", content = "data")]
     enum AdjacentlyTagged {
         Text(String),
@@ -450,7 +453,7 @@ fn test_rescript_keywords_are_rejected() {
         Err(specta_rescript::Error::InvalidRecordLabel(name)) if name == "let"
     ));
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct Match;
 
     assert!(matches!(
@@ -488,12 +491,12 @@ fn test_rescript_builtin_type_names_are_rejected() {
 
 #[test]
 fn test_auxiliary_record_name_collisions_are_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct CollisionEnumDataFields {
         other: String,
     }
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum CollisionEnum {
         Data { value: String },
     }
@@ -510,7 +513,7 @@ fn test_auxiliary_record_name_collisions_are_rejected() {
 
 #[test]
 fn test_named_variant_with_only_skipped_fields_is_unit() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum SkippedFields {
         Empty {
             #[specta(skip)]
@@ -527,12 +530,12 @@ fn test_named_variant_with_only_skipped_fields_is_unit() {
 #[test]
 fn test_duplicate_rescript_type_names_are_rejected() {
     let mut types = Types::default();
-    NamedDataType::new("Duplicate", &mut types, |_, ty| {
-        ty.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Duplicate", &mut types, |_, ty| {
-        ty.ty = Some(Primitive::i32.into());
-    });
+    drop(NamedDataType::new("Duplicate", &mut types, |_, ty| {
+        ty.ty = Some(Primitive::Str.into());
+    }));
+    drop(NamedDataType::new("Duplicate", &mut types, |_, ty| {
+        ty.ty = Some(Primitive::I32.into());
+    }));
 
     assert!(matches!(
         ReScript::default().export(&types),
@@ -544,16 +547,20 @@ fn test_duplicate_rescript_type_names_are_rejected() {
 fn test_hidden_named_references_are_rejected() {
     let mut types = Types::default();
     let hidden = NamedDataType::new("Hidden", &mut types, |_, _| {});
-    NamedDataType::new("UsesHidden", &mut types, |_, datatype| {
-        datatype.ty = Some(
-            Struct::named()
-                .field(
-                    "hidden",
-                    Field::new(DataType::Reference(hidden.reference(Vec::new()))),
-                )
-                .build(),
-        );
-    });
+    drop(NamedDataType::new(
+        "UsesHidden",
+        &mut types,
+        |_, datatype| {
+            datatype.ty = Some(
+                Struct::named()
+                    .field(
+                        "hidden",
+                        Field::new(DataType::Reference(hidden.reference(Vec::new()))),
+                    )
+                    .build(),
+            );
+        },
+    ));
 
     assert!(matches!(
         ReScript::default().without_serde().export(&types),
@@ -568,7 +575,7 @@ fn test_hidden_named_references_are_rejected() {
 
 #[test]
 fn test_i128_error() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithI128 {
         value: i128,
     }
@@ -578,7 +585,7 @@ fn test_i128_error() {
 
 #[test]
 fn test_u128_error() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithU128 {
         value: u128,
     }
@@ -588,7 +595,7 @@ fn test_u128_error() {
 
 #[test]
 fn test_wide_integers_use_bigint() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WideIntegers {
         signed: i64,
         unsigned: u32,
@@ -603,7 +610,7 @@ fn test_wide_integers_use_bigint() {
 
 #[test]
 fn test_recursive_unnamed_struct_is_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct RecursiveTuple(Box<RecursiveTuple>);
 
     assert!(matches!(
@@ -615,7 +622,7 @@ fn test_recursive_unnamed_struct_is_rejected() {
 
 #[test]
 fn test_recursive_transparent_alias_is_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[specta(type = Option<Box<RecursiveAlias>>)]
     struct RecursiveAlias;
 
@@ -629,7 +636,7 @@ fn test_recursive_transparent_alias_is_rejected() {
 #[test]
 #[allow(non_camel_case_types)]
 fn test_colliding_generic_parameter_names_are_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct CaseSensitiveGenerics<T, t> {
         upper: T,
         lower: t,
@@ -645,7 +652,7 @@ fn test_colliding_generic_parameter_names_are_rejected() {
 #[test]
 fn test_non_string_map_key_error() {
     use std::collections::HashMap;
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithBadMap {
         data: HashMap<i32, String>,
     }
@@ -655,7 +662,7 @@ fn test_non_string_map_key_error() {
 
 #[test]
 fn test_one_element_tuple_error() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct WithUnaryTuple {
         value: (String,),
     }
@@ -666,7 +673,7 @@ fn test_one_element_tuple_error() {
 
 #[test]
 fn test_serde_externally_tagged_unit_enum_is_renamed() {
-    #[derive(Type, serde::Serialize)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     enum RenamedUnitVariant {
         InProgress,
@@ -681,7 +688,7 @@ fn test_serde_externally_tagged_unit_enum_is_renamed() {
 
 #[test]
 fn test_serde_keyword_unit_variant_is_rejected() {
-    #[derive(Type, serde::Serialize)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum KeywordUnitVariant {
         #[serde(rename = "type")]
         Type,
@@ -697,22 +704,22 @@ fn test_serde_keyword_unit_variant_is_rejected() {
 
 #[test]
 fn test_empty_unit_enum_is_rejected() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum EmptyUnitEnum {}
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum FullySkippedUnitEnum {
         #[specta(skip)]
         Skipped,
     }
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct InlineEmptyUnitEnum {
         #[specta(inline)]
         value: EmptyUnitEnum,
     }
 
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct InlineFullySkippedUnitEnum {
         #[specta(inline)]
         value: FullySkippedUnitEnum,
@@ -739,7 +746,7 @@ fn test_empty_unit_enum_is_rejected() {
 #[test]
 #[allow(deprecated)]
 fn test_deprecated_type() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[deprecated = "use NewType instead"]
     struct OldType {
         value: String,
@@ -752,11 +759,11 @@ fn test_deprecated_type() {
 
 #[test]
 fn test_recursive_types() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct Parent {
         child: Option<Box<Child>>,
     }
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct Child {
         parent: Option<Box<Parent>>,
     }
@@ -769,12 +776,12 @@ fn test_recursive_types() {
 #[test]
 fn test_field_and_variant_docs() {
     /// Type docs cannot close */ the generated comment.
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     struct Documented {
         /// A field cannot close */ the generated comment.
         value: String,
     }
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum DocumentedVariant {
         /// A variant cannot close */ the generated comment.
         Active,
@@ -792,7 +799,7 @@ fn test_field_and_variant_docs() {
 #[test]
 fn test_enum_docs_follow_generated_helper_records() {
     /// Documentation for the enum declaration.
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     enum DocumentedDataEnum {
         Value { value: String },
     }
@@ -814,7 +821,7 @@ fn test_enum_docs_follow_generated_helper_records() {
 #[test]
 #[allow(deprecated)]
 fn test_deprecated_comment_terminator_is_sanitized() {
-    #[derive(Type)]
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
     #[deprecated = "cannot close */ the generated comment"]
     struct Deprecated;
 

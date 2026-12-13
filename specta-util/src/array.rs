@@ -38,6 +38,7 @@ use specta::{
 ///     d: [u8; 2],     // becomes `[number, number]`
 /// }
 /// ```
+#[derive(Debug)]
 pub struct FixedArray<const N: usize, T: Type>(PhantomData<[T; N]>);
 
 impl<const N: usize, T: Type> Type for FixedArray<N, T> {

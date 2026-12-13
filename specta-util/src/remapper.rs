@@ -32,13 +32,13 @@ use specta::{
 /// use specta_util::Remapper;
 ///
 /// let remapper = Remapper::new()
-///     .rule(Primitive::u32.into(), Primitive::str.into())
-///     .rule(Primitive::i32.into(), Primitive::bool.into());
+///     .rule(Primitive::U32.into(), Primitive::Str.into())
+///     .rule(Primitive::I32.into(), Primitive::Bool.into());
 ///
 /// // For a single `DataType`
 /// assert_eq!(
-///     remapper.remap_dt(DataType::List(List::new(Primitive::u32.into()))),
-///     DataType::List(List::new(Primitive::str.into()))
+///     remapper.remap_dt(DataType::List(List::new(Primitive::U32.into()))),
+///     DataType::List(List::new(Primitive::Str.into()))
 /// );
 ///
 /// // For a whole collection of types
@@ -51,11 +51,13 @@ pub struct Remapper {
 }
 
 impl Remapper {
+    #[must_use]
     /// Creates a remapper with no rules.
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[must_use]
     /// Registers a rule that replaces exact matches of `from` with `to`.
     ///
     /// Rules are checked in the order they are registered. Replacements are
@@ -66,6 +68,7 @@ impl Remapper {
         self
     }
 
+    #[must_use]
     /// Remaps the BigInt-style integer primitives — `i64`, `u64`, `i128`, `u128`,
     /// `isize` and `usize` — so they export as a plain `number` instead of
     /// erroring or exporting as `bigint`. Signed types map to `i32` and unsigned
@@ -120,21 +123,22 @@ impl Remapper {
     ///
     /// </div>
     pub fn dangerous_bigints_as_number(mut self) -> Self {
-        for signed in [Primitive::i64, Primitive::i128, Primitive::isize] {
+        for signed in [Primitive::I64, Primitive::I128, Primitive::Isize] {
             self = self.rule(
                 DataType::Primitive(signed),
-                DataType::Primitive(Primitive::i32),
+                DataType::Primitive(Primitive::I32),
             );
         }
-        for unsigned in [Primitive::u64, Primitive::u128, Primitive::usize] {
+        for unsigned in [Primitive::U64, Primitive::U128, Primitive::Usize] {
             self = self.rule(
                 DataType::Primitive(unsigned),
-                DataType::Primitive(Primitive::u32),
+                DataType::Primitive(Primitive::U32),
             );
         }
         self
     }
 
+    #[must_use]
     /// Applies the remap operation to a datatype, returning the remapped datatype.
     pub fn remap_dt(&self, mut dt: DataType) -> DataType {
         let active_rules = vec![false; self.rules.len()];
@@ -142,6 +146,7 @@ impl Remapper {
         dt
     }
 
+    #[must_use]
     /// Applies the remap operation to every datatype in a [`Types`] collection, returning the remapped collection.
     pub fn remap_types(&self, types: Types) -> Types {
         types.map(|mut ndt| {
@@ -249,20 +254,20 @@ mod tests {
     #[test]
     fn remaps_multiple_rules_in_one_crawl() {
         let dt = DataType::Tuple(Tuple::new(vec![
-            Primitive::u32.into(),
-            Primitive::i32.into(),
+            Primitive::U32.into(),
+            Primitive::I32.into(),
         ]));
 
         let remapped = Remapper::new()
-            .rule(Primitive::u32.into(), Primitive::str.into())
-            .rule(Primitive::i32.into(), Primitive::bool.into())
+            .rule(Primitive::U32.into(), Primitive::Str.into())
+            .rule(Primitive::I32.into(), Primitive::Bool.into())
             .remap_dt(dt);
 
         assert_eq!(
             remapped,
             DataType::Tuple(Tuple::new(vec![
-                Primitive::str.into(),
-                Primitive::bool.into()
+                Primitive::Str.into(),
+                Primitive::Bool.into()
             ]))
         );
     }
@@ -270,53 +275,53 @@ mod tests {
     #[test]
     fn rules_are_piped_in_registration_order() {
         let remapped = Remapper::new()
-            .rule(Primitive::u32.into(), Primitive::i32.into())
-            .rule(Primitive::i32.into(), Primitive::bool.into())
-            .remap_dt(Primitive::u32.into());
+            .rule(Primitive::U32.into(), Primitive::I32.into())
+            .rule(Primitive::I32.into(), Primitive::Bool.into())
+            .remap_dt(Primitive::U32.into());
 
-        assert_eq!(remapped, Primitive::bool.into());
+        assert_eq!(remapped, Primitive::Bool.into());
     }
 
     #[test]
     fn replacement_is_recrawled() {
         let remapped = Remapper::new()
             .rule(
-                Primitive::u32.into(),
-                DataType::List(List::new(Primitive::i32.into())),
+                Primitive::U32.into(),
+                DataType::List(List::new(Primitive::I32.into())),
             )
-            .rule(Primitive::i32.into(), Primitive::bool.into())
-            .remap_dt(Primitive::u32.into());
+            .rule(Primitive::I32.into(), Primitive::Bool.into())
+            .remap_dt(Primitive::U32.into());
 
-        assert_eq!(remapped, DataType::List(List::new(Primitive::bool.into())));
+        assert_eq!(remapped, DataType::List(List::new(Primitive::Bool.into())));
     }
 
     #[test]
     fn replacement_does_not_recrawl_the_rule_that_created_it() {
         let remapped = Remapper::new()
             .rule(
-                Primitive::u32.into(),
-                DataType::List(List::new(Primitive::u32.into())),
+                Primitive::U32.into(),
+                DataType::List(List::new(Primitive::U32.into())),
             )
-            .remap_dt(Primitive::u32.into());
+            .remap_dt(Primitive::U32.into());
 
-        assert_eq!(remapped, DataType::List(List::new(Primitive::u32.into())));
+        assert_eq!(remapped, DataType::List(List::new(Primitive::U32.into())));
     }
 
     #[test]
     fn remaps_named_type_bodies() {
         let mut types = Types::default();
-        NamedDataType::new("User", &mut types, |_, ty| {
+        drop(NamedDataType::new("User", &mut types, |_, ty| {
             ty.ty = Some(
                 Struct::named()
-                    .field("id", Field::new(Primitive::u32.into()))
-                    .field("active", Field::new(Primitive::i32.into()))
+                    .field("id", Field::new(Primitive::U32.into()))
+                    .field("active", Field::new(Primitive::I32.into()))
                     .build(),
             );
-        });
+        }));
 
         let types = Remapper::new()
-            .rule(Primitive::u32.into(), Primitive::str.into())
-            .rule(Primitive::i32.into(), Primitive::bool.into())
+            .rule(Primitive::U32.into(), Primitive::Str.into())
+            .rule(Primitive::I32.into(), Primitive::Bool.into())
             .remap_types(types);
 
         let debug = format!("{types:?}");
@@ -328,33 +333,33 @@ mod tests {
     fn dangerous_bigints_as_number_remaps_every_integer() {
         let remapper = Remapper::new().dangerous_bigints_as_number();
 
-        for p in [Primitive::i64, Primitive::i128, Primitive::isize] {
+        for p in [Primitive::I64, Primitive::I128, Primitive::Isize] {
             assert_eq!(
                 remapper.remap_dt(DataType::Primitive(p.clone())),
-                Primitive::i32.into(),
+                Primitive::I32.into(),
                 "{p:?} should remap to i32",
             );
         }
-        for p in [Primitive::u64, Primitive::u128, Primitive::usize] {
+        for p in [Primitive::U64, Primitive::U128, Primitive::Usize] {
             assert_eq!(
                 remapper.remap_dt(DataType::Primitive(p.clone())),
-                Primitive::u32.into(),
+                Primitive::U32.into(),
                 "{p:?} should remap to u32",
             );
         }
 
         // Safe-width integers and the (non-integer) f128 are left untouched.
         assert_eq!(
-            remapper.remap_dt(Primitive::i32.into()),
-            Primitive::i32.into()
+            remapper.remap_dt(Primitive::I32.into()),
+            Primitive::I32.into()
         );
         assert_eq!(
-            remapper.remap_dt(Primitive::u32.into()),
-            Primitive::u32.into()
+            remapper.remap_dt(Primitive::U32.into()),
+            Primitive::U32.into()
         );
         assert_eq!(
-            remapper.remap_dt(Primitive::f128.into()),
-            Primitive::f128.into()
+            remapper.remap_dt(Primitive::F128.into()),
+            Primitive::F128.into()
         );
     }
 }

@@ -108,6 +108,7 @@ impl Default for CSharp {
 }
 
 impl CSharp {
+    #[must_use]
     /// Construct an exporter with default settings.
     pub fn new() -> Self {
         Self::default()
@@ -125,14 +126,16 @@ impl CSharp {
         self
     }
 
+    #[must_use]
     /// Set the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
+    #[must_use]
     /// Set generated top-level visibility.
-    pub fn visibility(mut self, visibility: Visibility) -> Self {
+    pub const fn visibility(mut self, visibility: Visibility) -> Self {
         self.visibility = visibility;
         self
     }
@@ -156,7 +159,7 @@ impl CSharp {
         csharp_type: impl Into<Cow<'static, str>>,
     ) -> Self {
         self.opaque_types
-            .insert(rust_type_name.into(), csharp_type.into());
+            .extend([(rust_type_name.into(), csharp_type.into())]);
         self
     }
 

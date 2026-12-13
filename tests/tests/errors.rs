@@ -7,7 +7,7 @@ use thiserror::Error;
 
 #[derive(Type, Error, Debug)]
 #[specta(collect = false)]
-pub enum MyError {
+pub(crate) enum MyError {
     #[error("data store disconnected")]
     Disconnect(
         #[specta(type = String)]

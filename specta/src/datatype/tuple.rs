@@ -12,8 +12,9 @@ pub struct Tuple {
 }
 
 impl Tuple {
+    #[must_use]
     /// Create a new tuple with the given elements.
-    pub fn new(elements: Vec<DataType>) -> Self {
+    pub const fn new(elements: Vec<DataType>) -> Self {
         Self { elements }
     }
 }

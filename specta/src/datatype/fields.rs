@@ -48,6 +48,7 @@ pub struct Field {
 }
 
 impl Field {
+    #[must_use]
     /// Constructs a new non-optional field with the given type.
     ///
     /// Use [`Field::default`] to construct skipped-field metadata where `ty` is
@@ -100,16 +101,24 @@ impl StructBuilder<NamedFields> {
         self.fields.fields.push((name.into(), field));
     }
 
+    #[must_use]
     /// Finalizes this builder into a [`DataType::Struct`] with named fields.
     pub fn build(self) -> DataType {
-        DataType::Struct(Struct {
+        self.build_struct().into()
+    }
+
+    #[must_use]
+    /// Retains the concrete container for metadata construction before graph insertion.
+    pub fn build_struct(self) -> Struct {
+        Struct {
             fields: Fields::Named(self.fields),
             attributes: Default::default(),
-        })
+        }
     }
 }
 
 impl StructBuilder<UnnamedFields> {
+    #[must_use]
     /// Adds an unnamed field and returns the updated builder.
     pub fn field(mut self, field: Field) -> Self {
         self.fields.fields.push(field);
@@ -121,11 +130,18 @@ impl StructBuilder<UnnamedFields> {
         self.fields.fields.push(field);
     }
 
+    #[must_use]
     /// Finalizes this builder into a [`DataType::Struct`] with unnamed fields.
     pub fn build(self) -> DataType {
-        DataType::Struct(Struct {
+        self.build_struct().into()
+    }
+
+    #[must_use]
+    /// Retains the concrete container for metadata construction before graph insertion.
+    pub fn build_struct(self) -> Struct {
+        Struct {
             fields: Fields::Unnamed(self.fields),
             attributes: Default::default(),
-        })
+        }
     }
 }

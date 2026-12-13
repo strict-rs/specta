@@ -1,44 +1,38 @@
 use syn::{Result, Type};
 
-use crate::utils::{AttrExtract, Attribute};
+use crate::utils::{AttrExtract as _, Attribute};
 
-use super::RustCAttr;
+use super::{RustCAttr, flag, skip_source};
 
-#[derive(Default)]
-pub struct VariantAttr {
+/// Reflection settings for a single enum variant.
+pub(in crate::r#type) struct VariantAttr {
+    /// Override the entire variant payload.
     pub r#type: Option<Type>,
+    /// Skip the payload before generating trait bounds.
     pub skip: bool,
+    /// Expand the payload at this variant.
     pub inline: bool,
+    /// Documentation and deprecation information.
     pub common: RustCAttr,
 }
 
 impl VariantAttr {
-    pub fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
-        let mut result = Self {
-            common: RustCAttr::from_attrs(attrs)?,
-            ..Default::default()
-        };
-
-        if let Some(attr) = attrs.extract("specta", "skip") {
-            result.skip = attr.parse_bool_or_true()?;
-        } else if let Some(attr) = attrs.extract("serde", "skip") {
-            // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
-            // we make an exception for `#[serde(skip)]` because it's usually used on fields
-            // that would fail a `T: Type` so handling it at runtime would prevent your code from compiling.
-            result.skip = attr.parse_bool_or_true()?;
-        }
-
-        if let Some(attr) = attrs.extract("specta", "inline") {
-            result.inline = attr.parse_bool_or_true()?;
-        }
-
-        if let Some(attr) = attrs
+    /// Accept both ordinary and raw spellings of the variant type override.
+    pub(in crate::r#type) fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
+        let common = RustCAttr::from_attrs(attrs)?;
+        let skip = skip_source(attrs)?.is_some();
+        let inline = flag(attrs.extract("specta", "inline"))?.unwrap_or_default();
+        let override_type = attrs
             .extract("specta", "type")
             .or_else(|| attrs.extract("specta", "r#type"))
-        {
-            result.r#type = result.r#type.take().or(Some(attr.parse_type()?));
-        }
-
-        Ok(result)
+            .as_ref()
+            .map(Attribute::parse_type)
+            .transpose()?;
+        Ok(Self {
+            r#type: override_type,
+            skip,
+            inline,
+            common,
+        })
     }
 }

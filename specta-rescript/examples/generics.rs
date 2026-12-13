@@ -1,3 +1,5 @@
+//! Export parameterized Rust records and variants to ReScript.
+
 use specta::{Type, Types};
 
 /// Example showcasing generic types in ReScript.
@@ -7,20 +9,20 @@ use specta::{Type, Types};
 /// Rust's `T`, `E`, `K`, `V` become `'t`, `'e`, `'k`, `'v`.
 
 /// Single type parameter
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Wrapper<T> {
     value: T,
 }
 
 /// Multiple type parameters
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Pair<A, B> {
     first: A,
     second: B,
 }
 
 /// Generic with multiple type parameters — common API response pattern
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct ApiResponse<T, E> {
     data: Option<T>,
     error: Option<E>,
@@ -29,7 +31,7 @@ struct ApiResponse<T, E> {
 }
 
 /// Paginated response — common pattern in APIs
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Page<T> {
     items: Vec<T>,
     total: u32,
@@ -40,7 +42,7 @@ struct Page<T> {
 }
 
 /// Generic enum (non-Result shape)
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Container<T> {
     Empty,
     Single(T),
@@ -48,7 +50,7 @@ enum Container<T> {
 }
 
 /// Generic struct referencing another generic struct
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct CachedValue<T> {
     inner: Wrapper<T>,
     cached_at: String,
@@ -56,7 +58,7 @@ struct CachedValue<T> {
 }
 
 /// Concrete types used with generics
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Article {
     id: u32,
     title: String,
@@ -64,13 +66,14 @@ struct Article {
     author_id: u32,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct ValidationError {
     field: String,
     message: String,
 }
 
-pub fn types() -> Types {
+/// Build the named declarations shared by the executable and its export test.
+fn types() -> Types {
     // Register with concrete type arguments so all referenced types are included
     Types::default()
         .register::<Wrapper<String>>()
@@ -83,30 +86,34 @@ pub fn types() -> Types {
         .register::<ValidationError>()
 }
 
-#[cfg(not(test))]
-fn main() {
-    use specta_rescript::ReScript;
+#[cfg(test)]
+mod tests;
 
+/// The generated declarations checked by the ReScript compiler.
+const OUTPUT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/generated/Generics.res"
+);
+
+/// Use the same exporter for generation and comparison.
+fn exporter() -> specta_rescript::ReScript {
+    specta_rescript::ReScript::default().without_serde()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<(), specta_rescript::Error> {
     println!("Generics Example - Generic types in ReScript");
     println!("{}", "=".repeat(60));
 
     let types = types();
 
-    let rescript = ReScript::default().without_serde();
-    let output = rescript.export(&types).unwrap();
+    let rescript = exporter();
+    let output = rescript.export(&types)?;
 
     println!("Generated ReScript code:\n");
     println!("{}", output);
 
-    rescript
-        .export_to(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/generated/Generics.res"
-            ),
-            &types,
-        )
-        .unwrap();
+    rescript.export_to(OUTPUT, &types)?;
     println!("Generics exported to Generics.res");
 
     println!("\nKey Features Demonstrated:");
@@ -116,4 +123,5 @@ fn main() {
     println!("• Generic enums with data variants");
     println!("• Nested generic types (CachedValue<T> wrapping Wrapper<T>)");
     println!("• Common API patterns (Page<T>, ApiResponse<T, E>)");
+    Ok(())
 }

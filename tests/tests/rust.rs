@@ -1,13 +1,4 @@
-use std::{
-    borrow::Cow,
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{borrow::Cow, cell::Cell, fs, process::Command};
 
 use serde::{Deserialize, Serialize};
 use specta::{
@@ -152,7 +143,7 @@ fn exports_all_rust_datatype_shapes() {
 }
 
 #[test]
-fn applies_serde_format() {
+fn applies_serde_format() -> Result<(), specta_rust::Error> {
     #[derive(Type, Serialize, Deserialize)]
     #[specta(collect = false)]
     #[serde(rename_all = "snake_case")]
@@ -168,7 +159,8 @@ fn applies_serde_format() {
     insta::assert_snapshot!("rust-export-serde", output);
     Rust::default()
         .export(&types, specta_serde::PhasesFormat)
-        .expect("symmetric enum should export under phased formatting");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
@@ -228,37 +220,39 @@ fn collected_inline_references_are_not_rendered_as_names() {
 }
 
 #[test]
-fn exports_module_layouts() {
+fn exports_module_layouts() -> std::io::Result<()> {
     let modules = Rust::default()
         .layout(Layout::Modules)
         .export(&types(), Identity)
         .unwrap();
     insta::assert_snapshot!("rust-export-modules", modules);
-    compile_source("modules", &modules);
+    compile_source("modules", &modules)?;
 
     let prefixed = Rust::default()
         .layout(Layout::ModulePrefixedName)
         .export(&types(), Identity)
         .unwrap();
     insta::assert_snapshot!("rust-export-module-prefixed", prefixed);
-    compile_source("prefixed", &prefixed);
+    compile_source("prefixed", &prefixed)?;
+    Ok(())
 }
 
 #[test]
-fn export_to_creates_parent_and_writes_compileable_source() {
-    let root = test_output_dir("flat");
+fn export_to_creates_parent_and_writes_compileable_source() -> std::io::Result<()> {
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("flat");
     let path = root.join("generated.rs");
-    let _ = fs::remove_dir_all(&root);
 
     Rust::default()
         .derive("Debug")
         .export_to(&path, &types(), Identity)
         .unwrap();
     compile_file(&path, &root);
+    Ok(())
 }
 
 #[test]
-fn generated_single_file_layouts_compile_when_included() {
+fn generated_single_file_layouts_compile_when_included() -> std::io::Result<()> {
     for layout in [
         Layout::FlatFile,
         Layout::Modules,
@@ -268,8 +262,9 @@ fn generated_single_file_layouts_compile_when_included() {
             .layout(layout)
             .export(&types(), Identity)
             .unwrap();
-        compile_included_source(&format!("included-{layout}"), &source);
+        compile_included_source(&format!("included-{layout}"), &source)?;
     }
+    Ok(())
 }
 
 #[test]
@@ -282,7 +277,7 @@ fn recursive_nullable_fields_keep_option_outside_box() {
 }
 
 #[test]
-fn recursion_detection_substitutes_generic_arguments() {
+fn recursion_detection_substitutes_generic_arguments() -> std::io::Result<()> {
     let types = Types::default()
         .register::<GenericRecursiveWrapper<GenericRecursiveNode>>()
         .register::<GenericRecursiveNode>();
@@ -293,11 +288,12 @@ fn recursion_detection_substitutes_generic_arguments() {
         ),
         "generic recursion was not boxed:\n{output}"
     );
-    compile_source("generic-recursion", &output);
+    compile_source("generic-recursion", &output)?;
+    Ok(())
 }
 
 #[test]
-fn recursion_detection_checks_each_generic_instantiation() {
+fn recursion_detection_checks_each_generic_instantiation() -> std::io::Result<()> {
     let types = Types::default()
         .register::<GenericRecursiveLeaf<u8>>()
         .register::<GenericRecursiveBranches<Box<GenericRecursiveBranchedNode>>>()
@@ -309,12 +305,13 @@ fn recursion_detection_checks_each_generic_instantiation() {
         ),
         "later generic instantiation was not checked for recursion:\n{output}"
     );
-    compile_source("branched-generic-recursion", &output);
+    compile_source("branched-generic-recursion", &output)?;
+    Ok(())
 }
 
 #[test]
 #[allow(deprecated)]
-fn internal_deprecated_references_compile_with_denied_warnings() {
+fn internal_deprecated_references_compile_with_denied_warnings() -> std::io::Result<()> {
     #[deprecated = "use New"]
     #[derive(Type)]
     #[specta(collect = false)]
@@ -330,13 +327,14 @@ fn internal_deprecated_references_compile_with_denied_warnings() {
     #[allow(deprecated)]
     let types = Types::default().register::<Old>().register::<New>();
     let output = Rust::default().export(&types, Identity).unwrap();
-    compile_source("deprecated-reference", &output);
+    compile_source("deprecated-reference", &output)?;
+    Ok(())
 }
 
 #[test]
-fn files_layout_writes_module_tree() {
-    let root = test_output_dir("files");
-    let _ = fs::remove_dir_all(&root);
+fn files_layout_writes_module_tree() -> std::io::Result<()> {
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("files");
     Rust::default()
         .layout(Layout::Files)
         .export_to(&root, &types(), Identity)
@@ -354,6 +352,7 @@ fn files_layout_writes_module_tree() {
         fs::read_to_string(root.join("test/rust.rs")).unwrap()
     );
     compile_file(&root.join("mod.rs"), &root);
+    Ok(())
 }
 
 #[test]
@@ -367,34 +366,34 @@ fn files_layout_requires_export_to() {
 }
 
 #[test]
-fn reports_contextual_errors() {
+fn reports_contextual_errors() -> Result<(), specta_rust::Error> {
     let mut invalid = Types::default();
-    NamedDataType::new("not-valid", &mut invalid, |_, ndt| {
+    drop(NamedDataType::new("not-valid", &mut invalid, |_, ndt| {
         ndt.module_path = "api".into();
-        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::bool));
-    });
+        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::Bool));
+    }));
     assert!(matches!(
         Rust::default().export(&invalid, Identity),
         Err(specta_rust::Error::InvalidIdentifier { name, .. }) if name == "not-valid"
     ));
 
     let mut underscore = Types::default();
-    NamedDataType::new("_", &mut underscore, |_, ndt| {
+    drop(NamedDataType::new("_", &mut underscore, |_, ndt| {
         ndt.ty = Some(Struct::unit().into());
-    });
+    }));
     assert!(matches!(
         Rust::default().export(&underscore, Identity),
         Err(specta_rust::Error::InvalidIdentifier { name, .. }) if name == "_"
     ));
 
     let mut opaque = Types::default();
-    NamedDataType::new("Opaque", &mut opaque, |_, ndt| {
+    drop(NamedDataType::new("Opaque", &mut opaque, |_, ndt| {
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(Reference::opaque("custom").into()))
                 .build(),
         );
-    });
+    }));
     assert!(matches!(
         Rust::default().export(&opaque, Identity),
         Err(specta_rust::Error::UnsupportedOpaque { path, .. }) if path.ends_with("Opaque.value")
@@ -405,27 +404,27 @@ fn reports_contextual_errors() {
         ndt.ty = Some(Struct::unit().into());
     });
     let mut dangling = Types::default();
-    NamedDataType::new("Container", &mut dangling, |_, ndt| {
+    drop(NamedDataType::new("Container", &mut dangling, |_, ndt| {
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(dependency.reference(Vec::new()).into()))
                 .build(),
         );
-    });
+    }));
     assert!(matches!(
         Rust::default().export(&dangling, Identity),
         Err(specta_rust::Error::DanglingReference { path, .. }) if path.ends_with("Container.value")
     ));
 
     let mut duplicate = Types::default();
-    NamedDataType::new("Same", &mut duplicate, |_, ndt| {
+    drop(NamedDataType::new("Same", &mut duplicate, |_, ndt| {
         ndt.module_path = "one".into();
-        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::u8));
-    });
-    NamedDataType::new("Same", &mut duplicate, |_, ndt| {
+        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::U8));
+    }));
+    drop(NamedDataType::new("Same", &mut duplicate, |_, ndt| {
         ndt.module_path = "two".into();
-        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::u16));
-    });
+        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::U16));
+    }));
     assert!(matches!(
         Rust::default().export(&duplicate, Identity),
         Err(specta_rust::Error::DuplicateTypeName { name, .. }) if name == "Same"
@@ -433,26 +432,26 @@ fn reports_contextual_errors() {
     Rust::default()
         .layout(Layout::Namespaces)
         .export(&duplicate, Identity)
-        .unwrap();
+        .map(drop)?;
 
     let mut collision = Types::default();
-    NamedDataType::new("api", &mut collision, |_, ndt| {
+    drop(NamedDataType::new("api", &mut collision, |_, ndt| {
         ndt.module_path = "".into();
         ndt.ty = Some(Struct::unit().into());
-    });
-    NamedDataType::new("Thing", &mut collision, |_, ndt| {
+    }));
+    drop(NamedDataType::new("Thing", &mut collision, |_, ndt| {
         ndt.module_path = "api".into();
         ndt.ty = Some(Struct::unit().into());
-    });
+    }));
     assert!(matches!(
         Rust::default().layout(Layout::Modules).export(&collision, Identity),
         Err(specta_rust::Error::ModuleTypeCollision { name, .. }) if name == "api"
     ));
 
     let mut unstable = Types::default();
-    NamedDataType::new("Half", &mut unstable, |_, ndt| {
-        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::f16));
-    });
+    drop(NamedDataType::new("Half", &mut unstable, |_, ndt| {
+        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::F16));
+    }));
     assert!(matches!(
         Rust::default().export(&unstable, Identity),
         Err(specta_rust::Error::UnsupportedPrimitive {
@@ -462,43 +461,47 @@ fn reports_contextual_errors() {
     ));
 
     let mut unused = Types::default();
-    NamedDataType::new("Unused", &mut unused, |_, ndt| {
+    drop(NamedDataType::new("Unused", &mut unused, |_, ndt| {
         ndt.generics = vec![GenericDefinition::new("T".into(), None)].into();
         ndt.ty = Some(Struct::unit().into());
-    });
+    }));
     assert!(matches!(
         Rust::default().export(&unused, Identity),
         Err(specta_rust::Error::UnusedGeneric { name, .. }) if name == "T"
     ));
 
     let mut skipped_generic = Types::default();
-    NamedDataType::new("Skipped", &mut skipped_generic, |_, ndt| {
-        ndt.generics = vec![GenericDefinition::new("T".into(), None)].into();
-        let mut enm = Enum::default();
-        enm.variants = vec![
-            (
-                "Hidden".into(),
-                Variant::unnamed()
-                    .field(Field::new(Generic::new("T".into()).into()))
-                    .skip()
-                    .build(),
-            ),
-            ("Visible".into(), Variant::unit()),
-        ];
-        ndt.ty = Some(enm.into());
-    });
+    drop(NamedDataType::new(
+        "Skipped",
+        &mut skipped_generic,
+        |_, ndt| {
+            ndt.generics = vec![GenericDefinition::new("T".into(), None)].into();
+            let mut enm = Enum::default();
+            enm.variants = vec![
+                (
+                    "Hidden".into(),
+                    Variant::unnamed()
+                        .field(Field::new(Generic::new("T".into()).into()))
+                        .skip()
+                        .build(),
+                ),
+                ("Visible".into(), Variant::unit()),
+            ];
+            ndt.ty = Some(enm.into());
+        },
+    ));
     assert!(matches!(
         Rust::default().export(&skipped_generic, Identity),
         Err(specta_rust::Error::UnusedGeneric { name, .. }) if name == "T"
     ));
+    Ok(())
 }
 
 #[test]
 fn formats_each_datatype_once() {
-    #[derive(Clone)]
-    struct NonIdempotent(Arc<AtomicUsize>);
+    struct NonIdempotent<'a>(&'a Cell<usize>);
 
-    impl Format for NonIdempotent {
+    impl Format for NonIdempotent<'_> {
         fn map_types(&self, types: &Types) -> Result<Cow<'_, Types>, specta::FormatError> {
             Ok(Cow::Owned(types.clone()))
         }
@@ -508,13 +511,13 @@ fn formats_each_datatype_once() {
             _: &Types,
             ty: &DataType,
         ) -> Result<Cow<'_, DataType>, specta::FormatError> {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.0.set(self.0.get().saturating_add(1));
             Ok(Cow::Owned(match ty {
-                DataType::Primitive(specta::datatype::Primitive::i8) => {
-                    DataType::Primitive(specta::datatype::Primitive::i16)
+                DataType::Primitive(specta::datatype::Primitive::I8) => {
+                    DataType::Primitive(specta::datatype::Primitive::I16)
                 }
-                DataType::Primitive(specta::datatype::Primitive::i16) => {
-                    DataType::Primitive(specta::datatype::Primitive::i32)
+                DataType::Primitive(specta::datatype::Primitive::I16) => {
+                    DataType::Primitive(specta::datatype::Primitive::I32)
                 }
                 ty => ty.clone(),
             }))
@@ -527,16 +530,13 @@ fn formats_each_datatype_once() {
         value: i8,
     }
 
-    let calls = Arc::new(AtomicUsize::new(0));
+    let calls = Cell::new(0);
     let output = Rust::default()
-        .export(
-            &Types::default().register::<Once>(),
-            NonIdempotent(calls.clone()),
-        )
+        .export(&Types::default().register::<Once>(), NonIdempotent(&calls))
         .unwrap();
     assert!(output.contains("value: i16"), "{output}");
     assert!(!output.contains("value: i32"), "{output}");
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(calls.get(), 2);
 }
 
 #[test]
@@ -554,8 +554,8 @@ fn formats_the_top_level_named_datatype() {
             ty: &DataType,
         ) -> Result<Cow<'_, DataType>, specta::FormatError> {
             Ok(Cow::Owned(match ty {
-                DataType::Primitive(specta::datatype::Primitive::i8) => {
-                    DataType::Primitive(specta::datatype::Primitive::i16)
+                DataType::Primitive(specta::datatype::Primitive::I8) => {
+                    DataType::Primitive(specta::datatype::Primitive::I16)
                 }
                 ty => ty.clone(),
             }))
@@ -563,10 +563,10 @@ fn formats_the_top_level_named_datatype() {
     }
 
     let mut types = Types::default();
-    NamedDataType::new("Alias", &mut types, |_, ndt| {
+    drop(NamedDataType::new("Alias", &mut types, |_, ndt| {
         ndt.module_path = "".into();
-        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::i8));
-    });
+        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::I8));
+    }));
     let output = Rust::default().export(&types, Promote).unwrap();
     assert!(output.contains("pub type Alias = i16;"), "{output}");
 }
@@ -588,8 +588,8 @@ fn formats_generic_defaults_and_helper_type_graphs() {
             ty: &DataType,
         ) -> Result<Cow<'_, DataType>, specta::FormatError> {
             Ok(Cow::Owned(match ty {
-                DataType::Primitive(specta::datatype::Primitive::i8) => {
-                    DataType::Primitive(specta::datatype::Primitive::i16)
+                DataType::Primitive(specta::datatype::Primitive::I8) => {
+                    DataType::Primitive(specta::datatype::Primitive::I16)
                 }
                 ty => ty.clone(),
             }))
@@ -601,7 +601,7 @@ fn formats_generic_defaults_and_helper_type_graphs() {
         ndt.module_path = "".into();
         ndt.generics = vec![GenericDefinition::new(
             "T".into(),
-            Some(DataType::Primitive(specta::datatype::Primitive::i8)),
+            Some(DataType::Primitive(specta::datatype::Primitive::I8)),
         )]
         .into();
         ndt.ty = Some(Generic::new("T".into()).into());
@@ -620,13 +620,13 @@ fn formats_generic_defaults_and_helper_type_graphs() {
 fn opaque_renderer_and_inline_helpers() {
     let mut types = Types::default();
     let opaque = Reference::opaque("custom");
-    NamedDataType::new("Opaque", &mut types, |_, ndt| {
+    drop(NamedDataType::new("Opaque", &mut types, |_, ndt| {
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(opaque.clone().into()))
                 .build(),
         );
-    });
+    }));
     let exporter = Rust::default().opaque_type(|_| Some("std::path::PathBuf".into()));
     assert!(
         exporter
@@ -639,7 +639,7 @@ fn opaque_renderer_and_inline_helpers() {
             .inline(
                 &types,
                 &DataType::Nullable(Box::new(DataType::Primitive(
-                    specta::datatype::Primitive::u8,
+                    specta::datatype::Primitive::U8,
                 ))),
                 Identity,
             )
@@ -654,7 +654,7 @@ fn opaque_renderer_and_inline_helpers() {
 
 #[test]
 fn inline_tuple_structs_preserve_optional_fields() {
-    let mut field = Field::new(DataType::Primitive(specta::datatype::Primitive::u8));
+    let mut field = Field::new(DataType::Primitive(specta::datatype::Primitive::U8));
     field.optional = true;
     let ty = Struct::unnamed().field(field).build();
     assert_eq!(
@@ -669,7 +669,7 @@ fn inline_tuple_structs_preserve_optional_fields() {
 fn generic_recursive_inline_references_fail_contextually() {
     #[derive(Type)]
     #[specta(collect = false)]
-    struct Node<T>(T, #[specta(inline)] std::vec::Vec<Node<T>>);
+    struct Node<T>(T, #[specta(inline)] Vec<Node<T>>);
 
     #[derive(Type)]
     #[specta(collect = false)]
@@ -700,48 +700,50 @@ fn custom_header_keeps_generated_marker() {
 }
 
 #[test]
-fn exports_named_alias_with_generic_default() {
+fn exports_named_alias_with_generic_default() -> std::io::Result<()> {
     let mut types = Types::default();
-    NamedDataType::new("Items", &mut types, |_, ndt| {
+    drop(NamedDataType::new("Items", &mut types, |_, ndt| {
         ndt.module_path = "".into();
         ndt.generics = vec![GenericDefinition::new(
             "T".into(),
-            Some(DataType::Primitive(specta::datatype::Primitive::u8)),
+            Some(DataType::Primitive(specta::datatype::Primitive::U8)),
         )]
         .into();
         ndt.ty = Some(List::new(Generic::new("T".into()).into()).into());
-    });
+    }));
     let output = Rust::default().export(&types, Identity).unwrap();
     assert!(
         output.contains("pub type Items<T = u8> = ::std::vec::Vec<T>;"),
         "{output}"
     );
-    compile_source("generic-alias", &output);
+    compile_source("generic-alias", &output)?;
+    Ok(())
 }
 
 #[test]
-fn generated_nonstandard_names_compile_with_denied_warnings() {
+fn generated_nonstandard_names_compile_with_denied_warnings() -> std::io::Result<()> {
     let mut types = Types::default();
-    NamedDataType::new("TypeName", &mut types, |_, ndt| {
+    drop(NamedDataType::new("TypeName", &mut types, |_, ndt| {
         ndt.module_path = "API".into();
         ndt.ty = Some(
             Struct::named()
                 .field(
                     "FieldName",
-                    Field::new(DataType::Primitive(specta::datatype::Primitive::bool)),
+                    Field::new(DataType::Primitive(specta::datatype::Primitive::Bool)),
                 )
                 .build(),
         );
-    });
+    }));
     let output = Rust::default()
         .layout(Layout::Modules)
         .export(&types, Identity)
         .unwrap();
-    compile_source("nonstandard-names", &output);
+    compile_source("nonstandard-names", &output)?;
+    Ok(())
 }
 
 #[test]
-fn generated_standard_library_wrappers_cannot_be_shadowed() {
+fn generated_standard_library_wrappers_cannot_be_shadowed() -> std::io::Result<()> {
     #[derive(Type)]
     #[specta(collect = false)]
     struct Option;
@@ -782,13 +784,14 @@ fn generated_standard_library_wrappers_cannot_be_shadowed() {
         output.contains("::std::boxed::Box<RecursiveUsesStd>"),
         "{output}"
     );
-    compile_source("standard-library-shadowing", &output);
+    compile_source("standard-library-shadowing", &output)?;
+    Ok(())
 }
 
 #[test]
-fn files_layout_removes_only_stale_generated_files() {
-    let root = test_output_dir("stale");
-    let _ = fs::remove_dir_all(&root);
+fn files_layout_removes_only_stale_generated_files() -> std::io::Result<()> {
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("stale");
     let exporter = Rust::default().layout(Layout::Files);
     exporter.export_to(&root, &types(), Identity).unwrap();
     let stale = root.join("test/rust.rs");
@@ -803,17 +806,17 @@ fn files_layout_removes_only_stale_generated_files() {
     assert!(root.join("keep.rs").exists());
     assert!(root.join("user-empty").exists());
     assert!(root.join("mod.rs").exists());
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn files_layout_does_not_follow_symlinks() {
+fn files_layout_does_not_follow_symlinks() -> std::io::Result<()> {
     use std::os::unix::fs::symlink;
 
-    let root = test_output_dir("symlink-root");
-    let outside = test_output_dir("symlink-outside");
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&outside);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("symlink-root");
+    let outside = workspace.path().join("symlink-outside");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&outside).unwrap();
     let outside_file = outside.join("generated.rs");
@@ -829,17 +832,17 @@ fn files_layout_does_not_follow_symlinks() {
         .export_to(&root, &Types::default(), Identity)
         .unwrap();
     assert!(outside_file.exists());
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn files_layout_refuses_symlinked_generated_paths() {
+fn files_layout_refuses_symlinked_generated_paths() -> std::io::Result<()> {
     use std::os::unix::fs::symlink;
 
-    let root = test_output_dir("symlink-generated-root");
-    let outside = test_output_dir("symlink-generated-outside");
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&outside);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("symlink-generated-root");
+    let outside = workspace.path().join("symlink-generated-outside");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&outside).unwrap();
     let outside_file = outside.join("target.rs");
@@ -852,26 +855,22 @@ fn files_layout_refuses_symlinked_generated_paths() {
         .unwrap_err();
     assert!(matches!(error, specta_rust::Error::Io { .. }));
     assert_eq!(fs::read_to_string(outside_file).unwrap(), "user owned\n");
+    Ok(())
 }
 
-fn test_output_dir(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/specta-rust-tests")
-        .join(name)
-}
-
-fn compile_source(name: &str, source: &str) {
-    let root = test_output_dir(name);
-    let _ = fs::remove_dir_all(&root);
+fn compile_source(name: &str, source: &str) -> std::io::Result<()> {
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join(name);
     fs::create_dir_all(&root).unwrap();
     let path = root.join("generated.rs");
     fs::write(&path, source).unwrap();
     compile_file(&path, &root);
+    Ok(())
 }
 
-fn compile_included_source(name: &str, source: &str) {
-    let root = test_output_dir(name);
-    let _ = fs::remove_dir_all(&root);
+fn compile_included_source(name: &str, source: &str) -> std::io::Result<()> {
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join(name);
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("generated.rs"), source).unwrap();
     let path = root.join("lib.rs");
@@ -881,6 +880,7 @@ fn compile_included_source(name: &str, source: &str) {
     )
     .unwrap();
     compile_file(&path, &root);
+    Ok(())
 }
 
 fn compile_file(path: &std::path::Path, output_dir: &std::path::Path) {
@@ -1009,7 +1009,7 @@ fn serde_derives_over_a_lowered_graph_report_an_error() {
 }
 
 #[test]
-fn container_reprs_are_left_alone_without_serde_derives() {
+fn container_reprs_are_left_alone_without_serde_derives() -> std::io::Result<()> {
     #[derive(Type, Serialize, Deserialize)]
     #[specta(collect = false)]
     #[serde(untagged)]
@@ -1025,7 +1025,8 @@ fn container_reprs_are_left_alone_without_serde_derives() {
         !output.contains("serde"),
         "serde attributes leaked into a non-serde export:\n{output}"
     );
-    compile_source("serde-container-no-derives", &output);
+    compile_source("serde-container-no-derives", &output)?;
+    Ok(())
 }
 
 #[test]

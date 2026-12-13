@@ -617,7 +617,7 @@ fn specta_hidden_multi_field_adjacent_typescript() {
 // `c`, deserialize requires `c: null`).
 mod wire {
     #[derive(serde::Serialize, serde::Deserialize, Default)]
-    pub struct Option<T>(pub T);
+    pub(super) struct Option<T>(pub T);
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -681,7 +681,7 @@ fn adjacent_tagged_custom_option_skip_phases() {
 #[specta(collect = false)]
 #[serde(tag = "t", content = "c")]
 enum AdjQualifiedOptionSkip {
-    A(#[serde(skip)] std::option::Option<u8>),
+    A(#[serde(skip)] Option<u8>),
     B(#[serde(skip)] ::core::option::Option<u8>),
 }
 

@@ -590,7 +590,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "stask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "strict-test-support",
  "template-core",
@@ -710,9 +710,9 @@ dependencies = [
 
 [[package]]
 name = "template-core"
-version = "0.6.3"
+version = "0.6.4"
 source = "sparse+https://cargo.snoogans.dev/api/v1/crates/"
-checksum = "3d234aa4524a33c0a77a5f90541674e06ad5755d1e32c23e648a6fc76e03086e"
+checksum = "f453627729d9b82f1fec59bc399ba994d5f0dbf7c6bb52369325ddd31e04d783"
 dependencies = [
  "anstyle",
  "bpaf",
@@ -733,9 +733,9 @@ dependencies = [
 
 [[package]]
 name = "template-git"
-version = "0.6.3"
+version = "0.6.4"
 source = "sparse+https://cargo.snoogans.dev/api/v1/crates/"
-checksum = "c90407c543a0ed5b896b166073c012e57f00602afd437287d5f7c85e6453ff90"
+checksum = "775c6b0074fdea5d490aba04da90adb772d81ef5a9e1948cd43b6e83467536cc"
 dependencies = [
  "parking_lot",
  "strict-git",
@@ -746,9 +746,9 @@ dependencies = [
 
 [[package]]
 name = "template-stask"
-version = "0.6.3"
+version = "0.6.4"
 source = "sparse+https://cargo.snoogans.dev/api/v1/crates/"
-checksum = "beaa96a3c3af84acb52524fd035d18e332fc04d1d75ec1ed1d37b9f6ae702272"
+checksum = "e21bb75900f4f6531d21ca30b209b595f2c9e38195aba35edbed55f800344d25"
 dependencies = [
  "template-core",
  "thiserror",

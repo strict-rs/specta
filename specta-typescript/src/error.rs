@@ -201,7 +201,7 @@ enum ErrorKind {
 }
 
 impl Error {
-    fn new(kind: ErrorKind) -> Self {
+    const fn new(kind: ErrorKind) -> Self {
         Self {
             kind,
             named_datatype: None,
@@ -209,19 +209,22 @@ impl Error {
         }
     }
 
+    #[must_use]
     /// The named Rust type being exported when this error occurred, if known.
     pub fn named_datatype(&self) -> Option<&NamedDataType> {
         self.named_datatype.as_deref()
     }
 
+    #[must_use]
     /// TypeScript exporter traversal context for this error.
     pub fn trace(&self) -> &[ErrorTraceFrame] {
         &self.trace
     }
 
     pub(crate) fn with_named_datatype(mut self, ndt: &NamedDataType) -> Self {
-        self.named_datatype
-            .get_or_insert_with(|| Box::new(ndt.clone()));
+        if self.named_datatype.is_none() {
+            self.named_datatype = Some(Box::new(ndt.clone()));
+        }
         self
     }
 
@@ -250,7 +253,7 @@ impl Error {
     /// Construct an error for framework-specific logic.
     pub fn framework(
         message: impl Into<Cow<'static, str>>,
-        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+        source: impl Into<Box<dyn error::Error + Send + Sync>>,
     ) -> Self {
         Self::new(ErrorKind::Framework {
             message: message.into(),
@@ -261,7 +264,7 @@ impl Error {
     /// Construct an error for custom format callbacks.
     pub(crate) fn format(
         message: impl Into<Cow<'static, str>>,
-        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+        source: impl Into<Box<dyn error::Error + Send + Sync>>,
     ) -> Self {
         Self::new(ErrorKind::Format {
             message: message.into(),
@@ -273,7 +276,7 @@ impl Error {
     pub(crate) fn format_at(
         message: impl Into<Cow<'static, str>>,
         path: impl Into<String>,
-        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+        source: impl Into<Box<dyn error::Error + Send + Sync>>,
     ) -> Self {
         Self::new(ErrorKind::Format {
             message: message.into(),

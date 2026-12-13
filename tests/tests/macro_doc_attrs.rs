@@ -32,8 +32,8 @@ enum DocHiddenVariant {
 #[test]
 fn non_literal_doc_attributes_are_ignored() {
     let mut types = specta::Types::default();
-    DocHiddenContainer::definition(&mut types);
-    GeneratedDocsContainer::definition(&mut types);
-    IncludedDocsContainer::definition(&mut types);
-    DocHiddenVariant::definition(&mut types);
+    drop(DocHiddenContainer::definition(&mut types));
+    drop(GeneratedDocsContainer::definition(&mut types));
+    drop(IncludedDocsContainer::definition(&mut types));
+    drop(DocHiddenVariant::definition(&mut types));
 }

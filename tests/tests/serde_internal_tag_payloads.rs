@@ -730,36 +730,36 @@ fn serde_accepts_newtype_and_unit_struct_payloads() {
 }
 
 #[test]
-fn format_accepts_newtype_unit_and_generic_payloads() {
+fn format_accepts_newtype_unit_and_generic_payloads() -> Result<(), specta::FormatError> {
     specta_serde::Format
         .map_types(&Types::default().register::<NewtypePayloads>())
-        .expect("newtype and unit structs are valid internally tagged payloads");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<TransparentWithSkippedSiblingWrapper>())
-        .expect("transparent tuple structs delegate through their sole live field");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<ConvertedPayloadWrapper>())
-        .expect("map-shaped conversion wires are valid internally tagged payloads");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<GenericPayload<UntaggedConvertedEmpty>>())
-        .expect("converted empty branches use their map-shaped wire encoding");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<GenericPayload<Inner>>())
-        .expect("generic payloads must be validated at their concrete use site");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<GenericPayload<ExternalWithoutUnit>>())
-        .expect("external payloads without unit-like variants need no contextual rewrite");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<GenericPayload<ExternalWithUntaggedEmptyStruct>>())
-        .expect("an untagged empty object already merges with an internal tag correctly");
+        .map(drop)?;
     specta_serde::PhasesFormat
         .map_types(
             &Types::default().register::<SerializeOnlyGenericPayload<DirectionalExternalUnit>>(),
         )
-        .expect("contextual generic checks must ignore a phase where the outer variant is skipped");
+        .map(drop)?;
     specta_serde::Format
         .map_types(&Types::default().register::<GenericPayloadWithSkippedScalar<i32>>())
-        .expect("fully skipped variants must not validate their dead scalar payload");
+        .map(drop)?;
 
     let err = specta_serde::Format
         .map_types(&Types::default().register::<GenericPayload<i32>>())
@@ -823,6 +823,7 @@ fn format_accepts_newtype_unit_and_generic_payloads() {
         err.to_string().contains("context-sensitive enum encoding"),
         "unexpected error: {err}"
     );
+    Ok(())
 }
 
 #[test]
@@ -924,7 +925,7 @@ fn contextual_external_enum_shape_substitutes_concrete_generics() {
 
         assert!(
             contains_named_field(wrapper, "Newtype", |ty| {
-                matches!(ty, DataType::Primitive(specta::datatype::Primitive::i32))
+                matches!(ty, DataType::Primitive(specta::datatype::Primitive::I32))
             }),
             "the concrete generic argument must replace the inner placeholder: {wrapper:#?}"
         );
@@ -1024,7 +1025,7 @@ fn contextual_external_enum_applies_serde_field_and_variant_semantics() {
 
     assert!(contains_named_field(wrapper, "wire_value", |ty| matches!(
         ty,
-        DataType::Primitive(specta::datatype::Primitive::i32)
+        DataType::Primitive(specta::datatype::Primitive::I32)
     )));
     assert!(contains_named_field(wrapper, "OldRenamed", |ty| matches!(
         ty,
@@ -1036,7 +1037,7 @@ fn contextual_external_enum_applies_serde_field_and_variant_semantics() {
     )));
     assert!(contains_named_field(wrapper, "raw_value", |ty| matches!(
         ty,
-        DataType::Primitive(specta::datatype::Primitive::i32)
+        DataType::Primitive(specta::datatype::Primitive::I32)
     )));
 }
 
@@ -1056,13 +1057,13 @@ fn skipped_variant_does_not_trigger_contextual_flatten_error() {
 
     assert!(contains_named_field(payload, "value", |ty| matches!(
         ty,
-        DataType::Primitive(specta::datatype::Primitive::i32)
+        DataType::Primitive(specta::datatype::Primitive::I32)
     )));
     assert!(!contains_named_field(payload, "Dead", |_| true));
 }
 
 #[test]
-fn exact_external_map_payload_bypasses_contextual_rebuilding() {
+fn exact_external_map_payload_bypasses_contextual_rebuilding() -> Result<(), specta::FormatError> {
     assert_eq!(
         serde_json::to_value(ExternalFlattenOnlyWrapper::Value(
             ExternalFlattenOnly::Struct {
@@ -1074,7 +1075,8 @@ fn exact_external_map_payload_bypasses_contextual_rebuilding() {
     );
     specta_serde::Format
         .map_types(&Types::default().register::<ExternalFlattenOnlyWrapper>())
-        .expect("an external enum with only map variants already has the contextual wire shape");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
@@ -1120,14 +1122,14 @@ fn contextual_external_enum_lowers_flattened_and_aliased_fields() {
     assert!(
         contains_named_field(aliased, "value", |ty| matches!(
             ty,
-            DataType::Primitive(specta::datatype::Primitive::i32)
+            DataType::Primitive(specta::datatype::Primitive::I32)
         )),
         "aliased payload should accept `value`: {aliased:#?}"
     );
     assert!(
         contains_named_field(aliased, "old_value", |ty| matches!(
             ty,
-            DataType::Primitive(specta::datatype::Primitive::i32)
+            DataType::Primitive(specta::datatype::Primitive::I32)
         )),
         "aliased payload should accept `old_value`: {aliased:#?}"
     );
@@ -1242,7 +1244,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         .expect("mapped map-only wrapper definition should exist");
     assert!(contains_named_field(wrapper, "value", |ty| matches!(
         ty,
-        DataType::Primitive(specta::datatype::Primitive::i32)
+        DataType::Primitive(specta::datatype::Primitive::I32)
     )));
     assert!(
         !contains_string_primitive(wrapper),
@@ -1275,18 +1277,18 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
             .unwrap_or_else(|| panic!("mapped attributed wrapper `{name}` should exist"));
         assert!(contains_named_field(wrapper, "wire_value", |ty| matches!(
             ty,
-            DataType::Primitive(specta::datatype::Primitive::i32)
+            DataType::Primitive(specta::datatype::Primitive::I32)
         )));
         assert_eq!(
             contains_named_field(wrapper, "old_value", |ty| matches!(
                 ty,
-                DataType::Primitive(specta::datatype::Primitive::i32)
+                DataType::Primitive(specta::datatype::Primitive::I32)
             )),
             alias_expected
         );
         assert!(contains_named_field(wrapper, "extra", |ty| matches!(
             ty,
-            DataType::Primitive(specta::datatype::Primitive::i32)
+            DataType::Primitive(specta::datatype::Primitive::I32)
         )));
         assert!(!contains_named_field(wrapper, "value", |_| true));
         assert!(!contains_named_field(wrapper, "inner", |_| true));
@@ -1319,7 +1321,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
     assert!(
         contains_named_field(payload, "value", |ty| matches!(
             ty,
-            DataType::Primitive(specta::datatype::Primitive::i32)
+            DataType::Primitive(specta::datatype::Primitive::I32)
         )),
         "the referenced deserialize map variant must remain live: {payload:#?}"
     );
@@ -1552,7 +1554,7 @@ fn contains_empty_object(ty: &DataType) -> bool {
 
 fn contains_string_primitive(ty: &DataType) -> bool {
     match ty {
-        DataType::Primitive(specta::datatype::Primitive::str) => true,
+        DataType::Primitive(specta::datatype::Primitive::Str) => true,
         DataType::Struct(strct) => match &strct.fields {
             specta::datatype::Fields::Named(fields) => fields
                 .fields

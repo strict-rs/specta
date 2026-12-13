@@ -1,3 +1,5 @@
+//! Generate Valibot schemas for static and runtime contract checks.
+
 use std::{borrow::Cow, collections::HashMap, iter, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -309,7 +311,7 @@ mod flattened_maps {
     use super::*;
 
     #[derive(Type, Serialize, Deserialize)]
-    pub struct StringMap(pub HashMap<String, String>);
+    pub(crate) struct StringMap(pub HashMap<String, String>);
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -383,21 +385,21 @@ mod r#type {
     use super::*;
 
     #[derive(Type, Serialize, Deserialize)]
-    pub struct KeywordModule {
+    pub(crate) struct KeywordModule {
         value: String,
     }
 
     #[derive(Type, Serialize, Deserialize)]
-    pub struct SameKeywordModule {
+    pub(crate) struct SameKeywordModule {
         value: KeywordModule,
     }
 
     #[allow(clippy::module_inception)]
-    pub mod r#type {
+    pub(crate) mod r#type {
         use super::*;
 
         #[derive(Type, Serialize, Deserialize)]
-        pub struct NestedKeywordModule {
+        pub(crate) struct NestedKeywordModule {
             value: String,
         }
     }
@@ -407,7 +409,7 @@ mod keys {
     use super::*;
 
     #[derive(Type, Serialize, Deserialize, Eq, Hash, PartialEq)]
-    pub struct RemoteKey(pub i8);
+    pub(crate) struct RemoteKey(pub i8);
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -420,7 +422,7 @@ struct UsesKeywordModule {
 fn main() {
     let mut types = Remapper::new()
         .rule(
-            Primitive::i64.into(),
+            Primitive::I64.into(),
             specta_valibot::define("v.string()").into(),
         )
         .remap_types(
@@ -461,44 +463,36 @@ fn main() {
         );
     let v_type = NamedDataType::new("PreludeCollision", &mut types, |_, ndt| {
         ndt.module_path = "v".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesV", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesV", &mut types, |_, ndt| {
         ndt.module_path = "other".into();
-        ndt.ty = Some(specta::datatype::DataType::Reference(
-            v_type.reference(vec![]),
-        ));
-    });
+        ndt.ty = Some(DataType::Reference(v_type.reference(vec![])));
+    }));
     let root_type = NamedDataType::new("RootReference", &mut types, |_, ndt| {
         ndt.module_path = "".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
         ndt.module_path = "other".into();
-        ndt.ty = Some(specta::datatype::DataType::Reference(
-            root_type.reference(vec![]),
-        ));
-    });
+        ndt.ty = Some(DataType::Reference(root_type.reference(vec![])));
+    }));
     let parent_type = NamedDataType::new("ParentReference", &mut types, |_, ndt| {
         ndt.module_path = "parent".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesParent", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesParent", &mut types, |_, ndt| {
         ndt.module_path = "parent::child".into();
-        ndt.ty = Some(specta::datatype::DataType::Reference(
-            parent_type.reference(vec![]),
-        ));
-    });
+        ndt.ty = Some(DataType::Reference(parent_type.reference(vec![])));
+    }));
     let index_type = NamedDataType::new("IndexType", &mut types, |_, ndt| {
         ndt.module_path = "index".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
         ndt.module_path = "other".into();
-        ndt.ty = Some(specta::datatype::DataType::Reference(
-            index_type.reference(vec![]),
-        ));
-    });
+        ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
+    }));
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("valibot-typecheck/generated");
     std::fs::create_dir_all(&out).unwrap();
 
@@ -507,7 +501,7 @@ fn main() {
         .unwrap();
     let mut low_level_types = Types::default();
     let low_level_record = NamedDataType::new("LowLevelRecord", &mut low_level_types, |_, ndt| {
-        ndt.ty = Some(Map::new(Primitive::str.into(), Primitive::str.into()).into());
+        ndt.ty = Some(Map::new(Primitive::Str.into(), Primitive::Str.into()).into());
     });
     let low_level_export = primitives::export(
         &Valibot::default(),
@@ -519,7 +513,7 @@ fn main() {
     let low_level_inline = primitives::inline(
         &Valibot::default(),
         &low_level_types,
-        &Map::new(Primitive::str.into(), Primitive::str.into()).into(),
+        &Map::new(Primitive::Str.into(), Primitive::Str.into()).into(),
     )
     .unwrap();
     let inline_reference = specta::datatype::inline(&mut low_level_types, EmptyObject::definition);
@@ -546,17 +540,17 @@ fn main() {
         &mut manual_namespace_types,
         |_, ndt| {
             ndt.module_path = "".into();
-            ndt.ty = Some(Primitive::str.into());
+            ndt.ty = Some(Primitive::Str.into());
         },
     );
-    NamedDataType::new(
+    drop(NamedDataType::new(
         "AutomaticNamespaceType",
         &mut manual_namespace_types,
         |_, ndt| {
             ndt.module_path = "".into();
             ndt.ty = Some(DataType::Reference(manual_namespace_type.reference(vec![])));
         },
-    );
+    ));
     Valibot::default()
         .layout(Layout::Namespaces)
         .framework_runtime(|exporter| {
@@ -579,14 +573,16 @@ fn main() {
     let module_prefixed_root =
         NamedDataType::new("RootType", &mut module_prefixed_types, |_, ndt| {
             ndt.module_path = "".into();
-            ndt.ty = Some(Primitive::str.into());
+            ndt.ty = Some(Primitive::Str.into());
         });
-    NamedDataType::new("UsesRootType", &mut module_prefixed_types, |_, ndt| {
-        ndt.module_path = "".into();
-        ndt.ty = Some(specta::datatype::DataType::Reference(
-            module_prefixed_root.reference(vec![]),
-        ));
-    });
+    drop(NamedDataType::new(
+        "UsesRootType",
+        &mut module_prefixed_types,
+        |_, ndt| {
+            ndt.module_path = "".into();
+            ndt.ty = Some(DataType::Reference(module_prefixed_root.reference(vec![])));
+        },
+    ));
     Valibot::default()
         .layout(Layout::ModulePrefixedName)
         .export_to(
@@ -604,12 +600,16 @@ fn main() {
     let mut manual_file_types = Types::default();
     let sibling = NamedDataType::new("Sibling", &mut manual_file_types, |_, ndt| {
         ndt.module_path = "nested".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("ManualNested", &mut manual_file_types, |_, ndt| {
-        ndt.module_path = "nested".into();
-        ndt.ty = Some(DataType::Reference(sibling.reference(vec![])));
-    });
+    drop(NamedDataType::new(
+        "ManualNested",
+        &mut manual_file_types,
+        |_, ndt| {
+            ndt.module_path = "nested".into();
+            ndt.ty = Some(DataType::Reference(sibling.reference(vec![])));
+        },
+    ));
     Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|exporter| {
@@ -628,10 +628,14 @@ fn main() {
 
     let mut separate_declaration_spaces = Types::default();
     for name in ["Foo", "FooSchema"] {
-        NamedDataType::new(name, &mut separate_declaration_spaces, |_, ndt| {
-            ndt.module_path = "source".into();
-            ndt.ty = Some(Primitive::str.into());
-        });
+        drop(NamedDataType::new(
+            name,
+            &mut separate_declaration_spaces,
+            |_, ndt| {
+                ndt.module_path = "source".into();
+                ndt.ty = Some(Primitive::Str.into());
+            },
+        ));
     }
     Valibot::default()
         .layout(Layout::Files)

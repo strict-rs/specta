@@ -17,7 +17,7 @@ fn inline_data_type(data_type: &DataType) -> &DataType {
 
 fn named_data_type<T: Type>(name: &str) -> DataType {
     let mut types = Types::default();
-    T::definition(&mut types);
+    drop(T::definition(&mut types));
     types
         .into_unsorted_iter()
         .find(|data_type| data_type.name == name)
@@ -62,7 +62,7 @@ fn offset_and_zoned_datetimes_use_string_wire_types()
         |observed| {
             observed
                 .iter()
-                .all(|dt| inline_data_type(dt) == &DataType::Primitive(Primitive::str))
+                .all(|dt| inline_data_type(dt) == &DataType::Primitive(Primitive::Str))
         },
     )
     .map(drop)
@@ -75,7 +75,7 @@ fn nested_passthrough_wrappers_use_concrete_generics() {
 
     assert_eq!(
         inline_data_type(&data_type),
-        &DataType::Primitive(Primitive::u32)
+        &DataType::Primitive(Primitive::U32)
     );
     assert!(!format!("{data_type:#?}").contains("Recursive"));
 }
@@ -150,11 +150,11 @@ fn system_time_uses_serde_field_shape() {
         [
             (
                 "secs_since_epoch",
-                Some(&DataType::Primitive(Primitive::u64))
+                Some(&DataType::Primitive(Primitive::U64))
             ),
             (
                 "nanos_since_epoch",
-                Some(&DataType::Primitive(Primitive::u32))
+                Some(&DataType::Primitive(Primitive::U32))
             ),
         ]
     );
@@ -162,18 +162,18 @@ fn system_time_uses_serde_field_shape() {
 
 #[test]
 fn bounded_sequence_containers_are_variable_length_lists() {
-    assert_variable_list::<heapless::Vec<i32, 8>>(Primitive::i32);
-    assert_variable_list::<heapless::Deque<i32, 8>>(Primitive::i32);
-    assert_variable_list::<heapless::HistoryBuf<i32, 8>>(Primitive::i32);
+    assert_variable_list::<heapless::Vec<i32, 8>>(Primitive::I32);
+    assert_variable_list::<heapless::Deque<i32, 8>>(Primitive::I32);
+    assert_variable_list::<heapless::HistoryBuf<i32, 8>>(Primitive::I32);
     assert_variable_list::<heapless::BinaryHeap<i32, heapless::binary_heap::Min, 8>>(
-        Primitive::i32,
+        Primitive::I32,
     );
-    assert_variable_list::<arrayvec::ArrayVec<i32, 8>>(Primitive::i32);
+    assert_variable_list::<arrayvec::ArrayVec<i32, 8>>(Primitive::I32);
 }
 
 #[test]
 fn smallvec_uses_its_item_type() {
-    assert_variable_list::<smallvec::SmallVec<[i32; 8]>>(Primitive::i32);
+    assert_variable_list::<smallvec::SmallVec<[i32; 8]>>(Primitive::I32);
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn nested_smallvecs_do_not_trigger_false_recursion() {
 
     assert_eq!(outer.length, None);
     assert_eq!(inner.length, None);
-    assert_eq!(inner.ty.as_ref(), &DataType::Primitive(Primitive::i32));
+    assert_eq!(inner.ty.as_ref(), &DataType::Primitive(Primitive::I32));
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn uhlc_id_uses_its_byte_array_shape() {
     };
 
     assert_eq!(list.length, Some(16));
-    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::u8));
+    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::U8));
 }
 
 #[derive(Type)]
@@ -231,7 +231,7 @@ fn uhlc_id_keeps_its_length_inside_const_generic_types() {
     };
 
     assert_eq!(list.length, Some(16));
-    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::u8));
+    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::U8));
 }
 
 #[derive(Type)]

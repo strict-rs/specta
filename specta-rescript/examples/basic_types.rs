@@ -1,3 +1,5 @@
+//! Export primitives, collections, tuples, and nested records to ReScript.
+
 use specta::{Type, Types};
 use std::collections::HashMap;
 
@@ -7,7 +9,7 @@ use std::collections::HashMap;
 /// and converts them to appropriate ReScript types.
 
 /// All supported primitive types
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Primitives {
     // Integer types map to ReScript `int` or `bigint` based on their range.
     small_int: i8,
@@ -34,7 +36,7 @@ struct Primitives {
 }
 
 /// Optional fields — map to `option<t>`
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct WithOptionals {
     required: String,
     optional_string: Option<String>,
@@ -44,7 +46,7 @@ struct WithOptionals {
 }
 
 /// Collections
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Collections {
     // Vec<T> -> `array<t>`
     tags: Vec<String>,
@@ -60,7 +62,7 @@ struct Collections {
 }
 
 /// Maps — only string-keyed maps supported; map to `dict<v>`
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct WithMaps {
     headers: HashMap<String, String>,
     settings: HashMap<String, i32>,
@@ -68,7 +70,7 @@ struct WithMaps {
 }
 
 /// Tuple types
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct WithTuples {
     pair: (String, i32),
     triple: (String, i32, bool),
@@ -76,7 +78,7 @@ struct WithTuples {
 }
 
 /// Nested structs
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Address {
     street: String,
     city: String,
@@ -84,14 +86,14 @@ struct Address {
     postal_code: Option<String>,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct UserProfile {
     display_name: String,
     bio: Option<String>,
     avatar_url: Option<String>,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct User {
     id: u32,
     email: String,
@@ -100,7 +102,8 @@ struct User {
     tags: Vec<String>,
 }
 
-pub fn types() -> Types {
+/// Build the named declarations shared by the executable and its export test.
+fn types() -> Types {
     Types::default()
         .register::<Primitives>()
         .register::<WithOptionals>()
@@ -112,30 +115,34 @@ pub fn types() -> Types {
         .register::<User>()
 }
 
-#[cfg(not(test))]
-fn main() {
-    use specta_rescript::ReScript;
+#[cfg(test)]
+mod tests;
 
+/// The generated declarations checked by the ReScript compiler.
+const OUTPUT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/generated/BasicTypes.res"
+);
+
+/// Use the same exporter for generation and comparison.
+fn exporter() -> specta_rescript::ReScript {
+    specta_rescript::ReScript::default().without_serde()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<(), specta_rescript::Error> {
     println!("Basic Types Example - Generating ReScript from Rust types");
     println!("{}", "=".repeat(60));
 
     let types = types();
 
-    let rescript = ReScript::default().without_serde();
-    let output = rescript.export(&types).unwrap();
+    let rescript = exporter();
+    let output = rescript.export(&types)?;
 
     println!("Generated ReScript code:\n");
     println!("{}", output);
 
-    rescript
-        .export_to(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/generated/BasicTypes.res"
-            ),
-            &types,
-        )
-        .unwrap();
+    rescript.export_to(OUTPUT, &types)?;
     println!("Basic types exported to BasicTypes.res");
 
     println!("\nKey Features Demonstrated:");
@@ -148,4 +155,5 @@ fn main() {
     println!("• HashMap<String, V> -> dict<v>");
     println!("• Tuples -> (t1, t2, ...)");
     println!("• Nested struct references");
+    Ok(())
 }

@@ -1,7 +1,8 @@
 [package]
 name = "specta-valibot"
 description = "Export your Rust types to Valibot schemas for TypeScript"
-version = "0.0.5"
+version = "0.0.7"
+publish.workspace = true
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -9,7 +10,7 @@ repository = { workspace = true }
 documentation = "https://docs.rs/specta-valibot/latest/specta-valibot"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
+readme.workspace = true
 rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
@@ -27,11 +28,11 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta.workspace = true
 serde = { version = "1", default-features = false, optional = true }
-specta-typescript = { version = "=0.0.14", path = "../specta-typescript" }
+specta-typescript.workspace = true
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-serde.workspace = true
 specta-util = { workspace = true }

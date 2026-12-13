@@ -1,34 +1,44 @@
-#![allow(unused)]
+//! Collect user-facing types automatically while keeping internal metrics private.
 
 use specta::Type;
 use specta_typescript::Typescript;
 
-#[derive(Type)]
+/// Author of a post.
+#[derive(Debug, Type)]
 pub struct User {
-    id: String,
-    name: String,
+    /// Stable user identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
 }
 
-#[derive(Type)]
+/// Published post with its author and comments.
+#[derive(Debug, Type)]
 pub struct Post {
-    id: String,
-    author: User,
-    comments: Vec<Comment>,
+    /// Stable post identifier.
+    pub id: String,
+    /// Author of the post.
+    pub author: User,
+    /// Comments in display order.
+    pub comments: Vec<Comment>,
 }
 
-#[derive(Type)]
+/// A reader's comment.
+#[derive(Debug, Type)]
 pub struct Comment {
-    body: String,
+    /// Text left by the reader.
+    pub body: String,
 }
 
-// This type can still derive `Type`, but it is left out of `specta::collect()`.
-#[derive(Type)]
+/// This type derives `Type` but opts out of `specta::collect()`.
+#[derive(Debug, Clone, Copy, Type)]
 #[specta(collect = false)]
 pub struct InternalMetrics {
-    latency_ms: u64,
+    /// Server latency in milliseconds.
+    pub latency_ms: u64,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), specta_typescript::Error> {
     let output = Typescript::default().export(&specta::collect(), specta_serde::Format)?;
 
     println!("{output}");

@@ -133,7 +133,7 @@ use parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs};
 use phased::PhasedTy;
 use repr::EnumRepr;
 
-pub use error::Error;
+pub use error::{Error, ErrorKind};
 pub use phased::{Phased, phased};
 
 /// Selects which directional type shape to use with [`PhasesFormat`].
@@ -161,10 +161,16 @@ pub enum Phase {
 /// optional and aliases add accepted names. Use [`PhasesFormat`] when consumers
 /// need exact directional shapes or when the two directions cannot be safely
 /// unified.
+#[derive(Debug, Clone, Copy)]
 pub struct Format;
 
-impl specta::Format for Format {
-    fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+impl Format {
+    /// Resolve the graph while retaining concrete Serde projection failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native projection error if the graph cannot be represented as a shared wire shape.
+    pub fn resolve_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, Error> {
         validate::validate_for_mode(types, validate::ApplyMode::Unified)?;
 
         let mut out = types.clone();
@@ -201,13 +207,22 @@ impl specta::Format for Format {
         });
 
         if let Some(err) = rewrite_err {
-            return Err(Box::new(err));
+            return Err(err);
         }
 
         Ok(Cow::Owned(out))
     }
 
-    fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
+    /// Resolve an individual datatype without erasing its projection failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native projection error if the datatype cannot be represented as a shared wire shape.
+    pub fn resolve_type(
+        &'_ self,
+        types: &Types,
+        dt: &DataType,
+    ) -> Result<Cow<'_, DataType>, Error> {
         if datatype_is_registered_definition(types, dt) {
             return Ok(Cow::Owned(dt.clone()));
         }
@@ -245,10 +260,16 @@ impl specta::Format for Format {
 /// types for definitions that need to diverge, while unchanged definitions stay
 /// shared. Inline datatype rendering uses the serialize-facing shape; use
 /// [`select_phase_datatype`] to inspect either direction explicitly.
+#[derive(Debug, Clone, Copy)]
 pub struct PhasesFormat;
 
-impl specta::Format for PhasesFormat {
-    fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+impl PhasesFormat {
+    /// Resolve the graph while retaining concrete Serde projection failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native projection error if a directional wire shape cannot be represented.
+    pub fn resolve_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, Error> {
         validate::validate_for_mode(types, validate::ApplyMode::Phases)?;
 
         let originals = types.into_unsorted_iter().collect::<Vec<_>>();
@@ -265,19 +286,17 @@ impl specta::Format for PhasesFormat {
                 reverse_dependencies
                     .entry(dep.clone())
                     .or_default()
-                    .insert(key.clone());
+                    .extend([key.clone()]);
             }
-            dependencies.insert(key, deps);
+            dependencies.extend([(key, deps)]);
         }
 
         let mut split_types = HashSet::new();
         for ndt in &originals {
-            if ndt
-                .ty
-                .as_ref()
-                .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false))
+            if let Some(ty) = &ndt.ty
+                && has_local_phase_difference(ty)?
             {
-                split_types.insert(TypeIdentity::from_ndt(ndt));
+                split_types.extend([TypeIdentity::from_ndt(ndt)]);
             }
         }
 
@@ -304,13 +323,13 @@ impl specta::Format for PhasesFormat {
 
                 let deserialize_ndt = build_from_original(original, PhaseRewrite::Deserialize)?;
 
-                generated.insert(
+                generated.extend([(
                     key,
                     SplitGeneratedTypes {
                         serialize: serialize_ndt,
                         deserialize: Box::new(deserialize_ndt),
                     },
-                );
+                )]);
             }
         }
 
@@ -339,7 +358,7 @@ impl specta::Format for PhasesFormat {
                 rewrite_err = Some(err);
             }
             if let Some(err) = rewrite_err.take() {
-                return Err(Box::new(err));
+                return Err(err);
             }
 
             if let Some(ty) = generated_types_for_phase.deserialize.ty.as_mut()
@@ -355,10 +374,10 @@ impl specta::Format for PhasesFormat {
                 rewrite_err = Some(err);
             }
             if let Some(err) = rewrite_err {
-                return Err(Box::new(err));
+                return Err(err);
             }
 
-            generated.insert(key, generated_types_for_phase);
+            generated.extend([(key, generated_types_for_phase)]);
         }
 
         for generated_types_for_phase in generated.values_mut() {
@@ -369,8 +388,10 @@ impl specta::Format for PhasesFormat {
                 (*generated_types_for_phase.deserialize).clone(),
             ));
 
-            generated_types.insert(TypeIdentity::from_ndt(&serialize));
-            generated_types.insert(TypeIdentity::from_ndt(&deserialize));
+            generated_types.extend([
+                TypeIdentity::from_ndt(&serialize),
+                TypeIdentity::from_ndt(&deserialize),
+            ]);
 
             generated_types_for_phase.serialize = serialize;
             generated_types_for_phase.deserialize = deserialize;
@@ -451,7 +472,7 @@ impl specta::Format for PhasesFormat {
         });
 
         if let Some(err) = rewrite_err {
-            return Err(Box::new(err));
+            return Err(err);
         }
 
         let mut rewrite_err = None;
@@ -524,13 +545,22 @@ impl specta::Format for PhasesFormat {
         });
 
         if let Some(err) = rewrite_err {
-            return Err(Box::new(err));
+            return Err(err);
         }
 
         Ok(Cow::Owned(out))
     }
 
-    fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
+    /// Resolve an individual datatype without erasing its projection failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native projection error if the serialization shape cannot be represented.
+    pub fn resolve_type(
+        &'_ self,
+        types: &Types,
+        dt: &DataType,
+    ) -> Result<Cow<'_, DataType>, Error> {
         if datatype_is_registered_definition(types, dt) {
             return Ok(Cow::Owned(dt.clone()));
         }
@@ -561,12 +591,33 @@ impl specta::Format for PhasesFormat {
     }
 }
 
+impl specta::Format for Format {
+    fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+        self.resolve_types(types).map_err(Into::into)
+    }
+
+    fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
+        self.resolve_type(types, dt).map_err(Into::into)
+    }
+}
+
+impl specta::Format for PhasesFormat {
+    fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+        self.resolve_types(types).map_err(Into::into)
+    }
+
+    fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
+        self.resolve_type(types, dt).map_err(Into::into)
+    }
+}
+
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {
     types
         .into_unsorted_iter()
         .any(|ndt| ndt.ty.as_ref() == Some(dt))
 }
 
+#[must_use]
 /// Rewrites a [`DataType`] to the requested directional shape for [`PhasesFormat`].
 ///
 /// This is useful for exporter integrations that need deserialize-specific input
@@ -850,7 +901,7 @@ impl FlattenedKeys {
 }
 
 impl TypeIdentity {
-    fn from_ndt(ty: &specta::datatype::NamedDataType) -> Self {
+    fn from_ndt(ty: &NamedDataType) -> Self {
         let location = ty.location;
         Self {
             name: ty.name.to_string(),
@@ -998,19 +1049,24 @@ fn rewrite_datatype_for_phase_inner(
                 exact: HashSet::from([tag]),
                 any: false,
             });
-            if let Some(intersection) = lower_field_aliases_for_phase_with_relaxed_names(
+            if let Some(aliases) = lower_field_aliases_for_phase(
                 &mut s.fields,
                 mode,
-                true,
+                s.attributes
+                    .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
+                    && !s.attributes.contains_key(FLATTENED_PAYLOAD_MARKER),
                 relaxed_names.as_ref(),
             )? {
-                *ty = intersection;
+                *ty = aliases;
             }
         }
         DataType::Enum(e) => {
             filter_enum_variants_for_phase(e, mode)?;
             let container_attrs = SerdeContainerAttrs::from_attributes(&e.attributes)?;
             let repr = EnumRepr::from_attrs(&e.attributes)?;
+            let strict_objects = e
+                .attributes
+                .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS);
 
             for (variant_name, variant) in &mut e.variants {
                 let rename_rule =
@@ -1053,6 +1109,11 @@ fn rewrite_datatype_for_phase_inner(
 
                 let lowered = if has_flattened && (!internal_variant || variant_is_untagged) {
                     let mut strct = Struct::unit();
+                    if strict_objects {
+                        strct
+                            .attributes
+                            .insert(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS, true);
+                    }
                     std::mem::swap(&mut strct.fields, &mut variant.fields);
                     lower_flattened_struct_inner(
                         &mut strct,
@@ -1062,13 +1123,19 @@ fn rewrite_datatype_for_phase_inner(
                         split_types,
                         expanding_flattened,
                     )?
-                } else if has_flattened {
-                    // A plain internally tagged variant: `transform_internal_variant`
-                    // lowers flatten (and its aliases) itself, in context with
-                    // the tag key, so lowering again here would double-apply it.
+                } else if has_flattened
+                    || (strict_objects && internal_variant && !variant_is_untagged)
+                {
+                    // The discriminator must participate in the merged key set.
+                    // Defer these named fields until the tag has been inserted.
                     None
                 } else {
-                    lower_field_aliases_for_phase(&mut variant.fields, mode, true)?
+                    lower_field_aliases_for_phase(
+                        &mut variant.fields,
+                        mode,
+                        strict_objects && (!internal_variant || variant_is_untagged),
+                        None,
+                    )?
                 };
 
                 if let Some(lowered) = lowered {
@@ -1244,28 +1311,38 @@ fn lower_flattened_struct_inner(
         return Ok(None);
     }
 
+    let strict = strct
+        .attributes
+        .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
+        && !strct.attributes.contains_key(FLATTENED_PAYLOAD_MARKER);
     let mut surrounding_keys = FlattenedKeys::default();
     let mut flattened_key_counts = HashMap::<String, usize>::new();
     for (name, field) in &named.fields {
-        if field.ty.is_none() {
+        let Some(ty) = &field.ty else {
             continue;
-        }
+        };
         if field_is_flattened(field) {
             let mut keys = FlattenedKeys::default();
             collect_flattened_keys(
-                field.ty.as_ref().expect("checked above"),
+                ty,
                 mode,
                 original_types,
                 &mut FlattenedAliasVisits::default(),
                 &mut keys,
             );
             for key in keys.exact {
-                *flattened_key_counts.entry(key).or_default() += 1;
+                let count = flattened_key_counts.entry(key).or_default();
+                *count = count.saturating_add(1);
             }
             surrounding_keys.any |= keys.any;
         } else {
-            surrounding_keys.exact.insert(name.to_string());
+            surrounding_keys.exact.extend([name.to_string()]);
         }
+    }
+    // A finite outer base carries the closure of the merged record. A bare
+    // flattened payload or an open key space cannot preserve that contract.
+    if strict && (surrounding_keys.exact.is_empty() || surrounding_keys.any) {
+        return Err(Error::unsupported_strict_flatten(named.clone()));
     }
     surrounding_keys.exact.extend(
         flattened_key_counts
@@ -1310,10 +1387,7 @@ fn lower_flattened_struct_inner(
         }
     }
 
-    let mut base = match base.build() {
-        DataType::Struct(base) => base,
-        _ => unreachable!("Struct::named always builds a struct"),
-    };
+    let mut base = base.build_struct();
     if matches!(&base.fields, Fields::Named(named) if !named.fields.is_empty()) {
         base.attributes = strct.attributes.clone();
         let mut flattened_keys = FlattenedKeys::default();
@@ -1326,14 +1400,20 @@ fn lower_flattened_struct_inner(
                 &mut flattened_keys,
             );
         }
-        let base = lower_field_aliases_for_phase_with_relaxed_names(
+        let base = lower_field_aliases_for_phase(
             &mut base.fields,
             mode,
-            true,
+            strict,
             matches!(mode, PhaseRewrite::Unified).then_some(&flattened_keys),
         )?
         .unwrap_or(DataType::Struct(base));
-        mandatory.insert(0, base);
+        match base {
+            DataType::Intersection(mut parts) if strict => {
+                parts.append(&mut mandatory);
+                mandatory = parts;
+            }
+            base => mandatory.insert(0, base),
+        }
     }
 
     Ok(Some(flatten_intersection_with_optionals(
@@ -1418,7 +1498,7 @@ fn flattened_payload_datatype_inner(
         Some(referenced.name.as_ref()),
         expanding_flattened,
     );
-    expanding_flattened.remove(&identity);
+    drop(expanding_flattened.take(&identity));
     result?;
     Ok(payload)
 }
@@ -1716,14 +1796,6 @@ fn flatten_intersection_with_optionals(
     DataType::Enum(union)
 }
 
-fn lower_field_aliases_for_phase(
-    fields: &mut Fields,
-    mode: PhaseRewrite,
-    exclude_other_names: bool,
-) -> Result<Option<DataType>, Error> {
-    lower_field_aliases_for_phase_with_relaxed_names(fields, mode, exclude_other_names, None)
-}
-
 fn collect_flattened_keys(
     ty: &DataType,
     mode: PhaseRewrite,
@@ -1767,7 +1839,7 @@ fn collect_flattened_keys(
                 .and_then(|attrs| attrs.tag.as_ref())
                 && matches!(strct.fields, Fields::Named(_))
             {
-                keys.exact.insert(tag.to_string());
+                keys.exact.extend([tag.to_string()]);
             }
 
             if let Fields::Unnamed(fields) = &strct.fields {
@@ -1838,17 +1910,20 @@ fn collect_flattened_keys(
                                     Fields::Unit => {}
                                 }
                             } else {
-                                keys.exact.insert(
-                                    serialized_variant_name(name, variant, &container_attrs, mode)
-                                        .unwrap_or_else(|_| name.to_string()),
-                                );
+                                keys.exact.extend([serialized_variant_name(
+                                    name,
+                                    variant,
+                                    &container_attrs,
+                                    mode,
+                                )
+                                .unwrap_or_else(|_| name.to_string())]);
                             }
                         }
                     }
                     return;
                 }
                 Some(EnumRepr::Adjacent { tag, content }) => {
-                    keys.exact.insert(tag.into_owned());
+                    keys.exact.extend([tag.into_owned()]);
                     if enm.variants.iter().any(|(_, variant)| {
                         let skipped = variant.skip
                             || SerdeVariantAttrs::from_attributes(&variant.attributes)
@@ -1864,12 +1939,12 @@ fn collect_flattened_keys(
                             && !matches!(variant.fields, Fields::Unit)
                             && (!skipped_newtype || !matches!(mode, PhaseRewrite::Serialize))
                     }) {
-                        keys.exact.insert(content.into_owned());
+                        keys.exact.extend([content.into_owned()]);
                     }
                     return;
                 }
                 Some(EnumRepr::Internal { tag }) => {
-                    keys.exact.insert(tag.into_owned());
+                    keys.exact.extend([tag.into_owned()]);
                 }
                 Some(EnumRepr::Untagged) | None => {}
             }
@@ -1966,50 +2041,45 @@ fn collect_field_keys(
             let attrs = SerdeFieldAttrs::from_attributes(&field.attributes)
                 .ok()
                 .flatten();
-            keys.exact.insert(
-                phase_field_key(name, attrs.as_ref(), rename_all_rule, mode)
-                    .unwrap_or_else(|_| name.to_string()),
+            keys.exact.extend(
+                [phase_field_key(name, attrs.as_ref(), rename_all_rule, mode)
+                    .unwrap_or_else(|_| name.to_string())],
             );
         }
     }
 }
 
+/// Relax aliases that would exclude keys already owned by an enclosing record.
 fn relax_alias_exclusions(ty: &mut DataType, keys: &FlattenedKeys) {
-    relax_alias_exclusions_inner(ty, keys);
+    visit_alias_exclusions(ty, keys, &mut false);
 }
 
-fn relax_alias_exclusions_inner(ty: &mut DataType, keys: &FlattenedKeys) -> bool {
+/// Remove conflicting exclusions and invalidate deferred unions enclosing a change.
+fn visit_alias_exclusions(ty: &mut DataType, keys: &FlattenedKeys, changed: &mut bool) {
+    let filter = |fields: &mut specta::datatype::NamedFields| {
+        let previous_len = fields.fields.len();
+        fields.fields.retain(|(name, field)| {
+            !(keys.contains(name.as_ref())
+                && field.attributes.contains_key(ALIAS_EXCLUSION_MARKER)
+                && matches!(field.ty.as_ref(), Some(DataType::Enum(enm)) if enm.variants.is_empty()))
+        });
+        previous_len != fields.fields.len()
+    };
     match ty {
         DataType::Struct(strct) => {
             if let Fields::Named(named) = &mut strct.fields {
-                let previous_len = named.fields.len();
-                named.fields.retain(|(name, field)| {
-                    !(keys.contains(name.as_ref())
-                        && field.attributes.contains_key(ALIAS_EXCLUSION_MARKER)
-                        && matches!(field.ty.as_ref(), Some(DataType::Enum(enm)) if enm.variants.is_empty()))
-                });
-                previous_len != named.fields.len()
-            } else {
-                false
+                *changed |= filter(named);
             }
         }
         DataType::Enum(enm) => {
             let mut relaxed = false;
             for (_, variant) in &mut enm.variants {
                 match &mut variant.fields {
-                    Fields::Named(fields) => {
-                        let previous_len = fields.fields.len();
-                        fields.fields.retain(|(name, field)| {
-                            !(keys.contains(name.as_ref())
-                                && field.attributes.contains_key(ALIAS_EXCLUSION_MARKER)
-                                && matches!(field.ty.as_ref(), Some(DataType::Enum(enm)) if enm.variants.is_empty()))
-                        });
-                        relaxed |= previous_len != fields.fields.len();
-                    }
+                    Fields::Named(fields) => relaxed |= filter(fields),
                     Fields::Unnamed(fields) => {
                         for field in &mut fields.fields {
                             if let Some(ty) = &mut field.ty {
-                                relaxed |= relax_alias_exclusions_inner(ty, keys);
+                                visit_alias_exclusions(ty, keys, &mut relaxed);
                             }
                         }
                     }
@@ -2017,15 +2087,17 @@ fn relax_alias_exclusions_inner(ty: &mut DataType, keys: &FlattenedKeys) -> bool
                 }
             }
             if relaxed {
-                enm.attributes.remove(DEFERRED_ALIAS_UNION_MARKER);
+                enm.attributes.remove_all([DEFERRED_ALIAS_UNION_MARKER]);
             }
-            relaxed
+            *changed |= relaxed;
         }
-        DataType::Intersection(elements) => elements.iter_mut().fold(false, |relaxed, element| {
-            relax_alias_exclusions_inner(element, keys) || relaxed
-        }),
-        DataType::Nullable(inner) => relax_alias_exclusions_inner(inner, keys),
-        _ => false,
+        DataType::Intersection(elements) => {
+            for element in elements {
+                visit_alias_exclusions(element, keys, changed);
+            }
+        }
+        DataType::Nullable(inner) => visit_alias_exclusions(inner, keys, changed),
+        _ => {}
     }
 }
 
@@ -2081,10 +2153,12 @@ fn suppress_alias_branches_for_reserved_keys(ty: &mut DataType, keys: &Flattened
     }
 }
 
-fn lower_field_aliases_for_phase_with_relaxed_names(
+/// Keep each set of spellings independent. An outer closed record applies its
+/// key policy once to the whole intersection, including all alias groups.
+fn lower_field_aliases_for_phase(
     fields: &mut Fields,
     mode: PhaseRewrite,
-    exclude_other_names: bool,
+    strict: bool,
     relaxed_names: Option<&FlattenedKeys>,
 ) -> Result<Option<DataType>, Error> {
     if !matches!(mode, PhaseRewrite::Unified | PhaseRewrite::Deserialize) {
@@ -2121,22 +2195,21 @@ fn lower_field_aliases_for_phase_with_relaxed_names(
             continue;
         }
 
-        let mut accepted_names = Vec::with_capacity(attrs.aliases.len() + 1);
-        accepted_names.push(name);
-        accepted_names.extend(attrs.aliases.into_iter().map(Cow::Owned));
+        let mut accepted_names = vec![name];
+        for spelling in attrs.aliases.into_iter().map(Cow::Owned) {
+            if !accepted_names.contains(&spelling) {
+                accepted_names.push(spelling);
+            }
+        }
         parts.push(alias_field_union(
             accepted_names,
             field,
-            exclude_other_names
-                && matches!(mode, PhaseRewrite::Unified | PhaseRewrite::Deserialize),
+            strict,
             relaxed_names,
         ));
     }
 
-    let base = match base.build() {
-        DataType::Struct(base) => base,
-        _ => unreachable!("Struct::named always builds a struct"),
-    };
+    let base = base.build_struct();
 
     if matches!(&base.fields, Fields::Named(named) if !named.fields.is_empty()) {
         parts.insert(0, DataType::Struct(base));
@@ -2323,36 +2396,33 @@ fn field_has_aliases(field: &Field) -> bool {
         .is_some_and(|attrs| !attrs.aliases.is_empty())
 }
 
+/// Represent one logical field as mutually exclusive accepted spellings.
 fn alias_field_union(
     names: Vec<Cow<'static, str>>,
-    field: Field,
-    exclude_other_names: bool,
+    mut field: Field,
+    strict: bool,
     relaxed_names: Option<&FlattenedKeys>,
 ) -> DataType {
     let mut aliases = Enum::default();
     let empty_variant = Variant::unnamed().build();
+    field.attributes.remove_all([parser::SERDE_FIELD_ALIASES]);
 
     for name in &names {
-        let mut field = field.clone();
-        field.attributes.remove(parser::SERDE_FIELD_ALIASES);
-
-        let mut fields = vec![(name.clone(), field)];
-        if exclude_other_names {
-            fields.extend(
-                names
-                    .iter()
-                    .filter(|other| *other != name)
-                    .filter(|other| {
-                        !relaxed_names.is_some_and(|relaxed| relaxed.contains(other.as_ref()))
-                    })
-                    .map(|other| {
-                        let mut excluded = Field::new(never_datatype());
-                        excluded.optional = true;
-                        excluded.attributes.insert(ALIAS_EXCLUSION_MARKER, true);
-                        (other.clone(), excluded)
-                    }),
-            );
-        }
+        let mut fields = vec![(name.clone(), field.clone())];
+        fields.extend(
+            names
+                .iter()
+                .filter(|other| *other != name)
+                .filter(|other| {
+                    !relaxed_names.is_some_and(|relaxed| relaxed.contains(other.as_ref()))
+                })
+                .map(|other| {
+                    let mut excluded = Field::new(never_datatype());
+                    excluded.optional = true;
+                    excluded.attributes.insert(ALIAS_EXCLUSION_MARKER, true);
+                    (other.clone(), excluded)
+                }),
+        );
 
         aliases.variants.push((
             Cow::Borrowed(""),
@@ -2367,6 +2437,11 @@ fn alias_field_union(
     // `ENUM_REPR_REWRITTEN_MARKER`.
     aliases.attributes.insert(ENUM_REPR_REWRITTEN_MARKER, true);
     aliases.attributes.insert(ALIAS_UNION_MARKER, true);
+    if strict {
+        aliases
+            .attributes
+            .insert(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS, true);
+    }
 
     DataType::Enum(aliases)
 }
@@ -2554,7 +2629,7 @@ fn rewrite_field_for_phase(
         // validation on the post-`apply_phases` graph.
         field
             .attributes
-            .remove(parser::SERDE_FIELD_SKIP_SERIALIZING_IF);
+            .remove_all([parser::SERDE_FIELD_SKIP_SERIALIZING_IF]);
     }
 
     if mode != PhaseRewrite::Unified {
@@ -2564,14 +2639,12 @@ fn rewrite_field_for_phase(
         // dropped. Strip them for the same reason as `skip_serializing_if`
         // above: unified-mode validation now rejects one-sided renames/skips,
         // and it must keep accepting the already-split shapes.
-        for key in [
+        field.attributes.remove_all([
             parser::SERDE_FIELD_RENAME_SERIALIZE,
             parser::SERDE_FIELD_RENAME_DESERIALIZE,
             parser::SERDE_FIELD_SKIP_SERIALIZING,
             parser::SERDE_FIELD_SKIP_DESERIALIZING,
-        ] {
-            field.attributes.remove(key);
-        }
+        ]);
     }
 
     if let Some(ty) = field.ty.clone()
@@ -2605,14 +2678,14 @@ fn normalize_container_attrs_for_phase(
 
     // `rename_all` / `rename_all_fields` have already been applied to the
     // field names by `rewrite_fields_for_phase`.
-    for key in [
+    attrs.remove_all([
         parser::SERDE_CONTAINER_RENAME_ALL_SERIALIZE,
         parser::SERDE_CONTAINER_RENAME_ALL_DESERIALIZE,
         parser::SERDE_CONTAINER_RENAME_ALL_FIELDS_SERIALIZE,
         parser::SERDE_CONTAINER_RENAME_ALL_FIELDS_DESERIALIZE,
-    ] {
-        attrs.remove(key);
-    }
+        parser::SERDE_CONTAINER_RENAME_SERIALIZE,
+        parser::SERDE_CONTAINER_RENAME_DESERIALIZE,
+    ]);
 
     // The exported name was already fixed from the pre-rewrite attributes
     // (`split_type_name` via `build_from_original`), but keep the container
@@ -2622,10 +2695,8 @@ fn normalize_container_attrs_for_phase(
     let rename = match mode {
         PhaseRewrite::Serialize => parsed.rename_serialize,
         PhaseRewrite::Deserialize => parsed.rename_deserialize,
-        PhaseRewrite::Unified => unreachable!("handled above"),
+        PhaseRewrite::Unified => return Ok(()),
     };
-    attrs.remove(parser::SERDE_CONTAINER_RENAME_SERIALIZE);
-    attrs.remove(parser::SERDE_CONTAINER_RENAME_DESERIALIZE);
     if let Some(rename) = rename {
         attrs.insert(parser::SERDE_CONTAINER_RENAME_SERIALIZE, rename.clone());
         attrs.insert(parser::SERDE_CONTAINER_RENAME_DESERIALIZE, rename);
@@ -2654,16 +2725,14 @@ fn normalize_enum_attrs_for_phase(e: &mut Enum, mode: PhaseRewrite) -> Result<()
         // applied to the variant's field names by `rewrite_fields_for_phase`,
         // and variants skipped in this phase were already dropped by
         // `filter_enum_variants_for_phase`.
-        for key in [
+        variant.attributes.remove_all([
             parser::SERDE_VARIANT_RENAME_SERIALIZE,
             parser::SERDE_VARIANT_RENAME_DESERIALIZE,
             parser::SERDE_VARIANT_RENAME_ALL_SERIALIZE,
             parser::SERDE_VARIANT_RENAME_ALL_DESERIALIZE,
             parser::SERDE_VARIANT_SKIP_SERIALIZING,
             parser::SERDE_VARIANT_SKIP_DESERIALIZING,
-        ] {
-            variant.attributes.remove(key);
-        }
+        ]);
     }
 
     Ok(())
@@ -2911,6 +2980,7 @@ fn rewrite_enum_repr_for_phase(
                     &variant,
                     original_types,
                     widen_tag,
+                    deny_unknown_fields,
                     mode,
                 )?,
                 EnumRepr::Adjacent { tag, content } => {
@@ -3018,7 +3088,7 @@ fn rewrite_identifier_enum_for_phase(
 
     variants.push((
         Cow::Borrowed(""),
-        identifier_union_variant(DataType::Primitive(specta::datatype::Primitive::u32)),
+        identifier_union_variant(DataType::Primitive(Primitive::U32)),
     ));
 
     if attrs.field_identifier
@@ -3172,7 +3242,7 @@ fn filter_enum_variants_for_phase(e: &mut Enum, mode: PhaseRewrite) -> Result<()
     Ok(())
 }
 
-fn variant_is_skipped_for_mode(attrs: &SerdeVariantAttrs, mode: PhaseRewrite) -> bool {
+const fn variant_is_skipped_for_mode(attrs: &SerdeVariantAttrs, mode: PhaseRewrite) -> bool {
     match mode {
         PhaseRewrite::Serialize => attrs.skip_serializing,
         PhaseRewrite::Deserialize => attrs.skip_deserializing,
@@ -3398,7 +3468,7 @@ fn transform_external_variant(
         Fields::Unit => clone_variant_with_unnamed_fields(
             variant,
             vec![Field::new(if widen_tag {
-                DataType::Primitive(Primitive::str)
+                DataType::Primitive(Primitive::Str)
             } else {
                 string_literal_datatype(serialized_name)
             })],
@@ -3406,7 +3476,7 @@ fn transform_external_variant(
         _ if collapses_to_unit => clone_variant_with_unnamed_fields(
             variant,
             vec![Field::new(if widen_tag {
-                DataType::Primitive(Primitive::str)
+                DataType::Primitive(Primitive::Str)
             } else {
                 string_literal_datatype(serialized_name)
             })],
@@ -3435,7 +3505,7 @@ fn transform_adjacent_variant(
     let mut fields: Vec<(Cow<'static, str>, Field)> = vec![(
         Cow::Owned(tag.to_string()),
         Field::new(if widen_tag {
-            DataType::Primitive(Primitive::str)
+            DataType::Primitive(Primitive::Str)
         } else {
             string_literal_datatype(serialized_name.clone())
         }),
@@ -3515,18 +3585,53 @@ fn transform_adjacent_variant(
     Ok(clone_variant_with_named_fields(variant, fields))
 }
 
+/// Lower a closed variant after the discriminator has joined the named fields.
+#[allow(
+    clippy::single_call_fn,
+    reason = "The tag and payload must share one record during flattening and alias projection."
+)]
+fn closed_tagged_variant(
+    mut tagged: Variant,
+    original_types: &Types,
+    mode: PhaseRewrite,
+) -> Result<Variant, Error> {
+    let mut record = Struct::unit();
+    record
+        .attributes
+        .insert(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS, true);
+    std::mem::swap(&mut record.fields, &mut tagged.fields);
+    let merged = lower_flattened_struct(
+        &mut record,
+        mode,
+        original_types,
+        &HashMap::new(),
+        &HashSet::new(),
+    )?;
+    let projected = match merged {
+        Some(merged) => Some(merged),
+        None => lower_field_aliases_for_phase(&mut record.fields, mode, true, None)?,
+    };
+    tagged.fields = match projected {
+        Some(payload) => Variant::unnamed().field(Field::new(payload)).build().fields,
+        None => record.fields,
+    };
+    Ok(tagged)
+}
+
+/// Insert the discriminator and project the payload according to its representation.
 fn transform_internal_variant(
     serialized_name: String,
     tag: &str,
     variant: &Variant,
     original_types: &Types,
     widen_tag: bool,
+    deny_unknown_fields: bool,
     mode: PhaseRewrite,
 ) -> Result<Variant, Error> {
     let mut fields: Vec<(Cow<'static, str>, Field)> = vec![(
         Cow::Owned(tag.to_string()),
         Field::new(if widen_tag {
-            DataType::Primitive(Primitive::str)
+            DataType::Primitive(Primitive::Str)
         } else {
             string_literal_datatype(serialized_name.clone())
         }),
@@ -3534,6 +3639,14 @@ fn transform_internal_variant(
 
     match &variant.fields {
         Fields::Unit => {}
+        Fields::Named(named) if deny_unknown_fields => {
+            fields.extend(named.fields.iter().cloned());
+            return closed_tagged_variant(
+                clone_variant_with_named_fields(variant, fields),
+                original_types,
+                mode,
+            );
+        }
         Fields::Named(named) => {
             // If any named field is `#[serde(flatten)]`, serde merges its
             // contents at the variant's top level alongside the tag. Mirror
@@ -3583,7 +3696,7 @@ fn transform_internal_variant(
                 };
                 for (name, field) in &leftover {
                     if field.ty.is_some() {
-                        surrounding_keys.exact.insert(name.to_string());
+                        surrounding_keys.exact.extend([name.to_string()]);
                     }
                 }
                 let mut flattened_key_counts = HashMap::<String, usize>::new();
@@ -3639,10 +3752,10 @@ fn transform_internal_variant(
                         unreachable!("named_fields_datatype always builds a struct")
                     };
                     mandatory.push(
-                        lower_field_aliases_for_phase_with_relaxed_names(
+                        lower_field_aliases_for_phase(
                             &mut leftover.fields,
                             mode,
-                            true,
+                            false,
                             matches!(mode, PhaseRewrite::Unified).then_some(&flattened_keys),
                         )?
                         .unwrap_or(DataType::Struct(leftover)),
@@ -3892,11 +4005,9 @@ fn variant_payload_field(variant: &Variant) -> Option<Field> {
     match &variant.fields {
         Fields::Unit => Some(Field::new(DataType::Tuple(Tuple::new(vec![])))),
         Fields::Named(named) => {
-            let mut out = Struct::named();
-            for (name, field) in named.fields.iter().cloned() {
-                out.field_mut(name, field);
-            }
-            Some(Field::new(out.build()))
+            let mut payload = Struct::unit();
+            payload.fields = Fields::Named(named.clone());
+            Some(Field::new(payload.into()))
         }
         Fields::Unnamed(unnamed) => {
             let original_unnamed_len = unnamed.fields.len();
@@ -3981,14 +4092,14 @@ struct InternalTagPayloadCompatibility {
 }
 
 impl InternalTagPayloadCompatibility {
-    fn empty() -> Self {
+    const fn empty() -> Self {
         Self {
             is_effectively_empty: true,
             replacement: None,
         }
     }
 
-    fn merge_as_is() -> Self {
+    const fn merge_as_is() -> Self {
         Self {
             is_effectively_empty: false,
             replacement: None,
@@ -4154,7 +4265,7 @@ fn internal_tag_payload_compatibility(
 
             let compatible =
                 internal_tag_payload_compatibility(&referenced_ty, original_types, seen, mode)?;
-            seen.remove(&key);
+            drop(seen.take(&key));
             Ok(compatible)
         }
         DataType::Enum(enm)
@@ -4222,7 +4333,12 @@ fn internal_tag_payload_compatibility(
                             &HashSet::new(),
                         )?
                     } else {
-                        lower_field_aliases_for_phase(&mut rewritten_variant.fields, mode, true)?
+                        lower_field_aliases_for_phase(
+                            &mut rewritten_variant.fields,
+                            mode,
+                            false,
+                            None,
+                        )?
                     };
                     if let Some(payload) = lowered {
                         rewritten_variant.fields = clone_variant_with_unnamed_fields(
@@ -4387,7 +4503,7 @@ pub(crate) fn internal_tag_payload_requires_contextual_rewrite_for_mode(
                     }
                     None => Ok(true),
                 };
-                seen.remove(&key);
+                drop(seen.take(&key));
                 result
             }
             DataType::Enum(enm)
@@ -4479,7 +4595,7 @@ pub(crate) fn internal_tag_payload_requires_contextual_rewrite_for_mode(
                     }
                     None => Ok(false),
                 };
-                seen.remove(&key);
+                drop(seen.take(&key));
                 result
             }
             DataType::Enum(enm)
@@ -4664,7 +4780,7 @@ fn contextualize_rewritten_external_units(
         let Some(ty) = field.ty.as_ref() else {
             continue;
         };
-        if matches!(ty, DataType::Primitive(Primitive::str)) {
+        if matches!(ty, DataType::Primitive(Primitive::Str)) {
             return Err(Error::invalid_internally_tagged_variant(
                 name.clone(),
                 "an external enum payload with `#[serde(other)]` cannot be represented generically inside an internal tag",
@@ -4822,7 +4938,7 @@ fn external_enum_tagged_payload_datatype(
                 &HashSet::new(),
             )?
         } else {
-            lower_field_aliases_for_phase(&mut variant.fields, mode, true)?
+            lower_field_aliases_for_phase(&mut variant.fields, mode, false, None)?
         };
         if let Some(payload) = lowered {
             variant.fields =
@@ -5425,7 +5541,7 @@ fn collect_dependencies(
             }
 
             if let Some(referenced) = types.get(reference) {
-                deps.insert(TypeIdentity::from_ndt(referenced));
+                deps.extend([TypeIdentity::from_ndt(referenced)]);
             }
 
             for (_, generic) in named_reference_generics(reference) {
@@ -5730,7 +5846,7 @@ mod tests {
         nickname: Option<String>,
     }
 
-    #[derive(Type, Serialize, Deserialize)]
+    #[derive(Debug, Type, Serialize, Deserialize)]
     struct WithDirectionalFieldAttrs {
         #[serde(rename(serialize = "serName"))]
         field_a: String,
@@ -5763,9 +5879,31 @@ mod tests {
         A { field_one: String },
     }
 
+    /// The native decoder and encoder results for the asymmetric fixtures.
+    type DirectionalValues = (
+        Result<WithDirectionalFieldAttrs, serde_json::Error>,
+        Result<serde_json::Value, serde_json::Error>,
+    );
+
+    /// Serde reads the skipped output field and writes the skipped input variant.
+    #[test]
+    fn directional_fixtures_match_their_serde_wire_values()
+    -> Result<(), strict_test_support::PredicateFailure<DirectionalValues>> {
+        let input = serde_json::from_str(r#"{"field_a":"one","field_b":"two"}"#);
+        let output = serde_json::to_value(UntaggedWithDirectionalVariantAttrs::B(42));
+        strict_test_support::ensure_that(
+            (input, output),
+            "deserialization accepts field_b and serialization emits the B payload",
+            |(input, output)| {
+                matches!(input, Ok(WithDirectionalFieldAttrs { field_a, field_b }) if field_a == "one" && field_b == "two")
+                    && matches!(output, Ok(value) if value.as_u64() == Some(42))
+            },
+        ).map(drop)
+    }
+
     #[test]
     fn selects_split_named_reference_for_each_phase() {
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = Filters::definition(&mut types);
         let resolved = formatted_phases(types);
 
@@ -5778,7 +5916,7 @@ mod tests {
 
     #[test]
     fn rewrites_nested_generics_for_each_phase() {
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = FilterList::definition(&mut types);
         let resolved = formatted_phases(types);
 
@@ -5805,7 +5943,7 @@ mod tests {
 
     #[test]
     fn preserves_unsplit_types() {
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = Plain::definition(&mut types);
         let resolved = formatted_phases(types);
 
@@ -5818,7 +5956,7 @@ mod tests {
 
     #[test]
     fn clears_skip_serializing_if_attribute_after_phase_split() {
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = WithSkipIf::definition(&mut types);
         let resolved = formatted_phases(types);
 
@@ -5837,7 +5975,7 @@ mod tests {
 
     #[test]
     fn skip_serializing_if_option_is_none_omits_null_in_serialize_phase() {
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = WithSkipIf::definition(&mut types);
         let resolved = formatted_phases(types);
 
@@ -5866,7 +6004,7 @@ mod tests {
         // attribute on phase-split fields, this would error with
         // "skip_serializing_if requires format_phases because unified mode
         // cannot represent conditional omission".
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = WithSkipIf::definition(&mut types);
         let resolved = formatted_phases(types);
 
@@ -5887,7 +6025,7 @@ mod tests {
         // keep carrying the consumed directional serde attrs, otherwise
         // unified-mode validation on the post-`apply_phases` graph rejects the
         // already-split types.
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let field_dt = WithDirectionalFieldAttrs::definition(&mut types);
         let container_dt = WithDirectionalContainerAttrs::definition(&mut types);
         let resolved = formatted_phases(types);
@@ -5915,7 +6053,7 @@ mod tests {
         // consumed directional variant/container attrs must be stripped from
         // the kept variants too, or unified-mode validation of the
         // post-`apply_phases` graph rejects the already-split enums.
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let variant_dt = UntaggedWithDirectionalVariantAttrs::definition(&mut types);
         let container_dt = UntaggedWithDirectionalContainerAttrs::definition(&mut types);
         let resolved = formatted_phases(types);
@@ -5938,7 +6076,7 @@ mod tests {
 
     #[test]
     fn resolves_explicit_phased_datatypes_without_named_types() {
-        let mut types = specta::Types::default();
+        let mut types = Types::default();
         let dt = <Phased<String, Vec<String>>>::definition(&mut types);
         let resolved = formatted_phases(types);
 

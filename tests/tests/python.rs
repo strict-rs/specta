@@ -23,9 +23,9 @@ impl Format for MapTypeOnlyFormat {
         Ok(Cow::Owned(
             if matches!(
                 datatype,
-                DataType::Primitive(specta::datatype::Primitive::i64)
+                DataType::Primitive(specta::datatype::Primitive::I64)
             ) {
-                DataType::Primitive(specta::datatype::Primitive::str)
+                DataType::Primitive(specta::datatype::Primitive::Str)
             } else {
                 datatype.clone()
             },
@@ -44,7 +44,7 @@ impl Format for RootMapTypeFormat {
         datatype: &DataType,
     ) -> Result<Cow<'_, DataType>, specta::FormatError> {
         Ok(Cow::Owned(if matches!(datatype, DataType::Struct(_)) {
-            DataType::Primitive(specta::datatype::Primitive::bool)
+            DataType::Primitive(specta::datatype::Primitive::Bool)
         } else {
             datatype.clone()
         }))
@@ -70,7 +70,7 @@ impl Format for FailingMapTypeFormat {
 mod duplicate_a {
     #[derive(specta::Type)]
     #[specta(collect = false)]
-    pub struct Duplicate {
+    pub(super) struct Duplicate {
         pub first: String,
     }
 }
@@ -78,7 +78,7 @@ mod duplicate_a {
 mod duplicate_b {
     #[derive(specta::Type)]
     #[specta(collect = false)]
-    pub struct Duplicate {
+    pub(super) struct Duplicate {
         pub second: String,
     }
 }
@@ -86,7 +86,7 @@ mod duplicate_b {
 mod namespace_dunder {
     #[derive(specta::Type)]
     #[specta(collect = false)]
-    pub struct Secret {
+    pub(super) struct Secret {
         pub value: String,
     }
 }
@@ -94,14 +94,14 @@ mod namespace_dunder {
 mod files_layout {
     #[derive(specta::Type)]
     #[specta(collect = false)]
-    pub struct Root {
+    pub(super) struct Root {
         pub child: nested::Child,
     }
 
-    pub mod nested {
+    pub(super) mod nested {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Child {
+        pub(crate) struct Child {
             pub value: String,
             pub parent: Option<Box<super::Root>>,
         }
@@ -109,28 +109,28 @@ mod files_layout {
 }
 
 mod import_alias_collision {
-    pub mod a {
-        pub mod b {
+    pub(super) mod a {
+        pub(crate) mod b {
             #[derive(specta::Type)]
             #[specta(collect = false)]
-            pub struct X {
+            pub(crate) struct X {
                 pub nested: String,
             }
         }
     }
 
-    pub mod a_b {
+    pub(super) mod a_b {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct X {
+        pub(crate) struct X {
             pub flat: String,
         }
     }
 
-    pub mod consumer {
+    pub(super) mod consumer {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Uses {
+        pub(crate) struct Uses {
             pub nested: super::a::b::X,
             pub flat: super::a_b::X,
         }
@@ -138,17 +138,17 @@ mod import_alias_collision {
 }
 
 mod namespace_binding_collision {
-    pub mod a {
+    pub(super) mod a {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct B {
+        pub(crate) struct B {
             pub value: String,
         }
 
-        pub mod b {
+        pub(crate) mod b {
             #[derive(specta::Type)]
             #[specta(collect = false)]
-            pub struct Child {
+            pub(crate) struct Child {
                 pub value: String,
             }
         }
@@ -156,35 +156,35 @@ mod namespace_binding_collision {
 }
 
 mod generic_default_import {
-    pub mod target {
+    pub(super) mod target {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Other {
+        pub(crate) struct Other {
             pub value: String,
         }
     }
 
-    pub mod consumer {
+    pub(super) mod consumer {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Box<T = super::target::Other> {
+        pub(crate) struct Box<T = super::target::Other> {
             pub value: T,
         }
     }
 
-    pub mod definition {
+    pub(super) mod definition {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Pair<T, U = super::target::Other> {
+        pub(crate) struct Pair<T, U = super::target::Other> {
             pub first: T,
             pub second: U,
         }
     }
 
-    pub mod partial_consumer {
+    pub(super) mod partial_consumer {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Uses {
+        pub(crate) struct Uses {
             pub pair: super::definition::Pair<String>,
         }
     }
@@ -332,10 +332,10 @@ fn python_rejects_unrepresentable_mixed_intersections() {
     use specta::datatype::{Field, Map, Primitive, Struct};
 
     let record = Struct::named()
-        .field("value", Field::new(Primitive::str.into()))
+        .field("value", Field::new(Primitive::Str.into()))
         .build();
     for non_object in [
-        DataType::Primitive(Primitive::str),
+        DataType::Primitive(Primitive::Str),
         <Vec<String> as Type>::definition(&mut Types::default()),
     ] {
         let error = primitives::inline(
@@ -347,7 +347,7 @@ fn python_rejects_unrepresentable_mixed_intersections() {
         assert!(error.to_string().contains("cannot be represented"));
     }
 
-    let map = Map::new(Primitive::str.into(), Primitive::str.into()).into();
+    let map = Map::new(Primitive::Str.into(), Primitive::Str.into()).into();
     assert_eq!(
         primitives::inline(
             &Python::default(),
@@ -693,7 +693,7 @@ fn python_layouts() {
     mod nested {
         #[derive(specta::Type)]
         #[specta(collect = false)]
-        pub struct Demo {
+        pub(crate) struct Demo {
             pub value: String,
         }
     }
@@ -714,7 +714,7 @@ fn python_layouts() {
 }
 
 #[test]
-fn python_reports_name_collisions() {
+fn python_reports_name_collisions() -> Result<(), specta_python::Error> {
     let types = Types::default()
         .register::<duplicate_a::Duplicate>()
         .register::<duplicate_b::Duplicate>();
@@ -733,7 +733,7 @@ fn python_reports_name_collisions() {
     Python::default()
         .layout(Layout::ModulePrefixedName)
         .export(&types, IdentityFormat)
-        .unwrap();
+        .map(drop)?;
 
     let mut types = Types::default()
         .register::<namespace_binding_collision::a::B>()
@@ -757,6 +757,7 @@ fn python_reports_name_collisions() {
         .export_to(temp.path().join("bindings"), &types, IdentityFormat)
         .unwrap_err();
     assert!(error.to_string().contains("duplicate exported Python name"));
+    Ok(())
 }
 
 #[test]
@@ -784,7 +785,7 @@ fn python_rejects_normalized_namespace_module_collisions() {
 }
 
 #[test]
-fn python_rejects_names_mangled_by_namespace_classes() {
+fn python_rejects_names_mangled_by_namespace_classes() -> Result<(), specta_python::Error> {
     let mut types = Types::default().register::<namespace_dunder::Secret>();
     types.iter_mut(|datatype| {
         datatype.name = "__Secret".into();
@@ -797,7 +798,7 @@ fn python_rejects_names_mangled_by_namespace_classes() {
         .unwrap_err();
     assert!(error.to_string().contains("not a valid Python identifier"));
 
-    Python::default().export(&types, IdentityFormat).unwrap();
+    Python::default().export(&types, IdentityFormat).map(drop)?;
 
     types.iter_mut(|datatype| {
         datatype.name = "Secret".into();
@@ -808,19 +809,24 @@ fn python_rejects_names_mangled_by_namespace_classes() {
         .export(&types, IdentityFormat)
         .unwrap_err();
     assert!(error.to_string().contains("not a valid Python identifier"));
+    Ok(())
 }
 
 #[test]
 fn python_rejects_normalized_generic_parameter_collisions() {
     let mut types = Types::default();
-    specta::datatype::NamedDataType::new("Pair", &mut types, |_, datatype| {
-        datatype.generics = vec![
-            specta::datatype::GenericDefinition::new("T".into(), None),
-            specta::datatype::GenericDefinition::new("Ｔ".into(), None),
-        ]
-        .into();
-        datatype.ty = Some(specta::datatype::Struct::unit().into());
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "Pair",
+        &mut types,
+        |_, datatype| {
+            datatype.generics = vec![
+                specta::datatype::GenericDefinition::new("T".into(), None),
+                specta::datatype::GenericDefinition::new("Ｔ".into(), None),
+            ]
+            .into();
+            datatype.ty = Some(specta::datatype::Struct::unit().into());
+        },
+    ));
 
     let error = Python::default()
         .export(&types, IdentityFormat)
@@ -838,7 +844,7 @@ fn python_rejects_generic_parameters_shadowing_concrete_references() {
     let concrete = NamedDataType::new("T", &mut types, |_, datatype| {
         datatype.ty = Some(Struct::unit().into());
     });
-    NamedDataType::new("Wrapper", &mut types, |_, datatype| {
+    drop(NamedDataType::new("Wrapper", &mut types, |_, datatype| {
         datatype.generics = vec![GenericDefinition::new("T".into(), None)].into();
         datatype.ty = Some(
             Struct::named()
@@ -848,7 +854,7 @@ fn python_rejects_generic_parameters_shadowing_concrete_references() {
                 )
                 .build(),
         );
-    });
+    }));
 
     let error = Python::default()
         .export(&types, IdentityFormat)

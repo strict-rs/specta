@@ -225,8 +225,7 @@ struct UntaggedUnitMapKey {
 #[test]
 fn untagged_unit_enum_as_map_key_fails_export_like_serde_fails_at_runtime() {
     // Ground truth: serde_json cannot serialize this map at all.
-    let mut map = std::collections::HashMap::new();
-    map.insert(AllUnitUntaggedKey::A, "x".to_string());
+    let map = std::collections::HashMap::from([(AllUnitUntaggedKey::A, "x".to_string())]);
     let runtime = serde_json::to_string(&map).unwrap_err();
     assert!(
         runtime.to_string().contains("key must be a string"),

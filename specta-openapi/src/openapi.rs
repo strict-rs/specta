@@ -24,7 +24,7 @@ pub enum OasVersion {
 }
 
 impl OasVersion {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             OasVersion::V3_0 => "3.0.3",
             OasVersion::V3_1 => "3.1.0",
@@ -119,6 +119,7 @@ impl Default for OpenApi {
 }
 
 impl OpenApi {
+    #[must_use]
     /// Construct an exporter with default document metadata and JSON output.
     pub fn new() -> Self {
         Self::default()
@@ -209,7 +210,7 @@ impl OpenApi {
     /// in JSON; [`bearer_security_scheme`](Self::bearer_security_scheme)
     /// covers the common token case.
     pub fn security_scheme(mut self, name: impl Into<String>, scheme: Value) -> Self {
-        self.security_schemes.insert(name.into(), scheme);
+        self.security_schemes.extend([(name.into(), scheme)]);
         self
     }
 
@@ -229,26 +230,30 @@ impl OpenApi {
         )
     }
 
+    #[must_use]
     /// Configure JSON or YAML serialization.
-    pub fn output_format(mut self, output_format: OutputFormat) -> Self {
+    pub const fn output_format(mut self, output_format: OutputFormat) -> Self {
         self.output_format = output_format;
         self
     }
 
+    #[must_use]
     /// Configure the OpenAPI Specification version of the emitted document.
     /// Documents target OpenAPI 3.1 unless told otherwise; see [`OasVersion`].
-    pub fn oas_version(mut self, oas_version: OasVersion) -> Self {
+    pub const fn oas_version(mut self, oas_version: OasVersion) -> Self {
         self.oas_version = oas_version;
         self
     }
 
+    #[must_use]
     /// Configure whether OpenAPI 3.0-incompatible shapes are approximated or
     /// rejected. See [`SchemaMode`].
-    pub fn schema_mode(mut self, schema_mode: SchemaMode) -> Self {
+    pub const fn schema_mode(mut self, schema_mode: SchemaMode) -> Self {
         self.schema_mode = schema_mode;
         self
     }
 
+    #[must_use]
     /// Describe an endpoint, which is exported into the document's `paths` object.
     ///
     /// Bodies are declared as types and resolved to their exported components, so the document and
@@ -302,32 +307,33 @@ impl OpenApi {
 
         let mut components = Map::new();
         if !schemas.is_empty() {
-            components.insert(
+            components.extend([(
                 "schemas".to_string(),
                 Value::Object(schemas.into_iter().collect()),
-            );
+            )]);
         }
         if !self.security_schemes.is_empty() {
-            components.insert(
+            components.extend([(
                 "securitySchemes".to_string(),
                 Value::Object(self.security_schemes.clone().into_iter().collect()),
-            );
+            )]);
         }
 
-        let mut info = Map::new();
-        info.insert("title".to_string(), json!(self.title));
-        info.insert("version".to_string(), json!(self.version));
+        let mut info = Map::from_iter([
+            ("title".to_string(), json!(self.title)),
+            ("version".to_string(), json!(self.version)),
+        ]);
         if let Some(description) = &self.description {
-            info.insert("description".to_string(), json!(description));
+            info.extend([("description".to_string(), json!(description))]);
         }
         if let Some(contact) = &self.contact {
-            info.insert(
+            info.extend([(
                 "contact".to_string(),
                 json!({ "name": contact.name, "url": contact.url }),
-            );
+            )]);
         }
         if let Some(license) = &self.license {
-            info.insert(
+            info.extend([(
                 "license".to_string(),
                 match (&license.identifier, self.oas_version) {
                     (Some(identifier), OasVersion::V3_1) => {
@@ -337,14 +343,15 @@ impl OpenApi {
                     // object carries the name alone.
                     _ => json!({ "name": license.name }),
                 },
-            );
+            )]);
         }
 
-        let mut document = Map::new();
-        document.insert("openapi".to_string(), json!(self.oas_version.as_str()));
-        document.insert("info".to_string(), Value::Object(info));
+        let mut document = Map::from_iter([
+            ("openapi".to_string(), json!(self.oas_version.as_str())),
+            ("info".to_string(), Value::Object(info)),
+        ]);
         if !self.servers.is_empty() {
-            document.insert(
+            document.extend([(
                 "servers".to_string(),
                 Value::Array(
                     self.servers
@@ -357,10 +364,10 @@ impl OpenApi {
                         })
                         .collect(),
                 ),
-            );
+            )]);
         }
         if !self.tags.is_empty() {
-            document.insert(
+            document.extend([(
                 "tags".to_string(),
                 Value::Array(
                     self.tags
@@ -368,10 +375,12 @@ impl OpenApi {
                         .map(|tag| json!({ "name": tag.name, "description": tag.description }))
                         .collect(),
                 ),
-            );
+            )]);
         }
-        document.insert("paths".to_string(), paths);
-        document.insert("components".to_string(), Value::Object(components));
+        document.extend([
+            ("paths".to_string(), paths),
+            ("components".to_string(), Value::Object(components)),
+        ]);
         Ok(Value::Object(document))
     }
 

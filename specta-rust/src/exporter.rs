@@ -71,6 +71,7 @@ impl fmt::Display for Layout {
 /// let source = Rust::default().export(&types, Identity).unwrap();
 /// assert!(source.contains("pub struct User"));
 /// ```
+#[derive(Debug, Clone, Copy)]
 pub struct Identity;
 
 impl Format for Identity {
@@ -135,6 +136,7 @@ impl Default for Rust {
 }
 
 impl Rust {
+    #[must_use]
     /// Construct an exporter with default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -146,8 +148,9 @@ impl Rust {
         self
     }
 
+    #[must_use]
     /// Configure the generated source layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -485,7 +488,7 @@ fn lowering_changed_the_wire(enm: &specta::datatype::Enum) -> bool {
             })
 }
 
-fn is_singleton_unit_enum_field(fields: &specta::datatype::UnnamedFields) -> bool {
+const fn is_singleton_unit_enum_field(fields: &specta::datatype::UnnamedFields) -> bool {
     matches!(
         fields.fields.as_slice(),
         [Field {
@@ -724,13 +727,13 @@ fn render_datatype(
         "datatypes must be formatted before rendering"
     );
     Ok(match ty {
-        DataType::Primitive(Primitive::f16) => {
+        DataType::Primitive(Primitive::F16) => {
             return Err(Error::UnsupportedPrimitive {
                 path: path.into(),
                 primitive: "f16",
             });
         }
-        DataType::Primitive(Primitive::f128) => {
+        DataType::Primitive(Primitive::F128) => {
             return Err(Error::UnsupportedPrimitive {
                 path: path.into(),
                 primitive: "f128",
@@ -1092,25 +1095,25 @@ fn render_deprecated(out: &mut String, deprecated: Option<&Deprecated>, depth: u
 
 fn primitive_name(primitive: &Primitive) -> &'static str {
     match primitive {
-        Primitive::i8 => "i8",
-        Primitive::i16 => "i16",
-        Primitive::i32 => "i32",
-        Primitive::i64 => "i64",
-        Primitive::i128 => "i128",
-        Primitive::isize => "isize",
-        Primitive::u8 => "u8",
-        Primitive::u16 => "u16",
-        Primitive::u32 => "u32",
-        Primitive::u64 => "u64",
-        Primitive::u128 => "u128",
-        Primitive::usize => "usize",
-        Primitive::f16 => unreachable!("unstable primitive rejected before rendering"),
-        Primitive::f32 => "f32",
-        Primitive::f64 => "f64",
-        Primitive::f128 => unreachable!("unstable primitive rejected before rendering"),
-        Primitive::bool => "bool",
-        Primitive::char => "char",
-        Primitive::str => "::std::string::String",
+        Primitive::I8 => "i8",
+        Primitive::I16 => "i16",
+        Primitive::I32 => "i32",
+        Primitive::I64 => "i64",
+        Primitive::I128 => "i128",
+        Primitive::Isize => "isize",
+        Primitive::U8 => "u8",
+        Primitive::U16 => "u16",
+        Primitive::U32 => "u32",
+        Primitive::U64 => "u64",
+        Primitive::U128 => "u128",
+        Primitive::Usize => "usize",
+        Primitive::F16 => unreachable!("unstable primitive rejected before rendering"),
+        Primitive::F32 => "f32",
+        Primitive::F64 => "f64",
+        Primitive::F128 => unreachable!("unstable primitive rejected before rendering"),
+        Primitive::Bool => "bool",
+        Primitive::Char => "char",
+        Primitive::Str => "::std::string::String",
     }
 }
 
@@ -1434,7 +1437,7 @@ fn export_files(
         if is_root {
             render_raw(&mut out, exporter);
         }
-        files.insert(path, out);
+        files.extend([(path, out)]);
         for (name, child) in &module.children {
             render_module(
                 exporter,
@@ -1465,7 +1468,7 @@ fn export_files(
     ensure_no_symlinks(root)?;
     std::fs::create_dir_all(root)
         .map_err(|source| Error::io("create output directory", root, source))?;
-    remove_stale_generated_files(root, &files)?;
+    remove_stale_generated_files(root, &files).map(drop)?;
     for (path, source) in files {
         ensure_no_symlinks(&path)?;
         create_parent(&path)?;

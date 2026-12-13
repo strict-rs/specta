@@ -4,7 +4,7 @@
 //! heuristic was unsound in both directions:
 //!
 //! - False positive: shapes the transform produces (e.g. a single unnamed
-//!   `Primitive::str` field, or a named field whose type is `Primitive::str`)
+//!   `Primitive::Str` field, or a named field whose type is `Primitive::Str`)
 //!   are also valid *untransformed* user shapes (e.g. `&'static str` fields),
 //!   so the guard could skip the rewrite entirely and leave the enum
 //!   untagged in the exported bindings.
@@ -176,7 +176,7 @@ fn internal_flatten_opt_phase_split_keeps_tag_shape() {
 }
 
 // Bug 1a: a single unnamed `&'static str` field lowers to exactly
-// `Primitive::str`, which the old heuristic mistook for the transform's own
+// `Primitive::Str`, which the old heuristic mistook for the transform's own
 // output shape (`transform_external_variant`'s string-literal tag), so the
 // enum was never externally tagged.
 #[test]
@@ -204,7 +204,7 @@ fn str_newtype_variant_is_externally_tagged() {
 }
 
 // Bug 1b: same false-positive guard, but for a named field whose type is
-// `Primitive::str`.
+// `Primitive::Str`.
 #[test]
 fn named_str_field_variant_is_externally_tagged() {
     let json = serde_json::to_string(&GuardStrField::A { s: "hi" }).unwrap();

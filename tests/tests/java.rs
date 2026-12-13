@@ -349,7 +349,7 @@ fn module_prefixed_optional_and_inline_apis_are_valid_java() {
     let inline = Java::default()
         .inline(
             &Types::default(),
-            &specta::datatype::DataType::Primitive(specta::datatype::Primitive::i32),
+            &specta::datatype::DataType::Primitive(specta::datatype::Primitive::I32),
             IdentityFormat,
         )
         .unwrap();
@@ -457,10 +457,15 @@ fn field_suffixes_skip_existing_normalized_names() {
 #[test]
 fn empty_generic_enums_return_an_export_error() {
     let mut types = Types::default();
-    specta::datatype::NamedDataType::new("EmptyGeneric", &mut types, |_, datatype| {
-        datatype.generics = vec![specta::datatype::GenericDefinition::new("T".into(), None)].into();
-        datatype.ty = Some(specta::datatype::Enum::default().into());
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "EmptyGeneric",
+        &mut types,
+        |_, datatype| {
+            datatype.generics =
+                vec![specta::datatype::GenericDefinition::new("T".into(), None)].into();
+            datatype.ty = Some(specta::datatype::Enum::default().into());
+        },
+    ));
 
     let error = Java::default().export(&types, IdentityFormat).unwrap_err();
     assert!(error.to_string().contains("at least one non-skipped"));
@@ -496,17 +501,21 @@ fn files_layout_rejects_default_package_references_from_named_packages() {
         datatype.module_path = "".into();
         datatype.ty = Some(specta::datatype::Struct::unit().into());
     });
-    specta::datatype::NamedDataType::new("Nested", &mut types, |_, datatype| {
-        datatype.module_path = "nested".into();
-        datatype.ty = Some(
-            specta::datatype::Struct::named()
-                .field(
-                    "root",
-                    specta::datatype::Field::new(root.reference(Vec::new()).into()),
-                )
-                .build(),
-        );
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "Nested",
+        &mut types,
+        |_, datatype| {
+            datatype.module_path = "nested".into();
+            datatype.ty = Some(
+                specta::datatype::Struct::named()
+                    .field(
+                        "root",
+                        specta::datatype::Field::new(root.reference(Vec::new()).into()),
+                    )
+                    .build(),
+            );
+        },
+    ));
 
     let error = Java::default()
         .layout(Layout::Files)
@@ -519,16 +528,20 @@ fn files_layout_rejects_default_package_references_from_named_packages() {
 fn definition_less_named_references_return_an_export_error() {
     let mut types = Types::default();
     let missing = specta::datatype::NamedDataType::new("Missing", &mut types, |_, _datatype| {});
-    specta::datatype::NamedDataType::new("Container", &mut types, |_, datatype| {
-        datatype.ty = Some(
-            specta::datatype::Struct::named()
-                .field(
-                    "missing",
-                    specta::datatype::Field::new(missing.reference(Vec::new()).into()),
-                )
-                .build(),
-        );
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "Container",
+        &mut types,
+        |_, datatype| {
+            datatype.ty = Some(
+                specta::datatype::Struct::named()
+                    .field(
+                        "missing",
+                        specta::datatype::Field::new(missing.reference(Vec::new()).into()),
+                    )
+                    .build(),
+            );
+        },
+    ));
 
     let error = Java::default().export(&types, IdentityFormat).unwrap_err();
     assert!(error.to_string().contains("Missing"));

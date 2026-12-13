@@ -23,14 +23,14 @@ use std::collections::HashMap;
 mod codec {
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S>(value: &u32, serializer: S) -> Result<S::Ok, S::Error>
+    pub(super) fn serialize<S>(value: &u32, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         serializer.collect_str(value)
     }
 
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<u32, D::Error>
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<u32, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -295,73 +295,73 @@ fn flatten_of_tuple_struct_is_rejected() {
 }
 
 #[test]
-fn flatten_of_named_struct_is_accepted() {
+fn flatten_of_named_struct_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenStructValid>(),
             specta_serde::Format,
         )
-        .expect("flattening a named-field struct is valid serde usage");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_option_struct_is_accepted() {
+fn flatten_of_option_struct_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenOptionStructValid>(),
             specta_serde::Format,
         )
-        .expect("flattening Option<Struct> is valid serde usage (None contributes nothing)");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_map_is_accepted() {
+fn flatten_of_map_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenMapValid>(),
             specta_serde::Format,
         )
-        .expect("flattening a map is valid serde usage");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_untagged_enum_is_accepted() {
+fn flatten_of_untagged_enum_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenUntaggedEnumValid>(),
             specta_serde::Format,
         )
-        .expect("flattening an untagged enum is valid serde usage");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_externally_tagged_enum_is_accepted() {
+fn flatten_of_externally_tagged_enum_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenExternalEnumValid>(),
             specta_serde::Format,
         )
-        .expect("flattening an externally tagged enum is valid serde usage");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_internally_tagged_enum_is_accepted() {
+fn flatten_of_internally_tagged_enum_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenInternalEnumValid>(),
             specta_serde::Format,
         )
-        .expect("flattening an internally tagged enum is valid serde usage");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_adjacently_tagged_enum_is_accepted() {
+fn flatten_of_adjacently_tagged_enum_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenAdjacentEnumValid>(),
             specta_serde::Format,
         )
-        .expect("flattening an adjacently tagged enum is valid serde usage");
+        .map(drop)
 }
 
 // --- Gap 2 continued: adversarial edge cases ---
@@ -398,7 +398,7 @@ fn flatten_of_option_vec_is_rejected() {
 // `{"a":1}`, deserializes from it). Full `#[serde(skip)]` erases the field's
 // specta type entirely, so it never reaches flatten validation; the pair of
 // one-sided skips keeps the type but is just as dead at runtime.
-#[derive(Type, Serialize, Deserialize)]
+#[derive(Debug, Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 struct FlattenSkippedVec {
     a: i32,
@@ -406,7 +406,7 @@ struct FlattenSkippedVec {
     v: Vec<u8>,
 }
 
-#[derive(Type, Serialize, Deserialize)]
+#[derive(Debug, Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 struct FlattenBothSidedSkipsVec {
     a: i32,
@@ -414,41 +414,65 @@ struct FlattenBothSidedSkipsVec {
     v: Vec<u8>,
 }
 
-#[test]
-fn serde_json_confirms_skipped_flatten_fields_are_dead() {
-    assert_eq!(
-        serde_json::to_string(&FlattenSkippedVec { a: 1, v: vec![1] }).unwrap(),
-        r#"{"a":1}"#
-    );
-    assert_eq!(
-        serde_json::to_string(&FlattenBothSidedSkipsVec { a: 1, v: vec![1] }).unwrap(),
-        r#"{"a":1}"#
-    );
-    let _: FlattenSkippedVec = serde_json::from_str(r#"{"a":1}"#).unwrap();
-    let _: FlattenBothSidedSkipsVec = serde_json::from_str(r#"{"a":1}"#).unwrap();
+/// Both forms of skipping a flattened field should have identical wire behavior.
+#[derive(Debug)]
+struct SkippedFlatten {
+    encoded: [serde_json::Result<String>; 2],
+    skipped: serde_json::Result<FlattenSkippedVec>,
+    both: serde_json::Result<FlattenBothSidedSkipsVec>,
 }
 
 #[test]
-fn flatten_of_fully_skipped_vec_is_accepted() {
+fn serde_json_confirms_skipped_flatten_fields_are_dead()
+-> Result<(), strict_test_support::PredicateFailure<SkippedFlatten>> {
+    const WIRE: &str = r#"{"a":1}"#;
+    let observed = SkippedFlatten {
+        encoded: [
+            serde_json::to_string(&FlattenSkippedVec { a: 1, v: vec![1] }),
+            serde_json::to_string(&FlattenBothSidedSkipsVec { a: 1, v: vec![1] }),
+        ],
+        skipped: serde_json::from_str(WIRE),
+        both: serde_json::from_str(WIRE),
+    };
+    strict_test_support::ensure_that(
+        observed,
+        "skipped vectors are omitted on write and default to empty on read",
+        |observed| {
+            observed
+                .encoded
+                .iter()
+                .all(|result| result.as_ref().is_ok_and(|wire| wire == WIRE))
+                && observed
+                    .skipped
+                    .as_ref()
+                    .is_ok_and(|record| record.a == 1 && record.v.is_empty())
+                && observed
+                    .both
+                    .as_ref()
+                    .is_ok_and(|record| record.a == 1 && record.v.is_empty())
+        },
+    )
+    .map(drop)
+}
+
+#[test]
+fn flatten_of_fully_skipped_vec_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenSkippedVec>(),
             specta_serde::Format,
         )
-        .expect("a #[serde(flatten, skip)] field never hits the wire, so its shape is irrelevant");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_both_sided_skipped_vec_is_accepted() {
+fn flatten_of_both_sided_skipped_vec_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenBothSidedSkipsVec>(),
             specta_serde::Format,
         )
-        .expect(
-            "skip_serializing + skip_deserializing together omit the field in both directions, \
-             so its shape is irrelevant",
-        );
+        .map(drop)
 }
 
 // A one-sided skip is different: the *other* direction still flattens, and
@@ -585,16 +609,14 @@ struct FlattenPhasedLiveSequenceSideInvalid {
 }
 
 #[test]
-fn flatten_of_phased_override_with_skipped_sequence_phase_is_accepted() {
+fn flatten_of_phased_override_with_skipped_sequence_phase_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenPhasedSkippedSequenceSideValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "the Vec is the serialize shape, but serialization is skipped, so only the \
-             struct-shaped deserialize side ever flattens",
-        );
+        .map(drop)
 }
 
 #[test]
@@ -645,16 +667,14 @@ fn serde_json_confirms_into_only_with_skipped_deserialize_flattens_fine() {
 }
 
 #[test]
-fn flatten_of_into_only_conversion_with_skipped_deserialize_is_accepted() {
+fn flatten_of_into_only_conversion_with_skipped_deserialize_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenIntoOnlySkipDeserializeValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "the live serialize side flattens the struct wire; the raw u32 shape only exists on \
-             the skipped deserialize side",
-        );
+        .map(drop)
 }
 
 // Each side of a `Phased<S, D>` override is only ever exported/rewritten for
@@ -700,29 +720,25 @@ struct FlattenPhasedFromOnlyDeserializeSideInvalid {
 }
 
 #[test]
-fn flatten_of_phased_with_into_only_serialize_shape_is_accepted() {
+fn flatten_of_phased_with_into_only_serialize_shape_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenPhasedIntoOnlySerializeSideValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "the serialize phase flattens IntoOnlyId's struct wire; its raw u32 deserialize \
-             shape is unreachable because the deserialize phase uses Inner",
-        );
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_phased_with_from_only_serialize_shape_is_accepted() {
+fn flatten_of_phased_with_from_only_serialize_shape_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenPhasedFromOnlySerializeSideValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "the serialize phase flattens FromOnlyVecWire's raw named-field struct; its Vec \
-             from-wire only exists on the deserialize side, which uses Inner",
-        );
+        .map(drop)
 }
 
 #[test]
@@ -804,16 +820,14 @@ fn serde_json_confirms_nested_conversion_wires_flatten_per_phase() {
 }
 
 #[test]
-fn flatten_of_conversion_with_nested_deserialize_only_wire_is_accepted() {
+fn flatten_of_conversion_with_nested_deserialize_only_wire_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenNestedWireValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "the into-wire is only serialized, so its own deserialize-only Vec from-wire is \
-             unreachable",
-        );
+        .map(drop)
 }
 
 // Controls: a wire whose *own* direction's shape is invalid must stay
@@ -952,16 +966,14 @@ enum VariantUnskippedEnum {
 }
 
 #[test]
-fn flatten_in_serialize_skipped_variant_only_validates_deserialize_shape() {
+fn flatten_in_serialize_skipped_variant_only_validates_deserialize_shape()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<VariantSkipSerializingEnum>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "the Vec is the serialize shape, but the whole variant is dropped from the serialize \
-             phase, so only the struct-shaped deserialize side ever flattens",
-        );
+        .map(drop)
 }
 
 #[test]
@@ -1077,16 +1089,14 @@ fn serde_json_confirms_from_only_with_skipped_deserialize_flattens_fine() {
 }
 
 #[test]
-fn flatten_of_from_only_conversion_with_skipped_deserialize_is_accepted() {
+fn flatten_of_from_only_conversion_with_skipped_deserialize_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenFromOnlySkipDeserializeValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect(
-            "serialization flattens the raw named-field struct; the Vec wire only exists on the \
-             skipped deserialize side",
-        );
+        .map(drop)
 }
 
 // `#[serde(transparent)]` selects the single non-skipped field as the wire
@@ -1167,23 +1177,23 @@ struct FlattenNewtypePrimitiveInvalid {
 }
 
 #[test]
-fn flatten_of_newtype_struct_wrapping_struct_is_accepted() {
+fn flatten_of_newtype_struct_wrapping_struct_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenNewtypeStructValid>(),
             specta_serde::Format,
         )
-        .expect("serde delegates a newtype straight to its inner value, which is a struct here");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_newtype_chain_wrapping_struct_is_accepted() {
+fn flatten_of_newtype_chain_wrapping_struct_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenNewtypeChainValid>(),
             specta_serde::Format,
         )
-        .expect("newtype delegation applies at every level of the chain");
+        .map(drop)
 }
 
 #[test]
@@ -1213,13 +1223,13 @@ struct FlattenBoxStructValid {
 }
 
 #[test]
-fn flatten_of_boxed_struct_is_accepted() {
+fn flatten_of_boxed_struct_is_accepted() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenBoxStructValid>(),
             specta_serde::Format,
         )
-        .expect("Box<T> is invisible to serde, so flattening Box<Struct> is valid");
+        .map(drop)
 }
 
 #[derive(Type, Serialize)]
@@ -1231,7 +1241,7 @@ struct FlattenGeneric<T> {
 }
 
 #[test]
-fn flatten_of_generic_parameter_is_accepted() {
+fn flatten_of_generic_parameter_is_accepted() -> Result<(), specta_typescript::Error> {
     // The generic definition's flatten field is `DataType::Generic`, whose
     // shape is unknowable at validation time. serde allows this whenever the
     // instantiation is struct/map-shaped, so rejecting it would be a false
@@ -1241,7 +1251,8 @@ fn flatten_of_generic_parameter_is_accepted() {
             &Types::default().register::<FlattenGeneric<Inner>>(),
             specta_serde::Format,
         )
-        .expect("flattening a generic parameter instantiated with a struct is valid serde usage");
+        .map(drop)?;
+    Ok(())
 }
 
 // A *reference* to a generic type, on the other hand, carries concrete
@@ -1271,23 +1282,31 @@ struct FlattenGenericNewtypeStructValid {
 }
 
 #[test]
-fn serde_json_confirms_flatten_of_generic_newtype_over_vec_fails() {
-    let err = serde_json::to_string(&FlattenGenericNewtypeVecInvalid {
+fn serde_json_confirms_flatten_of_generic_newtype_over_vec_fails()
+-> Result<(), strict_test_support::PredicateFailure<[serde_json::Result<serde_json::Value>; 2]>> {
+    let invalid = serde_json::to_value(&FlattenGenericNewtypeVecInvalid {
         a: 1,
         w: GenericNewtype(vec![1]),
-    })
-    .expect_err("newtype delegation exposes the Vec, which serde can't flatten");
-    assert!(
-        err.to_string()
-            .contains("can only flatten structs and maps"),
-        "unexpected serde_json error: {err}"
-    );
-
-    serde_json::to_string(&FlattenGenericNewtypeStructValid {
+    });
+    let valid = serde_json::to_value(&FlattenGenericNewtypeStructValid {
         a: 1,
         w: GenericNewtype(Inner { b: 2 }),
-    })
-    .expect("newtype delegation exposes the struct, which flattens fine");
+    });
+    strict_test_support::ensure_that(
+        [invalid, valid],
+        "newtype flattening delegates to the wrapped wire shape",
+        |[invalid, valid]| {
+            invalid.as_ref().is_err_and(|error| {
+                error.is_data()
+                    && error
+                        .to_string()
+                        .contains("can only flatten structs and maps")
+            }) && valid
+                .as_ref()
+                .is_ok_and(|value| value == &serde_json::json!({"a": 1, "b": 2}))
+        },
+    )
+    .map(drop)
 }
 
 #[test]
@@ -1309,13 +1328,14 @@ fn flatten_of_generic_newtype_instantiated_with_vec_is_rejected() {
 }
 
 #[test]
-fn flatten_of_generic_newtype_instantiated_with_struct_is_accepted() {
+fn flatten_of_generic_newtype_instantiated_with_struct_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenGenericNewtypeStructValid>(),
             specta_serde::Format,
         )
-        .expect("substitution must not reject a struct-shaped instantiation");
+        .map(drop)
 }
 
 // `#[serde(into = ..., from = ...)]` substitute the serde *wire* type for the
@@ -1371,13 +1391,14 @@ fn serde_json_confirms_flatten_of_converted_newtype_uses_wire_shape() {
 }
 
 #[test]
-fn flatten_of_converted_newtype_with_struct_wire_is_accepted() {
+fn flatten_of_converted_newtype_with_struct_wire_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenConvertedNewtypeValid>(),
             specta_serde::Format,
         )
-        .expect("the wire shape (a named-field struct) is what serde flattens, not the raw tuple");
+        .map(drop)
 }
 
 // Control: the inverse - a raw shape that would be fine, converting to a wire
@@ -1517,13 +1538,14 @@ struct FlattenGenericSelfRecursive {
 }
 
 #[test]
-fn flatten_of_self_recursive_generic_terminates() {
-    let _ = with_timeout(std::time::Duration::from_secs(10), || {
+fn flatten_of_self_recursive_generic_terminates() -> Result<(), crate::utils::ExportTimeout> {
+    crate::utils::with_timeout(std::time::Duration::from_secs(10), || {
         Typescript::default().export(
             &Types::default().register::<FlattenGenericSelfRecursive>(),
             specta_serde::Format,
         )
-    });
+    })
+    .map(drop)
 }
 
 // Explicit `specta_serde::Phased` overrides replace the field's datatype with
@@ -1564,13 +1586,14 @@ fn flatten_of_phased_override_with_sequence_phase_is_rejected() {
 }
 
 #[test]
-fn flatten_of_phased_override_with_map_and_struct_phases_is_accepted() {
+fn flatten_of_phased_override_with_map_and_struct_phases_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<FlattenPhasedMapValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect("both phases are map/struct-shaped, so the flatten is valid in both directions");
+        .map(drop)
 }
 
 // A flatten field *declared inside* a generic definition is unknowable at the
@@ -1645,23 +1668,25 @@ fn flatten_of_generic_instantiated_with_vec_through_reference_is_rejected() {
 }
 
 #[test]
-fn flatten_of_generic_instantiated_with_struct_through_reference_is_accepted() {
+fn flatten_of_generic_instantiated_with_struct_through_reference_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<UsesWrapStructValid>(),
             specta_serde::Format,
         )
-        .expect("a struct-shaped instantiation is valid serde usage");
+        .map(drop)
 }
 
 #[test]
-fn flatten_of_generic_instantiated_with_map_through_reference_is_accepted() {
+fn flatten_of_generic_instantiated_with_map_through_reference_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<UsesWrapMapValid>(),
             specta_serde::Format,
         )
-        .expect("a map-shaped instantiation is valid serde usage");
+        .map(drop)
 }
 
 #[test]
@@ -1742,13 +1767,14 @@ fn flatten_of_generic_reached_under_two_substitutions_rejects_the_bad_one() {
 }
 
 #[test]
-fn flatten_of_generic_reached_under_one_good_substitution_is_accepted() {
+fn flatten_of_generic_reached_under_one_good_substitution_is_accepted()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<OnlyGood>(),
             specta_serde::Format,
         )
-        .expect("the struct-shaped instantiation alone is valid");
+        .map(drop)
 }
 
 #[derive(Type, Serialize)]
@@ -1797,32 +1823,19 @@ struct FlattenSelfRecursive {
 }
 
 #[test]
-fn flatten_of_self_referential_struct_terminates() {
+fn flatten_of_self_referential_struct_terminates() -> Result<(), crate::utils::ExportTimeout> {
     // Serializing this at runtime would recurse forever, but that's not a
     // flatten-shape problem - the target resolves to a named struct. What
     // matters here is that the flatten target resolution's cycle guard
     // terminates instead of hanging the export.
-    let result = with_timeout(std::time::Duration::from_secs(10), || {
+    crate::utils::with_timeout(std::time::Duration::from_secs(10), || {
         Typescript::default().export(
             &Types::default().register::<FlattenSelfRecursive>(),
             specta_serde::Format,
         )
-    });
-    result.expect("self-referential flatten target is struct-shaped, so validation accepts it");
-}
-
-/// Runs `f` on a background thread, panicking if it doesn't finish within
-/// `timeout`, so a recursion regression fails the test instead of hanging CI.
-fn with_timeout<T: Send + 'static>(
-    timeout: std::time::Duration,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(f());
-    });
-    rx.recv_timeout(timeout)
-        .expect("operation timed out - likely an infinite recursion regression")
+    })?
+    .map(drop)
+    .map_err(Into::into)
 }
 
 #[derive(Type, Serialize)]
@@ -1836,7 +1849,7 @@ struct FlattenJsonValue {
 }
 
 #[test]
-fn flatten_of_json_value_and_json_map_is_accepted() {
+fn flatten_of_json_value_and_json_map_is_accepted() -> Result<(), specta::FormatError> {
     // `serde_json::Value` is modelled as an untagged enum. Flattening it only
     // works at runtime when the value is an object, but rejecting it would
     // break the extremely common "extra fields" pattern, so enum targets are
@@ -1849,7 +1862,8 @@ fn flatten_of_json_value_and_json_map_is_accepted() {
 
     specta_serde::Format
         .map_types(&Types::default().register::<FlattenJsonValue>())
-        .expect("flattening serde_json::Value / HashMap<String, Value> must stay accepted");
+        .map(drop)?;
+    Ok(())
 }
 
 // --- Gap 1 continued: error paths use declaration indices ---
@@ -1955,7 +1969,8 @@ fn nested_dead_flatten_datatype(
 }
 
 #[test]
-fn phases_map_type_nested_flatten_dead_in_both_phases_is_accepted() {
+fn phases_map_type_nested_flatten_dead_in_both_phases_is_accepted()
+-> Result<(), specta::FormatError> {
     use specta::Format as _;
 
     let mut types = Types::default();
@@ -1964,9 +1979,8 @@ fn phases_map_type_nested_flatten_dead_in_both_phases_is_accepted() {
         Some(specta::markers::SERDE_FIELD_SKIP_SERIALIZING),
     );
 
-    specta_serde::PhasesFormat.map_type(&types, &dt).expect(
-        "the containing field kills serialize and the flatten's own skip kills deserialize",
-    );
+    specta_serde::PhasesFormat.map_type(&types, &dt).map(drop)?;
+    Ok(())
 }
 
 #[test]
@@ -2037,14 +2051,14 @@ fn phases_map_type_same_inner_through_dead_and_live_fields_is_rejected() {
 // The registered (derive) equivalent stays rejected by the whole-graph
 // export: the inner type is a standalone export there, and serializing it
 // directly *does* flatten the Vec at runtime.
-#[derive(Type, Serialize, Deserialize)]
+#[derive(Debug, Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 struct NestedDeadFlattenInner {
     #[serde(flatten, skip_deserializing, default)]
     v: Vec<u8>,
 }
 
-#[derive(Type, Serialize, Deserialize)]
+#[derive(Debug, Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 struct NestedDeadFlattenContainer {
     a: i32,
@@ -2052,28 +2066,46 @@ struct NestedDeadFlattenContainer {
     inner: NestedDeadFlattenInner,
 }
 
+/// Compare the container's skipped field with the independently serialized inner type.
+#[derive(Debug)]
+struct NestedFlatten {
+    encoded: serde_json::Result<String>,
+    decoded: serde_json::Result<NestedDeadFlattenContainer>,
+    inner: serde_json::Result<String>,
+}
+
 #[test]
-fn serde_json_confirms_nested_dead_flatten_runtime_behavior() {
-    // The container never flattens the Vec in either direction...
-    assert_eq!(
-        serde_json::to_string(&NestedDeadFlattenContainer {
+fn serde_json_confirms_nested_dead_flatten_runtime_behavior()
+-> Result<(), strict_test_support::PredicateFailure<NestedFlatten>> {
+    let observed = NestedFlatten {
+        encoded: serde_json::to_string(&NestedDeadFlattenContainer {
             a: 1,
             inner: NestedDeadFlattenInner { v: vec![1] },
-        })
-        .unwrap(),
-        r#"{"a":1}"#
-    );
-    let _: NestedDeadFlattenContainer = serde_json::from_str(r#"{"a":1,"inner":{}}"#).unwrap();
-
-    // ...but the inner type alone still fails when serialized directly,
-    // which is why its *registered* form is correctly rejected.
-    let err = serde_json::to_string(&NestedDeadFlattenInner { v: vec![1] })
-        .expect_err("serializing the inner type directly flattens the Vec");
-    assert!(
-        err.to_string()
-            .contains("can only flatten structs and maps"),
-        "unexpected serde_json error: {err}"
-    );
+        }),
+        decoded: serde_json::from_str(r#"{"a":1,"inner":{}}"#),
+        inner: serde_json::to_string(&NestedDeadFlattenInner { v: vec![1] }),
+    };
+    strict_test_support::ensure_that(
+        observed,
+        "only the standalone inner value serializes the vector",
+        |observed| {
+            observed
+                .encoded
+                .as_ref()
+                .is_ok_and(|wire| wire == r#"{"a":1}"#)
+                && observed
+                    .decoded
+                    .as_ref()
+                    .is_ok_and(|record| record.a == 1 && record.inner.v.is_empty())
+                && observed.inner.as_ref().is_err_and(|error| {
+                    error.is_data()
+                        && error
+                            .to_string()
+                            .contains("can only flatten structs and maps")
+                })
+        },
+    )
+    .map(drop)
 }
 
 #[test]
@@ -2124,7 +2156,8 @@ fn conversion_target_datatype(
 }
 
 #[test]
-fn phases_map_type_from_wire_is_not_validated_in_serialize_phase() {
+fn phases_map_type_from_wire_is_not_validated_in_serialize_phase() -> Result<(), specta::FormatError>
+{
     use specta::Format as _;
 
     // The from-wire contains a *serialize-live* invalid flatten, but a
@@ -2136,9 +2169,8 @@ fn phases_map_type_from_wire_is_not_validated_in_serialize_phase() {
         specta::markers::SERDE_FIELD_SKIP_DESERIALIZING,
     );
 
-    specta_serde::PhasesFormat
-        .map_type(&types, &dt)
-        .expect("a from-wire is only ever deserialized; the serialize phase never renders it");
+    specta_serde::PhasesFormat.map_type(&types, &dt).map(drop)?;
+    Ok(())
 }
 
 #[test]
@@ -2163,7 +2195,8 @@ fn phases_map_type_into_wire_serialize_live_flatten_is_rejected() {
 }
 
 #[test]
-fn phases_map_type_into_wire_deserialize_only_flatten_is_accepted() {
+fn phases_map_type_into_wire_deserialize_only_flatten_is_accepted()
+-> Result<(), specta::FormatError> {
     use specta::Format as _;
 
     // Codex's exact case: an into-only wire whose flatten is only invalid on
@@ -2175,9 +2208,8 @@ fn phases_map_type_into_wire_deserialize_only_flatten_is_accepted() {
         specta::markers::SERDE_FIELD_SKIP_SERIALIZING,
     );
 
-    specta_serde::PhasesFormat.map_type(&types, &dt).expect(
-        "an into-wire is only ever serialized; its deserialize-only shapes are unreachable",
-    );
+    specta_serde::PhasesFormat.map_type(&types, &dt).map(drop)?;
+    Ok(())
 }
 
 // An `#[specta(inline)]` generic reference stores the concrete argument
@@ -2234,7 +2266,8 @@ fn flatten_of_inline_generic_reached_under_two_substitutions_rejects_the_bad_one
 }
 
 #[test]
-fn flatten_of_inline_generic_with_good_substitution_is_accepted() {
+fn flatten_of_inline_generic_with_good_substitution_is_accepted()
+-> Result<(), specta_typescript::Error> {
     #[derive(Type, Serialize)]
     #[specta(collect = false)]
     struct InlineOnlyGood {
@@ -2246,7 +2279,8 @@ fn flatten_of_inline_generic_with_good_substitution_is_accepted() {
             &Types::default().register::<InlineOnlyGood>(),
             specta_serde::Format,
         )
-        .expect("the struct-shaped inline instantiation alone is valid");
+        .map(drop)?;
+    Ok(())
 }
 
 // A `Phased` override inside a generic *argument* wraps datatypes (possibly

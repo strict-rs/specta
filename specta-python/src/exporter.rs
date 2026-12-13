@@ -58,6 +58,7 @@ impl Default for Python {
 }
 
 impl Python {
+    #[must_use]
     /// Creates a Python exporter with default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -72,8 +73,9 @@ impl Python {
         self
     }
 
+    #[must_use]
     /// Configures the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -205,7 +207,7 @@ fn validate_names(exporter: &Python, types: &Types) -> Result<(), Error> {
                         );
                     }
                 } else {
-                    seen.insert(key, module);
+                    seen.extend([(key, module)]);
                 }
             }
         }
@@ -338,7 +340,7 @@ fn render_namespace_node(
 }
 
 fn export_files(exporter: &Python, root: &Path, types: &Types) -> Result<(), Error> {
-    let mut modules = BTreeMap::<String, Vec<&NamedDataType>>::new();
+    let mut modules = BTreeMap::from([(String::new(), Vec::new())]);
     for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
         modules
             .entry(ndt.module_path.to_string())
@@ -346,7 +348,6 @@ fn export_files(exporter: &Python, root: &Path, types: &Types) -> Result<(), Err
             .push(ndt);
     }
     let module_names = modules.keys().cloned().collect::<Vec<_>>();
-    modules.entry(String::new()).or_default();
     for module in module_names {
         let mut parent = String::new();
         for segment in module.split("::").filter(|segment| !segment.is_empty()) {
@@ -354,7 +355,9 @@ fn export_files(exporter: &Python, root: &Path, types: &Types) -> Result<(), Err
                 parent.push_str("::");
             }
             parent.push_str(segment);
-            modules.entry(parent.clone()).or_default();
+            if !modules.contains_key(&parent) {
+                modules.extend([(parent.clone(), Vec::new())]);
+            }
         }
     }
 
@@ -485,7 +488,7 @@ fn module_imports(types: &Types, current: &str, ndts: &[&NamedDataType]) -> BTre
         } else {
             format!("{dots}{remaining_module}")
         };
-        imports.insert(format!("from {from} import {target_name} as {alias}"));
+        imports.extend([format!("from {from} import {target_name} as {alias}")]);
     }
     imports
 }
@@ -532,12 +535,12 @@ fn collect_referenced_types(
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
             NamedReferenceType::Reference { generics, .. } => {
                 if let Some(ndt) = types.get(reference) {
-                    references.insert((ndt.module_path.to_string(), ndt.name.to_string()));
+                    references.extend([(ndt.module_path.to_string(), ndt.name.to_string())]);
                     if visiting.insert(reference.clone()) {
                         if let Some(datatype) = &ndt.ty {
                             collect_referenced_types(types, datatype, references, visiting);
                         }
-                        visiting.remove(reference);
+                        drop(visiting.take(reference));
                     }
 
                     let mut scoped = Vec::new();
@@ -631,7 +634,7 @@ fn collect_generated_files(root: &Path) -> Result<HashSet<PathBuf>, Error> {
                 && std::fs::read_to_string(&entry_path)
                     .is_ok_and(|contents| contents.contains(GENERATED_NOTICE))
             {
-                files.insert(entry_path);
+                files.extend([entry_path]);
             }
         }
         Ok(())

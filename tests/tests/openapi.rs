@@ -302,7 +302,7 @@ fn openapi_materializes_directly_registered_generic_root() {
 }
 
 #[test]
-fn openapi_strict_mode_rejects_lossy_openapi_3_shapes() {
+fn openapi_strict_mode_rejects_lossy_openapi_3_shapes() -> Result<(), specta_openapi::Error> {
     let optional = OpenApi::default()
         .oas_version(OasVersion::V3_0)
         .export_document(
@@ -345,14 +345,14 @@ fn openapi_strict_mode_rejects_lossy_openapi_3_shapes() {
             &Types::default().register::<StringMap>(),
             specta_serde::Format,
         )
-        .expect("ordinary string-key maps are exactly representable");
+        .map(drop)?;
     OpenApi::default()
         .oas_version(OasVersion::V3_0)
         .export(
             &Types::default().register::<NamedStringMap>(),
             specta_serde::Format,
         )
-        .expect("transparent string-newtype map keys are exactly representable");
+        .map(drop)?;
 
     let error = OpenApi::default()
         .oas_version(OasVersion::V3_0)
@@ -483,6 +483,7 @@ fn openapi_strict_mode_rejects_lossy_openapi_3_shapes() {
             "strict-mode error should point at the 3.1 dialect: {error}"
         );
     }
+    Ok(())
 }
 
 /// Under the default OpenAPI 3.1 dialect the JSON Schema keywords survive
@@ -581,12 +582,12 @@ fn openapi_carries_wide_integer_bounds_in_extensions() {
 #[test]
 fn openapi_rejects_component_name_collisions() {
     let mut types = Types::default();
-    NamedDataType::new("A-B", &mut types, |_, ndt| {
-        ndt.ty = Some(DataType::Primitive(Primitive::str));
-    });
-    NamedDataType::new("A_B", &mut types, |_, ndt| {
-        ndt.ty = Some(DataType::Primitive(Primitive::bool));
-    });
+    drop(NamedDataType::new("A-B", &mut types, |_, ndt| {
+        ndt.ty = Some(DataType::Primitive(Primitive::Str));
+    }));
+    drop(NamedDataType::new("A_B", &mut types, |_, ndt| {
+        ndt.ty = Some(DataType::Primitive(Primitive::Bool));
+    }));
 
     let error = OpenApi::default()
         .export(&types, specta_serde::Format)
@@ -598,15 +599,15 @@ fn openapi_rejects_component_name_collisions() {
 fn openapi_sanitizes_escaped_definition_names_and_rewrites_refs() {
     let mut types = Types::default();
     let escaped = NamedDataType::new("A/B~%#é", &mut types, |_, ndt| {
-        ndt.ty = Some(DataType::Primitive(Primitive::str));
+        ndt.ty = Some(DataType::Primitive(Primitive::Str));
     });
-    NamedDataType::new("EscapedHolder", &mut types, |_, ndt| {
+    drop(NamedDataType::new("EscapedHolder", &mut types, |_, ndt| {
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(escaped.reference(vec![]).into()))
                 .build(),
         );
-    });
+    }));
 
     let document = OpenApi::default()
         .export_document(&types, specta_serde::Format)
@@ -686,7 +687,7 @@ mod other {
     // module path.
     #[derive(Type)]
     #[specta(collect = false)]
-    pub struct Recipe {
+    pub(super) struct Recipe {
         pub id: u32,
     }
 }

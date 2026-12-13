@@ -33,44 +33,21 @@ pub(crate) use specta_fn::SpectaFn;
 ///
 ///     assert_eq!(typ.name(), "some_function");
 ///     assert_eq!(typ.args().len(), 2);
-///     assert_eq!(typ.result(), Some(&DataType::Primitive(Primitive::bool)));
+///     assert_eq!(typ.result(), Some(&DataType::Primitive(Primitive::Bool)));
 /// }
 /// ```
 ///
-/// # Recursion limit reached while expanding the macro `fn_datatype`
-///
-/// This macro requires recursion internally to correctly function so you may run into the recursion limit. From my testing you can have 31 path segments before you hit the recursion limit. The size of the segment or the amount of generics in the segment should not affect this limit.
-///
-/// If your having issues with this limit you can increase your [`recursion_limit`](https://doc.rust-lang.org/reference/attributes/limits.html#the-recursion_limit-attribute) by adding `#![recursion_limit = "1024"]` to your `main.rs`. If your able to hit this limit in other scenarios please [let us know](https://github.com/specta-rs/tauri-specta/issues/114) and we can apply some potential optimizations.
+/// Module-qualified paths and explicit generic arguments such as
+/// `fn_datatype!(api::get::<String>)` are supported.
 ///
 #[doc(hidden)]
 #[macro_export]
 macro_rules! _fn_datatype {
-    // Hide distracting implementation details from the generated rustdoc.
-    ($($json:tt)*) => {
-        $crate::function::_fn_datatype_internal!($($json)*)
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! _fn_datatype_internal {
-    ([$($path:tt)*] [$($full:tt)*] [$last:tt]) => {
-        $crate::internal::paste! {
-            $($path)* [<__specta__fn__ $last>]!(@export_fn; $($full)*)
-        }
-    };
-    ([$($path:tt)*] [$($full:tt)*] [$($last:tt)?] $t:tt :: <$($g:path),*> $($rest:tt)*) => {
-        $crate::function::fn_datatype!([$($path)* $($last)*] [$($full)* $t::<$($g),*>] [$t] $($rest)*)
-    };
-    ([$($path:tt)*] [$($full:tt)*] [$($last:tt)?] $t:tt $($rest:tt)*) => {
-        $crate::function::fn_datatype!([$($path)* $($last)*] [$($full)* $t] [$t] $($rest)*)
-    };
     () => {{
-            compile_error!("fn_datatype must be provided a function path as an argument");
+        compile_error!("fn_datatype must be provided a function path as an argument");
     }};
-    ($($rest:tt)*) => {
-        $crate::function::fn_datatype!([] [] [] $($rest)*)
+    ($($function:tt)+) => {
+        $crate::function::_fn_datatype_internal!($($function)+)
     };
 }
 
@@ -119,4 +96,4 @@ pub use _collect_functions as collect_functions;
 #[doc(inline)]
 pub use _fn_datatype as fn_datatype;
 #[doc(hidden)]
-pub use _fn_datatype_internal;
+pub use specta_macros::function_datatype as _fn_datatype_internal;

@@ -11,23 +11,23 @@ use specta::Type;
 use specta::datatype::{DataType, Fields, Generic, NamedReferenceType, Reference};
 use std::collections::HashMap;
 
-pub trait Trait {}
+pub(crate) trait Trait {}
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Wrapper<T: Trait>(T);
+pub(crate) struct Wrapper<T: Trait>(T);
 
 // The minimal reproduction from the issue.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct A<T: Trait> {
+pub(crate) struct A<T: Trait> {
     a: Wrapper<T>,
 }
 
 // Inline bound form with a nested bounded wrapper.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct B<T: Trait> {
+pub(crate) struct B<T: Trait> {
     a: A<T>,
     list: Vec<Wrapper<T>>,
 }
@@ -35,7 +35,7 @@ pub struct B<T: Trait> {
 // `where` clause form of the same bound.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct WhereBound<T>
+pub(crate) struct WhereBound<T>
 where
     T: Trait,
 {
@@ -45,14 +45,14 @@ where
 // Lifetimes alongside a bounded parameter.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct WithLifetime<'a, T: Trait> {
+pub(crate) struct WithLifetime<'a, T: Trait> {
     a: &'a Wrapper<T>,
 }
 
 // Const parameters alongside a bounded parameter.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct WithConst<const N: usize, T: Trait> {
+pub(crate) struct WithConst<const N: usize, T: Trait> {
     a: Wrapper<T>,
     b: [u8; N],
 }
@@ -60,37 +60,37 @@ pub struct WithConst<const N: usize, T: Trait> {
 // Repeated/recursive use of the same generic definition.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Recursive<T: Trait> {
+pub(crate) struct Recursive<T: Trait> {
     a: Wrapper<T>,
     children: Vec<Recursive<T>>,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct GenericMap<K: Trait, V: Trait> {
+pub(crate) struct GenericMap<K: Trait, V: Trait> {
     map: HashMap<K, V>,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Impl;
+pub(crate) struct Impl;
 
 impl Trait for Impl {}
 
-pub trait Trait2 {}
+pub(crate) trait Trait2 {}
 
 impl Trait2 for Impl {}
 
 // A user trait literally named `Type`, in another module.
-pub mod other {
-    pub trait Type {}
+pub(crate) mod other {
+    pub(crate) trait Type {}
 }
 
 impl other::Type for Impl {}
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct OtherImpl;
+pub(crate) struct OtherImpl;
 
 impl Trait for OtherImpl {}
 
@@ -100,32 +100,36 @@ impl Trait for OtherImpl {}
 // lifetime predicates must not be copied onto it.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct LifetimeOutlives<'a, T>
+pub(crate) struct LifetimeOutlives<'a, 'b, T>
 where
-    'a: 'static,
+    'a: 'b,
 {
     a: &'a T,
+    label: &'b str,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct ParamOutlivesLifetime<'a, T>
+pub(crate) struct ParamOutlivesLifetime<'a, T>
 where
     T: 'a,
 {
-    a: &'a T,
+    a: T,
+    label: &'a str,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct InlineLifetimeBound<'a, T: 'a> {
-    a: &'a T,
+pub(crate) struct InlineLifetimeBound<'a, T: 'a> {
+    a: T,
+    label: &'a str,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct LifetimeAndTraitBound<'a, T: Trait + 'a> {
-    a: &'a Wrapper<T>,
+pub(crate) struct LifetimeAndTraitBound<'a, T: Trait + 'a> {
+    a: Wrapper<T>,
+    label: &'a str,
 }
 
 // A `where` predicate that bundles a lifetime bound with non-lifetime bounds.
@@ -133,30 +137,32 @@ pub struct LifetimeAndTraitBound<'a, T: Trait + 'a> {
 // `Trait` bound `build`'s body needs, and the field type fails to type-check.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct MixedWhere<'a, T>
+pub(crate) struct MixedWhere<'a, T>
 where
     T: 'a + Trait,
 {
-    a: &'a Wrapper<T>,
+    a: Wrapper<T>,
+    label: &'a str,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct MixedWhereTwo<'a, T>
+pub(crate) struct MixedWhereTwo<'a, T>
 where
     T: 'a + Trait + Trait2,
 {
-    a: &'a Wrapper<T>,
+    a: Wrapper<T>,
+    label: &'a str,
 }
 
 // --- `#[specta(bound = "...")]` combined with a field requiring that bound ---
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Wrapper2<T: Trait, U>(T, U);
+pub(crate) struct Wrapper2<T: Trait, U>(T, U);
 
 #[derive(Type)]
 #[specta(bound = "T: Trait + Type", collect = false)]
-pub struct CustomBoundNested<T: Trait> {
+pub(crate) struct CustomBoundNested<T: Trait> {
     a: Wrapper2<T, T>,
 }
 
@@ -169,21 +175,21 @@ macro_rules! ty_of {
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct MacroTypedField<T> {
+pub(crate) struct MacroTypedField<T> {
     a: ty_of!(T),
 }
 
 // --- two bounded parameters sharing a concrete type ---
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct TwoParamsReversed<K: Trait, V: Trait> {
+pub(crate) struct TwoParamsReversed<K: Trait, V: Trait> {
     map: HashMap<V, K>,
 }
 
 // --- three bounded parameters sharing a concrete type ---
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct ThreeParams<K: Trait, V: Trait, W: Trait> {
+pub(crate) struct ThreeParams<K: Trait, V: Trait, W: Trait> {
     map: HashMap<K, HashMap<V, W>>,
 }
 
@@ -194,7 +200,7 @@ pub struct ThreeParams<K: Trait, V: Trait, W: Trait> {
 // the argument that sits at `B`'s position (`V`), not the one at `A`'s.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct SkipMid<A: Trait + Type, B: Trait + Type> {
+pub(crate) struct SkipMid<A: Trait + Type, B: Trait + Type> {
     #[specta(skip)]
     a: std::marker::PhantomData<A>,
     b: B,
@@ -202,13 +208,13 @@ pub struct SkipMid<A: Trait + Type, B: Trait + Type> {
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct SkipTop<K: Trait + Type, V: Trait + Type> {
+pub(crate) struct SkipTop<K: Trait + Type, V: Trait + Type> {
     m: SkipMid<K, V>,
 }
 
 // The skipped parameter's argument is itself a compound, so it occupies more
 // than one occurrence of the enclosing parameters.
-pub struct Compound<A, B>(std::marker::PhantomData<(A, B)>);
+pub(crate) struct Compound<A, B>(std::marker::PhantomData<(A, B)>);
 
 impl<A: Trait, B: Trait> Trait for Compound<A, B> {}
 
@@ -222,7 +228,7 @@ impl<A: Type, B: Type> Type for Compound<A, B> {
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct SkipCompoundMid<A: Trait + Type, B: Trait + Type> {
+pub(crate) struct SkipCompoundMid<A: Trait + Type, B: Trait + Type> {
     #[specta(skip)]
     a: std::marker::PhantomData<A>,
     b: B,
@@ -230,7 +236,7 @@ pub struct SkipCompoundMid<A: Trait + Type, B: Trait + Type> {
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct SkipCompoundTop<K: Trait + Type, V: Trait + Type, W: Trait + Type> {
+pub(crate) struct SkipCompoundTop<K: Trait + Type, V: Trait + Type, W: Trait + Type> {
     m: SkipCompoundMid<Compound<K, V>, W>,
 }
 
@@ -238,7 +244,7 @@ pub struct SkipCompoundTop<K: Trait + Type, V: Trait + Type, W: Trait + Type> {
 //
 // `define` must search only the innermost scope, or an enclosing type's
 // parameters leak into this type's own.
-pub struct ReversedPair<K, V>(std::marker::PhantomData<(K, V)>);
+pub(crate) struct ReversedPair<K, V>(std::marker::PhantomData<(K, V)>);
 
 impl<K: Type, V: Type> Type for ReversedPair<K, V> {
     fn definition(types: &mut specta::Types) -> DataType {
@@ -250,19 +256,19 @@ impl<K: Type, V: Type> Type for ReversedPair<K, V> {
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct ReversedPairHolder<K: Trait, V: Trait> {
+pub(crate) struct ReversedPairHolder<K: Trait, V: Trait> {
     p: ReversedPair<K, V>,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Mid<A: Trait, B: Trait> {
+pub(crate) struct Mid<A: Trait, B: Trait> {
     p: ReversedPair<A, B>,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct MidHolder<K: Trait, V: Trait> {
+pub(crate) struct MidHolder<K: Trait, V: Trait> {
     m: Mid<K, V>,
 }
 
@@ -274,27 +280,27 @@ pub struct MidHolder<K: Trait, V: Trait> {
 // own.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Item;
+pub(crate) struct Item;
 
 impl Trait for Item {}
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Page<T: Trait> {
+pub(crate) struct Page<T: Trait> {
     items: Vec<Item>,
     t: T,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Response<T: Trait> {
+pub(crate) struct Response<T: Trait> {
     page: Page<T>,
 }
 
 // --- `FixedArray` must route its element through `Types::define` ---
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct FixedArrayHolder<T: Trait + Type> {
+pub(crate) struct FixedArrayHolder<T: Trait + Type> {
     a: specta_util::FixedArray<3, T>,
 }
 
@@ -305,11 +311,11 @@ pub struct FixedArrayHolder<T: Trait + Type> {
 // a bound the field's own declaration requires.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Wrapper3<T: other::Type>(T);
+pub(crate) struct Wrapper3<T: other::Type>(T);
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct UsesWrapper3<T: other::Type> {
+pub(crate) struct UsesWrapper3<T: other::Type> {
     a: Wrapper3<T>,
 }
 
@@ -359,7 +365,7 @@ fn unwrap_inline(ty: &DataType) -> &DataType {
 #[test]
 fn nested_bounded_wrapper_keeps_named_identity_and_generic_argument() {
     let mut types = specta::Types::default();
-    let _ = A::<Impl>::definition(&mut types);
+    drop(A::<Impl>::definition(&mut types));
 
     let a = types
         .into_sorted_iter()
@@ -397,20 +403,20 @@ fn generic_argument_is_placeholder_only_in_declaration_position() {
 #[test]
 fn where_clause_bound_compiles() {
     let mut types = specta::Types::default();
-    let _ = WhereBound::<Impl>::definition(&mut types);
+    drop(WhereBound::<Impl>::definition(&mut types));
 }
 
 #[test]
 fn lifetime_and_const_parameters_compile() {
     let mut types = specta::Types::default();
-    let _ = WithLifetime::<'_, Impl>::definition(&mut types);
-    let _ = WithConst::<4, Impl>::definition(&mut types);
+    drop(WithLifetime::<'_, Impl>::definition(&mut types));
+    drop(WithConst::<4, Impl>::definition(&mut types));
 }
 
 #[test]
 fn recursive_definition_shares_identity() {
     let mut types = specta::Types::default();
-    let _ = Recursive::<Impl>::definition(&mut types);
+    drop(Recursive::<Impl>::definition(&mut types));
 
     let recursive = types
         .into_sorted_iter()
@@ -433,7 +439,7 @@ fn recursive_definition_shares_identity() {
 #[test]
 fn multi_parameter_generics_keep_distinct_placeholders() {
     let mut types = specta::Types::default();
-    let _ = GenericMap::<Impl, OtherImpl>::definition(&mut types);
+    drop(GenericMap::<Impl, OtherImpl>::definition(&mut types));
 
     let map = types
         .into_sorted_iter()
@@ -458,35 +464,35 @@ fn multi_parameter_generics_keep_distinct_placeholders() {
 #[test]
 fn lifetime_bounds_on_generic_parameters_compile() {
     let mut types = specta::Types::default();
-    let _ = LifetimeOutlives::<'_, Impl>::definition(&mut types);
-    let _ = ParamOutlivesLifetime::<'_, Impl>::definition(&mut types);
-    let _ = InlineLifetimeBound::<'_, Impl>::definition(&mut types);
-    let _ = LifetimeAndTraitBound::<'_, Impl>::definition(&mut types);
+    drop(LifetimeOutlives::<'_, '_, Impl>::definition(&mut types));
+    drop(ParamOutlivesLifetime::<'_, Impl>::definition(&mut types));
+    drop(InlineLifetimeBound::<'_, Impl>::definition(&mut types));
+    drop(LifetimeAndTraitBound::<'_, Impl>::definition(&mut types));
 }
 
 #[test]
 fn mixed_where_predicate_keeps_non_lifetime_bounds() {
     let mut types = specta::Types::default();
-    let _ = MixedWhere::<'_, Impl>::definition(&mut types);
-    let _ = MixedWhereTwo::<'_, Impl>::definition(&mut types);
+    drop(MixedWhere::<'_, Impl>::definition(&mut types));
+    drop(MixedWhereTwo::<'_, Impl>::definition(&mut types));
 }
 
 #[test]
 fn user_trait_named_type_is_not_dropped() {
     let mut types = specta::Types::default();
-    let _ = UsesWrapper3::<Impl>::definition(&mut types);
+    drop(UsesWrapper3::<Impl>::definition(&mut types));
 }
 
 #[test]
 fn custom_bound_with_bounded_field_compiles() {
     let mut types = specta::Types::default();
-    let _ = CustomBoundNested::<Impl>::definition(&mut types);
+    drop(CustomBoundNested::<Impl>::definition(&mut types));
 }
 
 #[test]
 fn macro_typed_field_is_not_baked() {
     let mut types = specta::Types::default();
-    let _ = MacroTypedField::<Impl>::definition(&mut types);
+    drop(MacroTypedField::<Impl>::definition(&mut types));
 
     let ty = find_exported(&types, "MacroTypedField");
     assert!(
@@ -499,7 +505,7 @@ fn macro_typed_field_is_not_baked() {
 #[test]
 fn fixed_array_element_is_generic() {
     let mut types = specta::Types::default();
-    let _ = FixedArrayHolder::<Impl>::definition(&mut types);
+    drop(FixedArrayHolder::<Impl>::definition(&mut types));
 
     let ty = find_exported(&types, "FixedArrayHolder");
     let DataType::List(list) = field_ty(ty, "a") else {
@@ -517,7 +523,7 @@ fn fixed_array_element_is_generic() {
 #[test]
 fn repeated_concrete_type_for_multiple_parameters_keeps_distinct_generics() {
     let mut types = specta::Types::default();
-    let _ = GenericMap::<Impl, Impl>::definition(&mut types);
+    drop(GenericMap::<Impl, Impl>::definition(&mut types));
     let ty = find_exported(&types, "GenericMap");
     let DataType::Map(map) = unwrap_inline(field_ty(ty, "map")) else {
         panic!("expected map");
@@ -533,7 +539,7 @@ fn repeated_concrete_type_for_multiple_parameters_keeps_distinct_generics() {
 
     // The reversed argument order keeps its own order too.
     let mut types = specta::Types::default();
-    let _ = TwoParamsReversed::<Impl, Impl>::definition(&mut types);
+    drop(TwoParamsReversed::<Impl, Impl>::definition(&mut types));
     let ty = find_exported(&types, "TwoParamsReversed");
     let DataType::Map(map) = unwrap_inline(field_ty(ty, "map")) else {
         panic!("expected map");
@@ -554,13 +560,13 @@ fn repeated_concrete_type_for_multiple_parameters_keeps_distinct_generics() {
         !contains_generic(&concrete),
         "concrete instantiation leaked a Generic node: {concrete:?}"
     );
-    let _ = A::<Impl>::definition(&mut types);
+    drop(A::<Impl>::definition(&mut types));
 }
 
 #[test]
 fn three_repeated_concrete_types_keep_distinct_generics() {
     let mut types = specta::Types::default();
-    let _ = ThreeParams::<Impl, Impl, Impl>::definition(&mut types);
+    drop(ThreeParams::<Impl, Impl, Impl>::definition(&mut types));
     let ty = find_exported(&types, "ThreeParams");
 
     let DataType::Map(map) = unwrap_inline(field_ty(ty, "map")) else {
@@ -587,7 +593,7 @@ fn three_repeated_concrete_types_keep_distinct_generics() {
 #[test]
 fn parameter_skipped_by_nested_type_keeps_its_own_slot() {
     let mut types = specta::Types::default();
-    let _ = SkipTop::<Impl, Impl>::definition(&mut types);
+    drop(SkipTop::<Impl, Impl>::definition(&mut types));
 
     let ty = find_exported(&types, "SkipTop");
     let generics = named_generics(field_ty(ty, "m")).expect("`m` should reference SkipMid");
@@ -602,7 +608,7 @@ fn parameter_skipped_by_nested_type_keeps_its_own_slot() {
 #[test]
 fn skipped_compound_argument_does_not_shift_later_slots() {
     let mut types = specta::Types::default();
-    let _ = SkipCompoundTop::<Impl, Impl, Impl>::definition(&mut types);
+    drop(SkipCompoundTop::<Impl, Impl, Impl>::definition(&mut types));
 
     let ty = find_exported(&types, "SkipCompoundTop");
     let generics = named_generics(field_ty(ty, "m")).expect("`m` should reference SkipCompoundMid");
@@ -621,7 +627,9 @@ fn skipped_compound_argument_does_not_shift_later_slots() {
 #[test]
 fn manual_impl_resolving_arguments_out_of_order_keeps_them_distinct() {
     let mut types = specta::Types::default();
-    let _ = ReversedPairHolder::<Impl, OtherImpl>::definition(&mut types);
+    drop(ReversedPairHolder::<Impl, OtherImpl>::definition(
+        &mut types,
+    ));
 
     let ty = find_exported(&types, "ReversedPairHolder");
     let DataType::Tuple(tuple) = field_ty(ty, "p") else {
@@ -642,7 +650,7 @@ fn manual_impl_resolving_arguments_out_of_order_keeps_them_distinct() {
 #[test]
 fn enclosing_parameters_do_not_leak_into_a_nested_declaration() {
     let mut types = specta::Types::default();
-    let _ = MidHolder::<Impl, OtherImpl>::definition(&mut types);
+    drop(MidHolder::<Impl, OtherImpl>::definition(&mut types));
 
     // `Mid`'s own declaration must name its own parameters, never the enclosing
     // `K`/`V`.
@@ -679,7 +687,7 @@ fn assert_concrete_items(types: &specta::Types, context: &str) {
 #[test]
 fn concrete_field_does_not_bake_an_enclosing_parameter() {
     let mut types = specta::Types::default();
-    let _ = Response::<Item>::definition(&mut types);
+    drop(Response::<Item>::definition(&mut types));
 
     assert_concrete_items(&types, "through Response<Item>");
 }
@@ -689,13 +697,13 @@ fn concrete_field_is_stable_regardless_of_resolution_order() {
     // `Page`'s declaration is registered once, so whichever of `Page`/`Response`
     // is resolved first must not change what the other sees.
     let mut page_first = specta::Types::default();
-    let _ = Page::<Item>::definition(&mut page_first);
-    let _ = Response::<Item>::definition(&mut page_first);
+    drop(Page::<Item>::definition(&mut page_first));
+    drop(Response::<Item>::definition(&mut page_first));
     assert_concrete_items(&page_first, "Page first");
 
     let mut response_first = specta::Types::default();
-    let _ = Response::<Item>::definition(&mut response_first);
-    let _ = Page::<Item>::definition(&mut response_first);
+    drop(Response::<Item>::definition(&mut response_first));
+    drop(Page::<Item>::definition(&mut response_first));
     assert_concrete_items(&response_first, "Response first");
 }
 
@@ -763,27 +771,27 @@ fn contains_generic(ty: &DataType) -> bool {
 // `bounded_params` skip the placeholder rewrite, which is the path that regressed.
 #[derive(Type)]
 #[specta(collect = false, inline)]
-pub struct InlinePair<K: Trait + Type, V: Trait + Type> {
+pub(crate) struct InlinePair<K: Trait + Type, V: Trait + Type> {
     pair: (K, V),
 }
 
 // A *named* generic type inlined at the field, which takes the same path.
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct NamedPair<K: Trait + Type, V: Trait + Type> {
+pub(crate) struct NamedPair<K: Trait + Type, V: Trait + Type> {
     pair: (K, V),
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct InlineHolder<K: Trait + Type, V: Trait + Type> {
+pub(crate) struct InlineHolder<K: Trait + Type, V: Trait + Type> {
     #[specta(inline)]
     x: InlinePair<K, V>,
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct NamedInlineHolder<K: Trait + Type, V: Trait + Type> {
+pub(crate) struct NamedInlineHolder<K: Trait + Type, V: Trait + Type> {
     #[specta(inline)]
     x: NamedPair<K, V>,
 }
@@ -830,7 +838,7 @@ fn assert_pair_generics(types: &specta::Types, holder: &str, context: &str) {
 #[test]
 fn inlined_generic_named_type_keeps_its_parameters() {
     let mut types = specta::Types::default();
-    let _ = NamedInlineHolder::<Impl, OtherImpl>::definition(&mut types);
+    drop(NamedInlineHolder::<Impl, OtherImpl>::definition(&mut types));
 
     assert_pair_generics(
         &types,
@@ -842,7 +850,7 @@ fn inlined_generic_named_type_keeps_its_parameters() {
 #[test]
 fn inlined_generic_inline_type_keeps_its_parameters() {
     let mut types = specta::Types::default();
-    let _ = InlineHolder::<Impl, OtherImpl>::definition(&mut types);
+    drop(InlineHolder::<Impl, OtherImpl>::definition(&mut types));
 
     assert_pair_generics(&types, "InlineHolder", "type-level inline");
     // The concrete arguments must not appear anywhere in the holder's shape.

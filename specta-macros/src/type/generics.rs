@@ -12,7 +12,7 @@ use crate::utils::parse_attrs_with_filter;
 
 use super::{FieldAttr, VariantAttr};
 
-pub fn generics_with_ident_and_bounds_only(generics: &Generics) -> Option<TokenStream> {
+pub(super) fn generics_with_ident_and_bounds_only(generics: &Generics) -> Option<TokenStream> {
     (!generics.params.is_empty())
         .then(|| {
             use GenericParam::*;
@@ -65,7 +65,7 @@ fn bound_uses_lifetime(bound: &syn::TypeParamBound) -> bool {
 }
 
 /// Whether a `where` predicate mentions any lifetime.
-pub fn predicate_uses_lifetime(predicate: &syn::WherePredicate) -> bool {
+pub(super) fn predicate_uses_lifetime(predicate: &syn::WherePredicate) -> bool {
     mentions_lifetime(|finder| finder.visit_where_predicate(predicate))
 }
 
@@ -124,7 +124,7 @@ fn is_type_bound(bound: &syn::TypeParamBound, crate_ref: &TokenStream) -> bool {
 /// former are never needed because field types are rewritten to inferred `'_`
 /// lifetimes, and the latter are re-added to the `where` clause by
 /// [`build_where_clause`].
-pub fn generics_with_ident_and_bounds_no_lifetimes(
+pub(super) fn generics_with_ident_and_bounds_no_lifetimes(
     crate_ref: &TokenStream,
     generics: &Generics,
 ) -> Option<TokenStream> {
@@ -169,7 +169,7 @@ pub fn generics_with_ident_and_bounds_no_lifetimes(
 /// predicates. Lifetime bounds are dropped: `build` cannot name the container's
 /// lifetime parameters, and field types use inferred `'_` lifetimes so they are
 /// never required.
-pub fn build_where_clause(
+pub(super) fn build_where_clause(
     crate_ref: &TokenStream,
     generics: &Generics,
     custom_bounds: Option<&[syn::WherePredicate]>,
@@ -202,7 +202,7 @@ pub fn build_where_clause(
     (!predicates.is_empty()).then(|| parse_quote!(where #(#predicates),*))
 }
 
-pub fn generics_with_ident_only(generics: &Generics) -> Option<TokenStream> {
+pub(super) fn generics_with_ident_only(generics: &Generics) -> Option<TokenStream> {
     (!generics.params.is_empty())
         .then(|| {
             use GenericParam::*;
@@ -215,7 +215,7 @@ pub fn generics_with_ident_only(generics: &Generics) -> Option<TokenStream> {
         .map(|gs| quote!(<#(#gs),*>))
 }
 
-pub fn type_with_inferred_lifetimes(ty: &Type) -> Type {
+pub(super) fn type_with_inferred_lifetimes(ty: &Type) -> Type {
     let mut ty = ty.clone();
     InferredLifetimeVisitor.visit_type_mut(&mut ty);
     ty
@@ -241,7 +241,7 @@ fn all_type_param_idents(generics: &Generics) -> Vec<syn::Ident> {
 }
 
 // Code adopted from ts-rs. Thanks to it's original author!
-pub fn used_type_params(
+pub(super) fn used_type_params(
     generics: &Generics,
     data: &Data,
     container_type: Option<&Type>,
@@ -313,14 +313,14 @@ pub fn used_type_params(
 
 /// The placeholder type used to stand in for a generic parameter while the
 /// canonical declaration of a type is being built.
-pub fn placeholder_ident(ident: &syn::Ident) -> syn::Ident {
-    quote::format_ident!("__SPECTA_GENERIC_PLACEHOLDER_{}", ident)
+pub(super) fn placeholder_ident(ident: &syn::Ident) -> syn::Ident {
+    quote::format_ident!("__SpectaGenericPlaceholder{}", ident)
 }
 
 /// Rewrites single-segment paths that name one of `params` to their
 /// placeholder type, so the declaration is built with `Generic` placeholders
 /// instead of the concrete arguments.
-pub fn rewrite_generics_with_placeholders(ty: &Type, params: &[syn::Ident]) -> Type {
+pub(super) fn rewrite_generics_with_placeholders(ty: &Type, params: &[syn::Ident]) -> Type {
     struct Rewrite<'a> {
         params: &'a [syn::Ident],
     }
@@ -358,7 +358,7 @@ pub fn rewrite_generics_with_placeholders(ty: &Type, params: &[syn::Ident]) -> T
 /// scoped generic substitution on [`specta::Types`] instead. Parameters with no
 /// declared bounds cannot be required by any field type (the container would not
 /// compile otherwise), so the precise placeholder path is used for them.
-pub fn resolve_ty_expr(
+pub(super) fn resolve_ty_expr(
     crate_ref: &TokenStream,
     ty: &Type,
     used_generic_types: &[syn::Ident],
@@ -439,7 +439,7 @@ pub fn resolve_ty_expr(
 ///
 /// Used to scope declaration-time generic substitution to the parameters a
 /// given field actually mentions.
-pub fn type_params_used_in(ty: &Type, candidates: &[syn::Ident]) -> Vec<syn::Ident> {
+pub(super) fn type_params_used_in(ty: &Type, candidates: &[syn::Ident]) -> Vec<syn::Ident> {
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -480,7 +480,7 @@ pub fn type_params_used_in(ty: &Type, candidates: &[syn::Ident]) -> Vec<syn::Ide
 /// parameters of the same concrete type is still ambiguous — but it preserves
 /// the previous behaviour for opaque fields rather than baking the concrete
 /// argument in.
-pub fn generic_substitution_slots(
+pub(super) fn generic_substitution_slots(
     crate_ref: &TokenStream,
     ty: &Type,
     substituted: &[syn::Ident],
@@ -593,9 +593,9 @@ fn mentions_opaque(ty: &Type) -> bool {
     struct OpaqueFinder(bool);
 
     impl Visit<'_> for OpaqueFinder {
-        fn visit_type(&mut self, node: &syn::Type) {
+        fn visit_type(&mut self, node: &Type) {
             match node {
-                syn::Type::Macro(_) | syn::Type::Verbatim(_) => self.0 = true,
+                Type::Macro(_) | Type::Verbatim(_) => self.0 = true,
                 _ => visit::visit_type(self, node),
             }
         }
@@ -621,7 +621,7 @@ fn visit_field_type(
     Ok(())
 }
 
-pub fn add_type_to_where_clause(
+pub(super) fn add_type_to_where_clause(
     ty: &TokenStream,
     generics: &Generics,
     custom_bounds: Option<&[syn::WherePredicate]>,
@@ -697,7 +697,7 @@ impl Visit<'_> for GenericTypeUseVisitor<'_> {
         {
             let segment_name = segment.ident.to_string();
             if self.known_generics.contains(&segment_name) {
-                self.used_generics.insert(segment_name);
+                self.used_generics.extend([segment_name]);
             }
         }
 
@@ -710,9 +710,9 @@ impl Visit<'_> for GenericTypeUseVisitor<'_> {
         visit::visit_expr_path(self, node);
     }
 
-    fn visit_type(&mut self, node: &syn::Type) {
+    fn visit_type(&mut self, node: &Type) {
         match node {
-            syn::Type::Macro(_) | syn::Type::Verbatim(_) => {
+            Type::Macro(_) | Type::Verbatim(_) => {
                 self.conservative = true;
             }
             _ => visit::visit_type(self, node),
@@ -736,20 +736,20 @@ impl GenericTypeUseVisitor<'_> {
         let qualified_associated_item = qself
             .as_ref()
             .and_then(|qself| match qself.ty.as_ref() {
-                syn::Type::Path(syn::TypePath {
+                Type::Path(syn::TypePath {
                     qself: None, path, ..
                 }) => path.segments.first(),
                 _ => None,
             })
             .is_some_and(|first| self.known_generics.contains(&first.ident.to_string()));
 
-        if direct_associated_item || qualified_associated_item {
-            self.unsupported_associated_item.get_or_insert_with(|| {
-                syn::Error::new_spanned(
-                    tokens,
-                    "specta: associated types or constants on generic parameters are not supported",
-                )
-            });
+        if self.unsupported_associated_item.is_none()
+            && (direct_associated_item || qualified_associated_item)
+        {
+            self.unsupported_associated_item = Some(syn::Error::new_spanned(
+                tokens,
+                "specta: associated types or constants on generic parameters are not supported",
+            ));
         }
     }
 }

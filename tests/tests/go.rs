@@ -5,7 +5,7 @@ use std::{borrow::Cow, collections::HashMap, path::Path, process::Command};
 use serde::{Deserialize, Serialize};
 use specta::{
     Format, Type, Types,
-    datatype::{DataType, NamedDataType},
+    datatype::{DataType, Field, NamedDataType, Primitive, Struct},
 };
 use specta_go::{Go, Layout, primitives};
 use tempfile::TempDir;
@@ -56,13 +56,6 @@ struct EscapedNames {
     #[deprecated(note = "use value instead")]
     #[serde(rename = "legacy_name")]
     legacy: String,
-}
-
-#[derive(Type, Serialize, Deserialize)]
-#[specta(collect = false)]
-struct UnicodeNames {
-    å: String,
-    bbb: String,
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -139,7 +132,7 @@ struct Node {
 }
 
 fn types() -> Types {
-    Types::default()
+    let mut types = Types::default()
         .register::<ApiResponse<Node>>()
         .register::<JobStatus>()
         .register::<EscapedNames>()
@@ -148,11 +141,25 @@ fn types() -> Types {
         .register::<PrimitiveCoverage>()
         .register::<TupleStruct>()
         .register::<UnitStruct>()
-        .register::<UnicodeNames>()
         .register::<Flattened>()
         .register::<Metadata>()
         .register::<Event>()
-        .register::<Node>()
+        .register::<Node>();
+    // Unicode is part of the source schema even in the raw, unformatted export.
+    drop(NamedDataType::new(
+        "UnicodeNames",
+        &mut types,
+        |_, record| {
+            record.module_path = module_path!().into();
+            record.ty = Some(
+                Struct::named()
+                    .field("å", Field::new(Primitive::Str.into()))
+                    .field("bbb", Field::new(Primitive::Str.into()))
+                    .build(),
+            );
+        },
+    ));
+    types
 }
 
 fn has_tool(name: &str) -> bool {
@@ -549,7 +556,7 @@ fn go_primitive_helpers_cover_inline_and_reference() {
         primitives::inline(
             &Go::default(),
             &types,
-            &DataType::Primitive(specta::datatype::Primitive::bool)
+            &DataType::Primitive(Primitive::Bool)
         )
         .unwrap(),
         "bool"
@@ -592,9 +599,13 @@ fn go_reports_invalid_configuration_and_map_keys() {
 
     let mut dangling_types = Types::default();
     let missing = NamedDataType::new("Missing", &mut dangling_types, |_, _| {});
-    NamedDataType::new("HasMissing", &mut dangling_types, |_, ndt| {
-        ndt.ty = Some(DataType::Reference(missing.reference(Vec::new())));
-    });
+    drop(NamedDataType::new(
+        "HasMissing",
+        &mut dangling_types,
+        |_, ndt| {
+            ndt.ty = Some(DataType::Reference(missing.reference(Vec::new())));
+        },
+    ));
     let err = Go::default()
         .export(&dangling_types, IdentityFormat)
         .unwrap_err();
@@ -773,8 +784,8 @@ fn go_applies_map_type_recursively() {
             dt: &DataType,
         ) -> Result<Cow<'_, DataType>, specta::FormatError> {
             Ok(match dt {
-                DataType::Primitive(specta::datatype::Primitive::bool) => {
-                    Cow::Owned(DataType::Primitive(specta::datatype::Primitive::str))
+                DataType::Primitive(Primitive::Bool) => {
+                    Cow::Owned(DataType::Primitive(Primitive::Str))
                 }
                 _ => Cow::Owned(dt.clone()),
             })

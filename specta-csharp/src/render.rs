@@ -630,7 +630,7 @@ fn collect_inline_structural_types<'a>(types: &'a Types, ty: &'a DataType) -> Ve
                             layers.push(generics);
                             collect(types, ty, &layers, visiting, found);
                         }
-                        visiting.remove(reference);
+                        drop(visiting.take(reference));
                     }
                 }
                 NamedReferenceType::Recursive(_) => {}
@@ -1204,7 +1204,7 @@ fn datatype(
     path: &str,
 ) -> Result<(), Error> {
     match ty {
-        DataType::Primitive(Primitive::f128) => {
+        DataType::Primitive(Primitive::F128) => {
             return Err(Error::UnsupportedType {
                 path: path.into(),
                 kind: "128-bit floating-point",
@@ -1336,11 +1336,11 @@ fn datatype(
 
 type GenericArguments<'a> = &'a [(specta::datatype::Generic, DataType)];
 
-fn is_non_object_struct(fields: &Fields) -> bool {
+const fn is_non_object_struct(fields: &Fields) -> bool {
     matches!(fields, Fields::Unit | Fields::Unnamed(_))
 }
 
-fn is_non_object_datatype(ty: &DataType) -> bool {
+const fn is_non_object_datatype(ty: &DataType) -> bool {
     !matches!(ty, DataType::Struct(strct) if matches!(strct.fields, Fields::Named(_)))
         && !matches!(ty, DataType::Enum(_))
 }
@@ -1487,7 +1487,7 @@ fn validate_non_object_recursion(
                     let mut layers = generic_layers.to_vec();
                     layers.push(generics);
                     validate_non_object_recursion(types, ty, &layers, visiting, path)?;
-                    visiting.remove(&key);
+                    drop(visiting.take(&key));
                 }
             }
         },
@@ -1765,7 +1765,7 @@ fn wire_datatype(
                             visited_non_objects,
                         ),
                     };
-                    visited_non_objects.remove(&key);
+                    drop(visited_non_objects.take(&key));
                     result?;
                 } else {
                     reference_name(out, exporter, ndt);
@@ -1852,25 +1852,25 @@ fn fields_contain_recursive_inline(fields: &Fields) -> bool {
 
 fn primitive_name(primitive: &Primitive) -> &'static str {
     match primitive {
-        Primitive::i8 => "sbyte",
-        Primitive::i16 => "short",
-        Primitive::i32 => "int",
-        Primitive::i64 => "long",
-        Primitive::i128 => "global::System.Numerics.BigInteger",
-        Primitive::isize => "nint",
-        Primitive::u8 => "byte",
-        Primitive::u16 => "ushort",
-        Primitive::u32 => "uint",
-        Primitive::u64 => "ulong",
-        Primitive::u128 => "global::System.Numerics.BigInteger",
-        Primitive::usize => "nuint",
-        Primitive::f16 => "global::System.Half",
-        Primitive::f32 => "float",
-        Primitive::f64 => "double",
-        Primitive::f128 => unreachable!("f128 is rejected before primitive rendering"),
-        Primitive::bool => "bool",
-        Primitive::char => "string",
-        Primitive::str => "string",
+        Primitive::I8 => "sbyte",
+        Primitive::I16 => "short",
+        Primitive::I32 => "int",
+        Primitive::I64 => "long",
+        Primitive::I128 => "global::System.Numerics.BigInteger",
+        Primitive::Isize => "nint",
+        Primitive::U8 => "byte",
+        Primitive::U16 => "ushort",
+        Primitive::U32 => "uint",
+        Primitive::U64 => "ulong",
+        Primitive::U128 => "global::System.Numerics.BigInteger",
+        Primitive::Usize => "nuint",
+        Primitive::F16 => "global::System.Half",
+        Primitive::F32 => "float",
+        Primitive::F64 => "double",
+        Primitive::F128 => unreachable!("f128 is rejected before primitive rendering"),
+        Primitive::Bool => "bool",
+        Primitive::Char => "string",
+        Primitive::Str => "string",
     }
 }
 
@@ -2079,7 +2079,7 @@ fn validate_names(exporter: &CSharp, types: &Types) -> Result<(), Error> {
         for ndt in &ndts {
             let module = module_segments(ndt);
             for length in 1..=module.len() {
-                namespaces.insert(module[..length].to_vec());
+                namespaces.extend([module[..length].to_vec()]);
             }
         }
         for ndt in &ndts {
@@ -2098,7 +2098,7 @@ fn validate_names(exporter: &CSharp, types: &Types) -> Result<(), Error> {
     for ndt in ndts {
         validate_module_path(&ndt.module_path)?;
         let name = exported_name(exporter, ndt);
-        identifier(&name, &rust_path(ndt))?;
+        identifier(&name, &rust_path(ndt)).map(drop)?;
         let scope = match exporter.layout {
             Layout::Namespaces | Layout::Files => module_segments(ndt),
             Layout::FlatFile | Layout::ModulePrefixedName => Vec::new(),

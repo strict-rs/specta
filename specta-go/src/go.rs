@@ -49,6 +49,7 @@ impl Default for Go {
 }
 
 impl Go {
+    #[must_use]
     /// Creates a Go exporter with default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -66,8 +67,9 @@ impl Go {
         self
     }
 
+    #[must_use]
     /// Sets the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -137,7 +139,7 @@ impl Go {
                 })?;
 
                 // Validate package-wide symbol uniqueness before splitting the declarations.
-                let _ = primitives::export(self, types, types.into_sorted_iter())?;
+                primitives::export(self, types, types.into_sorted_iter()).map(drop)?;
 
                 let mut files = BTreeMap::new();
                 for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
@@ -151,8 +153,11 @@ impl Go {
                     }
                 }
 
-                if !self.raw.iter().all(|raw| raw.is_empty()) || files.is_empty() {
-                    files.entry("specta.go".into()).or_default();
+                if files.is_empty()
+                    || (self.raw.iter().any(|raw| !raw.is_empty())
+                        && !files.contains_key("specta.go"))
+                {
+                    files.extend([(String::from("specta.go"), String::new())]);
                 }
 
                 for (name, body) in files {

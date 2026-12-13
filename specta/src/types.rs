@@ -142,7 +142,7 @@ impl GenericSubstitution {
     /// Takes the slot at the cursor, advancing past it.
     fn take_slot(&mut self) -> Option<GenericSubstitutionSlot> {
         let slot = self.slots.get(self.cursor)?.clone();
-        self.cursor += 1;
+        self.cursor = self.cursor.saturating_add(1);
         Some(slot)
     }
 }
@@ -155,7 +155,7 @@ impl GenericSubstitution {
 /// [`GenericSubstitutionSlot::Nested`], and anything else is
 /// [`GenericSubstitutionSlot::Skip`].
 #[doc(hidden)]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum GenericSubstitutionSlot {
     /// The argument is an enclosing parameter's concrete type; rewrite it.
     Generic {
@@ -172,7 +172,7 @@ pub enum GenericSubstitutionSlot {
 
 impl GenericSubstitutionSlot {
     /// The concrete type name this slot rewrites, if any.
-    fn name(&self) -> Option<&'static str> {
+    const fn name(&self) -> Option<&'static str> {
         match self {
             Self::Generic { name, .. } => Some(name),
             _ => None,
@@ -180,7 +180,7 @@ impl GenericSubstitutionSlot {
     }
 
     /// The `Generic` this slot rewrites to, if any.
-    fn generic(&self) -> Option<&Generic> {
+    const fn generic(&self) -> Option<&Generic> {
         match self {
             Self::Generic { generic, .. } => Some(generic),
             _ => None,
@@ -204,20 +204,26 @@ impl fmt::Debug for Types {
 }
 
 impl Types {
+    #[must_use]
     /// Registers `T` and its named dependencies with the collection.
     ///
     /// This consumes and returns `self`, making it convenient to chain multiple
     /// registrations.
     pub fn register<T: Type>(mut self) -> Self {
-        self.register_mut::<T>();
+        self.register_root::<T>();
         self
     }
 
     /// Registers `T` and its named dependencies with the collection in-place.
     pub fn register_mut<T: Type>(&mut self) -> &mut Self {
+        self.register_root::<T>();
+        self
+    }
+
+    /// Record the concrete root as well as any dependencies found by its definition.
+    pub(crate) fn register_root<T: Type>(&mut self) {
         let root = T::definition(self);
         self.roots.push(root);
-        self
     }
 
     /// Resolves `T` like [`Type::definition`], honouring any active generic
@@ -318,8 +324,10 @@ impl Types {
     /// so the parameters after it still line up with their slots.
     #[doc(hidden)]
     pub fn skip_param_slot(&mut self) {
-        if let Some(scope) = self.generic_substitutions.last_mut() {
-            scope.take_slot();
+        if let Some(scope) = self.generic_substitutions.last_mut()
+            && scope.cursor < scope.slots.len()
+        {
+            scope.cursor = scope.cursor.saturating_add(1);
         }
     }
 
@@ -332,7 +340,7 @@ impl Types {
         };
 
         let slots = slots.clone();
-        scope.cursor += 1;
+        scope.cursor = scope.cursor.saturating_add(1);
         Some(slots)
     }
 
@@ -344,10 +352,12 @@ impl Types {
         let scope = self.generic_substitutions.last_mut()?;
 
         let start = scope.cursor.min(scope.slots.len());
-        let forward = scope.slots[start..]
+        let forward = scope
+            .slots
             .iter()
-            .position(|slot| slot.name() == Some(name))
-            .map(|offset| start + offset);
+            .enumerate()
+            .skip(start)
+            .find_map(|(index, slot)| (slot.name() == Some(name)).then_some(index));
         let index = forward.or_else(|| {
             scope
                 .slots
@@ -355,13 +365,14 @@ impl Types {
                 .position(|slot| slot.name() == Some(name))
         })?;
 
-        let generic = scope.slots[index].generic().cloned()?;
+        let generic = scope.slots.get(index)?.generic().cloned()?;
         if forward.is_some() {
-            scope.cursor = index + 1;
+            scope.cursor = index.saturating_add(1);
         }
         Some(generic)
     }
 
+    #[must_use]
     /// Returns the cursor of the innermost active substitution scope.
     ///
     /// Used by the derive and the built-in impl macros to rewind a scope to the
@@ -417,7 +428,7 @@ impl Types {
             cursor: 0,
         });
         let result = panic::catch_unwind(AssertUnwindSafe(|| f(self)));
-        self.generic_substitutions.pop();
+        drop(self.generic_substitutions.pop());
         match result {
             Ok(result) => result,
             Err(payload) => panic::resume_unwind(payload),
@@ -432,6 +443,7 @@ impl Types {
         self.roots.iter()
     }
 
+    #[must_use]
     /// Gets the named datatype targeted by a [`NamedReference`].
     ///
     /// Returns `None` if the reference is unknown or currently only has an
@@ -440,6 +452,7 @@ impl Types {
         self.types.get(&r.id)?.as_ref()
     }
 
+    #[must_use]
     /// Returns the number of completed named datatypes in the collection.
     pub fn len(&self) -> usize {
         debug_assert_eq!(
@@ -451,6 +464,7 @@ impl Types {
         self.len
     }
 
+    #[must_use]
     /// Returns `true` when the typemap has no entries at all.
     pub fn is_empty(&self) -> bool {
         debug_assert_eq!(
@@ -469,23 +483,10 @@ impl Types {
     pub fn extend(&mut self, other: &Self) {
         self.roots.extend(other.roots.iter().cloned());
         for (id, other) in &other.types {
-            match self.types.get(id) {
-                // Key doesn't exist - insert from other
-                None => {
-                    if other.is_some() {
-                        self.len += 1;
-                    }
-                    self.types.insert(id.clone(), other.clone());
-                }
-                // Key exists with Some - keep self (prefer self over other)
-                Some(Some(_)) => {}
-                // Key exists with None, but other has Some - use other (prefer Some over None)
-                Some(None) if other.is_some() => {
-                    self.len += 1;
-                    self.types.insert(id.clone(), other.clone());
-                }
-                // Key exists with None, other also None - do nothing
-                Some(None) => {}
+            let entry = self.types.entry(id.clone()).or_default();
+            if entry.is_none() && other.is_some() {
+                self.len = self.len.saturating_add(1);
+                entry.clone_from(other);
             }
         }
     }

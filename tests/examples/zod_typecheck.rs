@@ -1,3 +1,5 @@
+//! Generate Zod schemas for static and runtime contract checks.
+
 use std::{collections::HashMap, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -402,21 +404,21 @@ mod r#type {
     use super::*;
 
     #[derive(Type, Serialize, Deserialize)]
-    pub struct KeywordModule {
+    pub(crate) struct KeywordModule {
         value: String,
     }
 
     #[derive(Type, Serialize, Deserialize)]
-    pub struct SameKeywordModule {
+    pub(crate) struct SameKeywordModule {
         value: KeywordModule,
     }
 
     #[allow(clippy::module_inception)]
-    pub mod r#type {
+    pub(crate) mod r#type {
         use super::*;
 
         #[derive(Type, Serialize, Deserialize)]
-        pub struct NestedKeywordModule {
+        pub(crate) struct NestedKeywordModule {
             value: String,
         }
     }
@@ -426,7 +428,7 @@ mod keys {
     use super::*;
 
     #[derive(Type, Serialize, Deserialize, Eq, Hash, PartialEq)]
-    pub struct RemoteKey(pub i8);
+    pub(crate) struct RemoteKey(pub i8);
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -439,7 +441,7 @@ struct UsesKeywordModule {
 fn main() {
     let mut types = Remapper::new()
         .rule(
-            Primitive::i64.into(),
+            Primitive::I64.into(),
             specta_zod::define("z.string()").into(),
         )
         .remap_types(
@@ -460,44 +462,44 @@ fn main() {
         );
     let z_type = NamedDataType::new("PreludeCollision", &mut types, |_, ndt| {
         ndt.module_path = "z".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesZ", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesZ", &mut types, |_, ndt| {
         ndt.module_path = "other".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             z_type.reference(vec![]),
         ));
-    });
+    }));
     let root_type = NamedDataType::new("RootReference", &mut types, |_, ndt| {
         ndt.module_path = "".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
         ndt.module_path = "other".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             root_type.reference(vec![]),
         ));
-    });
+    }));
     let parent_type = NamedDataType::new("ParentReference", &mut types, |_, ndt| {
         ndt.module_path = "parent".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesParent", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesParent", &mut types, |_, ndt| {
         ndt.module_path = "parent::child".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             parent_type.reference(vec![]),
         ));
-    });
+    }));
     let index_type = NamedDataType::new("IndexType", &mut types, |_, ndt| {
         ndt.module_path = "index".into();
-        ndt.ty = Some(Primitive::str.into());
+        ndt.ty = Some(Primitive::Str.into());
     });
-    NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
+    drop(NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
         ndt.module_path = "other".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             index_type.reference(vec![]),
         ));
-    });
+    }));
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("zod-typecheck/generated");
     std::fs::create_dir_all(&out).unwrap();
 
@@ -512,14 +514,18 @@ fn main() {
     let module_prefixed_root =
         NamedDataType::new("RootType", &mut module_prefixed_types, |_, ndt| {
             ndt.module_path = "".into();
-            ndt.ty = Some(Primitive::str.into());
+            ndt.ty = Some(Primitive::Str.into());
         });
-    NamedDataType::new("UsesRootType", &mut module_prefixed_types, |_, ndt| {
-        ndt.module_path = "".into();
-        ndt.ty = Some(specta::datatype::DataType::Reference(
-            module_prefixed_root.reference(vec![]),
-        ));
-    });
+    drop(NamedDataType::new(
+        "UsesRootType",
+        &mut module_prefixed_types,
+        |_, ndt| {
+            ndt.module_path = "".into();
+            ndt.ty = Some(specta::datatype::DataType::Reference(
+                module_prefixed_root.reference(vec![]),
+            ));
+        },
+    ));
     Zod::default()
         .layout(Layout::ModulePrefixedName)
         .export_to(

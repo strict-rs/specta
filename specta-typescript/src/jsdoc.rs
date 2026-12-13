@@ -31,6 +31,7 @@ impl From<Exporter> for JSDoc {
 }
 
 impl JSDoc {
+    #[must_use]
     /// Construct a new JSDoc exporter with the default options configured.
     pub fn new() -> Self {
         Default::default()
@@ -43,6 +44,7 @@ impl JSDoc {
         Self(self.0.header(header))
     }
 
+    #[must_use]
     /// Configure the layout of the generated file
     pub fn layout(self, layout: Layout) -> Self {
         Self(self.0.layout(layout))

@@ -16,6 +16,7 @@ pub struct List {
 }
 
 impl List {
+    #[must_use]
     /// Create a new list of a given type.
     pub fn new(ty: DataType) -> Self {
         Self {

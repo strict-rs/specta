@@ -53,7 +53,7 @@ impl RenameRule {
         })
     }
 
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Lower => "lowercase",
             Self::Upper => "UPPERCASE",
@@ -255,13 +255,13 @@ fn parse_variant_meta(target: &mut VariantAttrs, meta: ParseNestedMeta<'_>) -> R
         target.skip_deserializing = true;
     } else if meta.path.is_ident("serialize_with") {
         target.has_serialize_with = true;
-        parse_string_assignment(&meta)?;
+        parse_lit_str(&meta).map(drop)?;
     } else if meta.path.is_ident("deserialize_with") {
         target.has_deserialize_with = true;
-        parse_string_assignment(&meta)?;
+        parse_lit_str(&meta).map(drop)?;
     } else if meta.path.is_ident("with") {
         target.has_with = true;
-        parse_string_assignment(&meta)?;
+        parse_lit_str(&meta).map(drop)?;
     } else if meta.path.is_ident("other") {
         target.other = true;
     } else if meta.path.is_ident("untagged") {
@@ -298,13 +298,13 @@ fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Resul
         target.skip_serializing_if = Some(parse_string_assignment(&meta)?);
     } else if meta.path.is_ident("serialize_with") {
         target.has_serialize_with = true;
-        parse_string_assignment(&meta)?;
+        parse_lit_str(&meta).map(drop)?;
     } else if meta.path.is_ident("deserialize_with") {
         target.has_deserialize_with = true;
-        parse_string_assignment(&meta)?;
+        parse_lit_str(&meta).map(drop)?;
     } else if meta.path.is_ident("with") {
         target.has_with = true;
-        parse_string_assignment(&meta)?;
+        parse_lit_str(&meta).map(drop)?;
     } else {
         skip_unknown_meta(&meta)?;
     }
@@ -321,7 +321,7 @@ fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Resul
 /// leftover `= value` or `(...)` tokens.
 fn skip_unknown_meta(meta: &ParseNestedMeta<'_>) -> Result<()> {
     if meta.input.peek(syn::Token![=]) {
-        meta.value()?.parse::<syn::Expr>()?;
+        meta.value()?.parse::<syn::Expr>().map(drop)?;
     } else if meta.input.peek(syn::token::Paren) {
         meta.parse_nested_meta(|meta| skip_unknown_meta(&meta))?;
     }
@@ -376,11 +376,12 @@ fn parse_rename_all(
     })
 }
 
-fn parse_default_assignment(meta: &ParseNestedMeta<'_>) -> Result<String> {
+/// Validate an optional default provider without storing its implementation path.
+fn parse_default_assignment(meta: &ParseNestedMeta<'_>) -> Result<()> {
     if meta.input.peek(syn::Token![=]) {
-        parse_string_assignment(meta)
+        parse_lit_str(meta).map(drop)
     } else {
-        Ok("__default__".to_owned())
+        Ok(())
     }
 }
 

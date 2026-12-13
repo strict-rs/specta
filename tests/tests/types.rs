@@ -40,9 +40,9 @@ macro_rules! types {
 
         // This allows us to end-to-end test primitives.
         // Many types won't be directly added to the `Types`, as they are not named.
-        specta::datatype::NamedDataType::new("Primitives", &mut types, |_, ndt| {
+        drop(specta::datatype::NamedDataType::new("Primitives", &mut types, |_, ndt| {
             ndt.ty = Some(s.build());
-        });
+        }));
 
         // Test `selection!`
         {
@@ -56,8 +56,8 @@ macro_rules! types {
                 password: &'static str,
             }
 
-            fn register<T: specta::Type>(types: &mut specta::Types, _: T) {
-                types.register_mut::<T>();
+            fn register<T: specta::Type>(types: specta::Types, _: T) -> specta::Types {
+                types.register::<T>()
             }
             let user = User {
                 id: 1,
@@ -70,12 +70,12 @@ macro_rules! types {
             let s1 = specta_util::selection!(user.clone(), { name, age } as UserSelection);
             assert_eq!(s1.name, "Monty Beaumont");
             assert_eq!(s1.age, 7);
-            register(&mut types, s1);
+            types = register(types, s1);
 
             let s2 = specta_util::selection!(vec![user; 3], [{ name, age }] as UserListSelection);
             assert_eq!(s2[0].name, "Monty Beaumont");
             assert_eq!(s2[0].age, 7);
-            register(&mut types, s2);
+            types = register(types, s2);
         }
 
         (types, dts)
@@ -83,6 +83,8 @@ macro_rules! types {
 }
 
 #[rustfmt::skip]
+/// Register the shared, bidirectional exporter fixtures and their root definitions.
+#[must_use]
 pub fn types() -> (Types, Vec<(&'static str, DataType)>) {
     types!(
         i8, i16, i32,
@@ -416,6 +418,8 @@ pub fn types() -> (Types, Vec<(&'static str, DataType)>) {
 }
 
 #[rustfmt::skip]
+/// Register fixtures whose serialized and deserialized representations differ.
+#[must_use]
 pub fn types_phased() -> (Types, Vec<(&'static str, DataType)>) {
     let mut types = Types::default();
     let mut dts = Vec::new();
@@ -443,7 +447,7 @@ pub fn types_phased() -> (Types, Vec<(&'static str, DataType)>) {
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub enum TestCollectionRegister {}
+pub(crate) enum TestCollectionRegister {}
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
@@ -564,7 +568,7 @@ struct OverridenStruct {
 #[specta(collect = false)]
 struct HasGenericAlias(GenericAlias<i32>);
 
-type GenericAlias<T> = std::collections::HashMap<T, String>;
+type GenericAlias<T> = HashMap<T, String>;
 
 #[derive(Serialize, Type)]
 #[specta(collect = false)]
@@ -610,7 +614,7 @@ struct SkipStructFields {
     #[specta(skip)]
     b: String,
     #[serde(skip)]
-    d: Box<dyn std::any::Any>, // `!Type`
+    d: Box<dyn Any>, // `!Type`
 }
 
 #[derive(Type)]
@@ -618,7 +622,7 @@ struct SkipStructFields {
 struct SpectaSkipNonTypeField {
     a: i32,
     #[specta(skip)]
-    d: Box<dyn std::any::Any>, // `!Type`
+    d: Box<dyn Any>, // `!Type`
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -921,11 +925,11 @@ enum ContainerTypeOverrideEnum {
 
 #[derive(Type)]
 #[specta(collect = false, type = String)]
-struct ContainerTypeOverrideGeneric<T>(std::marker::PhantomData<T>);
+struct ContainerTypeOverrideGeneric<T>(PhantomData<T>);
 
 #[derive(Type)]
 #[specta(collect = false, type = T)]
-struct ContainerTypeOverrideToGeneric<T>(std::marker::PhantomData<T>);
+struct ContainerTypeOverrideToGeneric<T>(PhantomData<T>);
 
 #[derive(Type)]
 #[specta(collect = false, type = (String, i32))]
@@ -935,7 +939,7 @@ struct ContainerTypeOverrideTuple {
 
 #[derive(Type)]
 #[specta(collect = false, type = (T, String))]
-struct ContainerTypeOverrideTupleGeneric<T>(std::marker::PhantomData<T>);
+struct ContainerTypeOverrideTupleGeneric<T>(PhantomData<T>);
 
 // Checking that you can override the type of a field that is invalid. This is to ensure user code can override Specta in the case we have a bug/unsupported type.
 #[derive(Type)]
@@ -2669,7 +2673,7 @@ fn transparent_wrappers_have_distinct_ids() {
 #[test]
 fn struct_collects_all_transparent_field_types() {
     let mut types = Types::default();
-    UsesTransparent::definition(&mut types);
+    drop(UsesTransparent::definition(&mut types));
     let names = types
         .into_unsorted_iter()
         .map(|ndt| ndt.name.as_ref())

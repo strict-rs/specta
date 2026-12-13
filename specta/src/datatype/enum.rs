@@ -48,6 +48,7 @@ pub struct Variant {
 }
 
 impl Variant {
+    #[must_use]
     /// Constructs a unit enum variant.
     pub fn unit() -> Self {
         Self {
@@ -59,6 +60,7 @@ impl Variant {
         }
     }
 
+    #[must_use]
     /// Starts building a struct enum variant with named fields.
     pub fn named() -> VariantBuilder<NamedFields> {
         VariantBuilder {
@@ -75,6 +77,7 @@ impl Variant {
         }
     }
 
+    #[must_use]
     /// Starts building a tuple enum variant with unnamed fields.
     pub fn unnamed() -> VariantBuilder<UnnamedFields> {
         VariantBuilder {
@@ -103,7 +106,7 @@ pub struct VariantBuilder<V = ()> {
 
 impl<T> VariantBuilder<T> {
     /// Marks the variant as skipped.
-    pub fn skip(mut self) -> Self {
+    pub const fn skip(mut self) -> Self {
         self.v.skip = true;
         self
     }
@@ -133,18 +136,21 @@ impl<T> VariantBuilder<T> {
 }
 
 impl VariantBuilder<UnnamedFields> {
+    #[must_use]
     /// Adds an unnamed field to the variant.
     pub fn field(mut self, field: Field) -> Self {
         self.variant.fields.push(field);
         self
     }
 
+    #[must_use]
     /// Adds an unnamed field to the variant and returns the updated builder.
     pub fn field_mut(mut self, field: Field) -> Self {
         self.variant.fields.push(field);
         self
     }
 
+    #[must_use]
     /// Finalizes the unnamed variant builder into a [`Variant`].
     pub fn build(mut self) -> Variant {
         self.v.fields = Fields::Unnamed(self.variant);
@@ -165,6 +171,7 @@ impl VariantBuilder<NamedFields> {
         self
     }
 
+    #[must_use]
     /// Finalizes the named variant builder into a [`Variant`].
     pub fn build(mut self) -> Variant {
         self.v.fields = Fields::Named(self.variant);

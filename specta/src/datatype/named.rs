@@ -84,8 +84,8 @@ impl NamedDataType {
             ty: None,
         };
         build(types, &mut ndt);
-        types.types.insert(ndt.id.clone(), Some(ndt.clone()));
-        types.len += 1;
+        types.types.extend([(ndt.id.clone(), Some(ndt.clone()))]);
+        types.len = types.len.saturating_add(1);
         ndt
     }
 
@@ -143,13 +143,13 @@ impl NamedDataType {
         generic_substitution_base: usize,
         types: &mut Types,
         build_ndt: fn(&mut Types, &mut NamedDataType),
-        mut build_ty: fn(&mut Types) -> DataType,
+        build_ty: fn(&mut Types) -> DataType,
     ) -> Reference {
         types.set_generic_substitution_cursor(generic_substitution_base);
         let id = NamedId::Static(sentinel);
         let location = Location::caller().to_owned();
         let caller_inline = types.should_inline;
-        let mut inline = caller_inline || passthrough;
+        let inline = caller_inline || passthrough;
 
         // If we have never encountered this type, register it to type map
         if !types.types.contains_key(&id) {
@@ -165,7 +165,7 @@ impl NamedDataType {
                 module_path: Cow::Borrowed(""),
             };
 
-            types.types.insert(id.clone(), None);
+            types.types.extend([(id.clone(), None)]);
 
             let prev_inline = mem::replace(&mut types.should_inline, false);
             let prev_has_const_params = mem::replace(&mut types.has_const_params, has_const_param);
@@ -174,9 +174,7 @@ impl NamedDataType {
             types.should_inline = prev_inline;
             types.has_const_params = prev_has_const_params;
             if let Err(payload) = result {
-                if types.types.contains_key(&id) {
-                    types.types.remove(&id);
-                }
+                drop(types.types.remove(&id));
                 panic::resume_unwind(payload);
             };
 
@@ -185,14 +183,10 @@ impl NamedDataType {
                 ndt.name == "TAURI_CHANNEL" && ndt.module_path.starts_with("tauri::");
             if is_tauri_type {
                 ndt.ty = None;
-                inline = true;
-                build_ty = |_| {
-                    unreachable!("Specta `build_ty` shouldn't be callable with `tauri::Channel`")
-                }
             }
 
-            types.types.insert(id.clone(), Some(ndt));
-            types.len += 1;
+            types.types.extend([(id.clone(), Some(ndt))]);
+            types.len = types.len.saturating_add(1);
 
             // We patch the Tauri `Type` implementation.
             if is_tauri_type {
@@ -248,8 +242,10 @@ impl NamedDataType {
                 return Reference::Named(NamedReference {
                     id,
                     inner: NamedReferenceType::Recursive(RecursiveInlineType::from_cycle(
-                        types.stack[cycle_start..]
+                        types
+                            .stack
                             .iter()
+                            .skip(cycle_start)
                             .map(|frame| frame.ty.clone())
                             .chain(std::iter::once(current_ty))
                             .collect(),
@@ -273,7 +269,7 @@ impl NamedDataType {
             if let Some(prev_inline) = prev_inline {
                 types.should_inline = prev_inline;
             };
-            types.stack.pop();
+            drop(types.stack.pop());
             let dt = match result {
                 Ok(DataType::Reference(reference)) if passthrough && !caller_inline => {
                     return reference;
@@ -296,6 +292,7 @@ impl NamedDataType {
         }
     }
 
+    #[must_use]
     /// Constructs a [`Reference`] to this named datatype.
     /// The reference returned by this will error in the language exporter if `Self.ty` is `None` as the type can't generate a named export.
     pub fn reference(&self, generics: Vec<(Generic, DataType)>) -> Reference {
@@ -317,6 +314,7 @@ pub struct Deprecated {
 }
 
 impl Deprecated {
+    #[must_use]
     /// Constructs deprecation metadata without details.
     ///
     /// Corresponds to `#[deprecated]`.
@@ -327,20 +325,25 @@ impl Deprecated {
         }
     }
 
+    #[must_use]
     /// Constructs deprecation metadata with a note.
     ///
     /// Corresponds to `#[deprecated = "Use something else"]`.
-    pub fn with_note(note: Cow<'static, str>) -> Self {
+    pub const fn with_note(note: Cow<'static, str>) -> Self {
         Self {
             note: Some(note),
             since: None,
         }
     }
 
+    #[must_use]
     /// Constructs deprecation metadata with a note and optional `since` version.
     ///
     /// Corresponds to `#[deprecated(since = "1.0.0", note = "Use something else")]`.
-    pub fn with_since_note(since: Option<Cow<'static, str>>, note: Cow<'static, str>) -> Self {
+    pub const fn with_since_note(
+        since: Option<Cow<'static, str>>,
+        note: Cow<'static, str>,
+    ) -> Self {
         Self {
             note: Some(note),
             since,

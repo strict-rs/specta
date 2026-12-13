@@ -10,7 +10,7 @@ use super::{
     generics::{resolve_ty_expr, type_with_inferred_lifetimes},
 };
 
-pub fn construct_field(
+pub(super) fn construct_field(
     crate_ref: &TokenStream,
     container_attrs: &ContainerAttr,
     attrs: FieldAttr,
@@ -31,7 +31,7 @@ pub fn construct_field(
     )
 }
 
-pub fn construct_field_with_variant_skip(
+pub(super) fn construct_field_with_variant_skip(
     crate_ref: &TokenStream,
     container_attrs: &ContainerAttr,
     attrs: FieldAttr,

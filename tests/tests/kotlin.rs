@@ -254,16 +254,20 @@ fn kotlin_raw_enum_keeps_self_named_field() {
 fn kotlin_rejects_non_exportable_named_references() {
     let mut types = Types::default();
     let hidden = specta::datatype::NamedDataType::new("Hidden", &mut types, |_, _| {});
-    specta::datatype::NamedDataType::new("UsesHidden", &mut types, |_, datatype| {
-        datatype.ty = Some(
-            specta::datatype::Struct::named()
-                .field(
-                    "value",
-                    specta::datatype::Field::new(DataType::Reference(hidden.reference(vec![]))),
-                )
-                .build(),
-        );
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "UsesHidden",
+        &mut types,
+        |_, datatype| {
+            datatype.ty = Some(
+                specta::datatype::Struct::named()
+                    .field(
+                        "value",
+                        specta::datatype::Field::new(DataType::Reference(hidden.reference(vec![]))),
+                    )
+                    .build(),
+            );
+        },
+    ));
 
     let error = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -278,10 +282,14 @@ fn kotlin_rejects_non_exportable_named_references() {
 #[test]
 fn kotlin_rejects_recursive_aliases_and_preserves_literal_payloads() {
     let mut recursive = Types::default();
-    specta::datatype::NamedDataType::new("RecursiveAlias", &mut recursive, |_, datatype| {
-        let reference = datatype.reference(vec![]);
-        datatype.ty = Some(DataType::Reference(reference));
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "RecursiveAlias",
+        &mut recursive,
+        |_, datatype| {
+            let reference = datatype.reference(vec![]);
+            datatype.ty = Some(DataType::Reference(reference));
+        },
+    ));
     let error = Kotlin::default()
         .export(&recursive, IdentityFormat)
         .expect_err("recursive Kotlin aliases must be rejected");
@@ -349,10 +357,10 @@ fn kotlin_rejects_generics_that_shadow_their_declaration() {
     use specta::datatype::{GenericDefinition, NamedDataType, Struct};
 
     let mut types = Types::default();
-    NamedDataType::new("Node", &mut types, |_, datatype| {
+    drop(NamedDataType::new("Node", &mut types, |_, datatype| {
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("Node"), None)]);
         datatype.ty = Some(DataType::Struct(Struct::unit()));
-    });
+    }));
 
     assert!(matches!(
         Kotlin::default().export(&types, IdentityFormat),
@@ -365,15 +373,19 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     use specta::datatype::{Enum, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("Collision", &mut types, |_, datatype| {
-        datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("T"), None)]);
-        let mut enm = Enum::default();
-        for variant in ["Collision", "T", "TVariant"] {
-            enm.variants
-                .push((Cow::Owned(variant.to_owned()), Variant::unit()));
-        }
-        datatype.ty = Some(DataType::Enum(enm));
-    });
+    drop(NamedDataType::new(
+        "Collision",
+        &mut types,
+        |_, datatype| {
+            datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("T"), None)]);
+            let mut enm = Enum::default();
+            for variant in ["Collision", "T", "TVariant"] {
+                enm.variants
+                    .push((Cow::Owned(variant.to_owned()), Variant::unit()));
+            }
+            datatype.ty = Some(DataType::Enum(enm));
+        },
+    ));
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -383,18 +395,22 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     assert!(output.contains("class TVariantVariant<T>"));
 
     let mut root_types = Types::default();
-    NamedDataType::new("RootVariants", &mut root_types, |_, datatype| {
-        let mut enm = Enum::default();
-        enm.variants.push((
-            Cow::Borrowed("Kotlin"),
-            Variant::unnamed()
-                .field(specta::datatype::Field::new(DataType::Primitive(
-                    specta::datatype::Primitive::str,
-                )))
-                .build(),
-        ));
-        datatype.ty = Some(DataType::Enum(enm));
-    });
+    drop(NamedDataType::new(
+        "RootVariants",
+        &mut root_types,
+        |_, datatype| {
+            let mut enm = Enum::default();
+            enm.variants.push((
+                Cow::Borrowed("Kotlin"),
+                Variant::unnamed()
+                    .field(specta::datatype::Field::new(DataType::Primitive(
+                        specta::datatype::Primitive::Str,
+                    )))
+                    .build(),
+            ));
+            datatype.ty = Some(DataType::Enum(enm));
+        },
+    ));
     let output = Kotlin::default()
         .naming(NamingConvention::SnakeCase)
         .export(&root_types, IdentityFormat)
@@ -402,12 +418,17 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     assert!(output.contains("class kotlinVariant"));
 
     let mut keyword_types = Types::default();
-    NamedDataType::new("KeywordVariants", &mut keyword_types, |_, datatype| {
-        datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("when"), None)]);
-        let mut enm = Enum::default();
-        enm.variants.push((Cow::Borrowed("When"), Variant::unit()));
-        datatype.ty = Some(DataType::Enum(enm));
-    });
+    drop(NamedDataType::new(
+        "KeywordVariants",
+        &mut keyword_types,
+        |_, datatype| {
+            datatype.generics =
+                Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("when"), None)]);
+            let mut enm = Enum::default();
+            enm.variants.push((Cow::Borrowed("When"), Variant::unit()));
+            datatype.ty = Some(DataType::Enum(enm));
+        },
+    ));
     let output = Kotlin::default()
         .naming(NamingConvention::SnakeCase)
         .export(&keyword_types, IdentityFormat)
@@ -415,12 +436,17 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     assert!(output.contains("class whenVariant<`when`>"));
 
     let mut modifier_types = Types::default();
-    NamedDataType::new("ModifierVariants", &mut modifier_types, |_, datatype| {
-        datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("out"), None)]);
-        let mut enm = Enum::default();
-        enm.variants.push((Cow::Borrowed("Out"), Variant::unit()));
-        datatype.ty = Some(DataType::Enum(enm));
-    });
+    drop(NamedDataType::new(
+        "ModifierVariants",
+        &mut modifier_types,
+        |_, datatype| {
+            datatype.generics =
+                Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("out"), None)]);
+            let mut enm = Enum::default();
+            enm.variants.push((Cow::Borrowed("Out"), Variant::unit()));
+            datatype.ty = Some(DataType::Enum(enm));
+        },
+    ));
     let output = Kotlin::default()
         .naming(NamingConvention::SnakeCase)
         .export(&modifier_types, IdentityFormat)
@@ -435,13 +461,17 @@ fn kotlin_rejects_declarations_that_shadow_generic_modifiers() {
     for modifier in ["out", "reified"] {
         let mut types = Types::default();
         let declaration = if modifier == "out" { "Out" } else { modifier };
-        NamedDataType::new(declaration, &mut types, |_, datatype| {
-            datatype.generics = Cow::Owned(vec![GenericDefinition::new(
-                Cow::Owned(modifier.to_owned()),
-                None,
-            )]);
-            datatype.ty = Some(DataType::Struct(Struct::unit()));
-        });
+        drop(NamedDataType::new(
+            declaration,
+            &mut types,
+            |_, datatype| {
+                datatype.generics = Cow::Owned(vec![GenericDefinition::new(
+                    Cow::Owned(modifier.to_owned()),
+                    None,
+                )]);
+                datatype.ty = Some(DataType::Struct(Struct::unit()));
+            },
+        ));
 
         let exporter = Kotlin::default().naming(if modifier == "out" {
             NamingConvention::SnakeCase
@@ -484,19 +514,23 @@ fn kotlin_wraps_bare_generic_aliases_in_value_classes() {
         .expect_err("mutable generic wrappers cannot preserve scalar Kotlinx encoding");
     assert!(error.to_string().contains("generic wrappers"));
 
-    NamedDataType::new("UsesIdentity", &mut types, |_, datatype| {
-        datatype.ty = Some(
-            Struct::named()
-                .field(
-                    "value",
-                    Field::new(DataType::Reference(identity.reference(vec![(
-                        generic.clone(),
-                        DataType::Nullable(Box::new(DataType::Primitive(Primitive::str))),
-                    )]))),
-                )
-                .build(),
-        );
-    });
+    drop(NamedDataType::new(
+        "UsesIdentity",
+        &mut types,
+        |_, datatype| {
+            datatype.ty = Some(
+                Struct::named()
+                    .field(
+                        "value",
+                        Field::new(DataType::Reference(identity.reference(vec![(
+                            generic.clone(),
+                            DataType::Nullable(Box::new(DataType::Primitive(Primitive::Str))),
+                        )]))),
+                    )
+                    .build(),
+            );
+        },
+    ));
     let output = Kotlin::default()
         .serialization(Serialization::Kotlinx)
         .export(&types, IdentityFormat)
@@ -513,11 +547,15 @@ fn optional_nullable_fallbacks_do_not_get_duplicate_markers() {
     struct UnsupportedOpaque;
 
     let mut types = Types::default();
-    NamedDataType::new("OpaqueContainer", &mut types, |_, datatype| {
-        let mut field = Field::new(Reference::opaque(UnsupportedOpaque).into());
-        field.optional = true;
-        datatype.ty = Some(Struct::named().field("value", field).build());
-    });
+    drop(NamedDataType::new(
+        "OpaqueContainer",
+        &mut types,
+        |_, datatype| {
+            let mut field = Field::new(Reference::opaque(UnsupportedOpaque).into());
+            field.optional = true;
+            datatype.ty = Some(Struct::named().field("value", field).build());
+        },
+    ));
 
     let output = Kotlin::default()
         .unknown_types(UnknownType::Any)
@@ -532,10 +570,15 @@ fn kotlin_rejects_generics_that_shadow_root_namespaces() {
     use specta::datatype::{GenericDefinition, NamedDataType, Struct};
 
     let mut types = Types::default();
-    NamedDataType::new("GenericRoot", &mut types, |_, datatype| {
-        datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("kotlin"), None)]);
-        datatype.ty = Some(DataType::Struct(Struct::unit()));
-    });
+    drop(NamedDataType::new(
+        "GenericRoot",
+        &mut types,
+        |_, datatype| {
+            datatype.generics =
+                Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("kotlin"), None)]);
+            datatype.ty = Some(DataType::Struct(Struct::unit()));
+        },
+    ));
 
     assert!(matches!(
         Kotlin::default().export(&types, IdentityFormat),
@@ -552,14 +595,14 @@ fn kotlin_rejects_unknown_and_duplicate_generic_arguments() {
         (
             vec![(
                 Generic::new(Cow::Borrowed("Unknown")),
-                DataType::Primitive(Primitive::i32),
+                DataType::Primitive(Primitive::I32),
             )],
             "unknown generic argument",
         ),
         (
             vec![
-                (generic.clone(), DataType::Primitive(Primitive::i32)),
-                (generic.clone(), DataType::Primitive(Primitive::str)),
+                (generic.clone(), DataType::Primitive(Primitive::I32)),
+                (generic.clone(), DataType::Primitive(Primitive::Str)),
             ],
             "duplicate generic argument",
         ),
@@ -575,16 +618,20 @@ fn kotlin_rejects_unknown_and_duplicate_generic_arguments() {
                     .build(),
             );
         });
-        NamedDataType::new("GenericUser", &mut types, |_, datatype| {
-            datatype.ty = Some(
-                Struct::named()
-                    .field(
-                        "value",
-                        Field::new(DataType::Reference(target.reference(arguments))),
-                    )
-                    .build(),
-            );
-        });
+        drop(NamedDataType::new(
+            "GenericUser",
+            &mut types,
+            |_, datatype| {
+                datatype.ty = Some(
+                    Struct::named()
+                        .field(
+                            "value",
+                            Field::new(DataType::Reference(target.reference(arguments))),
+                        )
+                        .build(),
+                );
+            },
+        ));
 
         let error = Kotlin::default()
             .export(&types, IdentityFormat)
@@ -600,18 +647,22 @@ fn kotlin_escapes_generic_modifier_keywords() {
     let out = Generic::new(Cow::Borrowed("out"));
     let reified = Generic::new(Cow::Borrowed("reified"));
     let mut types = Types::default();
-    NamedDataType::new("ContextualGenerics", &mut types, |_, datatype| {
-        datatype.generics = Cow::Owned(vec![
-            GenericDefinition::new(Cow::Borrowed("out"), None),
-            GenericDefinition::new(Cow::Borrowed("reified"), None),
-        ]);
-        datatype.ty = Some(
-            Struct::named()
-                .field("first", Field::new(DataType::Generic(out)))
-                .field("second", Field::new(DataType::Generic(reified)))
-                .build(),
-        );
-    });
+    drop(NamedDataType::new(
+        "ContextualGenerics",
+        &mut types,
+        |_, datatype| {
+            datatype.generics = Cow::Owned(vec![
+                GenericDefinition::new(Cow::Borrowed("out"), None),
+                GenericDefinition::new(Cow::Borrowed("reified"), None),
+            ]);
+            datatype.ty = Some(
+                Struct::named()
+                    .field("first", Field::new(DataType::Generic(out)))
+                    .field("second", Field::new(DataType::Generic(reified)))
+                    .build(),
+            );
+        },
+    ));
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -784,18 +835,22 @@ fn kotlinx_is_opt_in_and_rejects_incompatible_wire_shapes() {
 #[test]
 fn kotlin_qualifies_builtins_that_generated_types_can_shadow() {
     let mut types = Types::default();
-    specta::datatype::NamedDataType::new("String", &mut types, |_, datatype| {
-        datatype.ty = Some(
-            specta::datatype::Struct::named()
-                .field(
-                    "value",
-                    specta::datatype::Field::new(DataType::Primitive(
-                        specta::datatype::Primitive::str,
-                    )),
-                )
-                .build(),
-        );
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "String",
+        &mut types,
+        |_, datatype| {
+            datatype.ty = Some(
+                specta::datatype::Struct::named()
+                    .field(
+                        "value",
+                        specta::datatype::Field::new(DataType::Primitive(
+                            specta::datatype::Primitive::Str,
+                        )),
+                    )
+                    .build(),
+            );
+        },
+    ));
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -808,9 +863,13 @@ fn kotlin_qualifies_builtins_that_generated_types_can_shadow() {
 fn kotlin_rejects_names_that_shadow_root_namespaces() {
     for name in ["kotlin", "kotlinx", "java"] {
         let mut types = Types::default();
-        specta::datatype::NamedDataType::new(name, &mut types, |_, datatype| {
-            datatype.ty = Some(DataType::Struct(specta::datatype::Struct::unit()));
-        });
+        drop(specta::datatype::NamedDataType::new(
+            name,
+            &mut types,
+            |_, datatype| {
+                datatype.ty = Some(DataType::Struct(specta::datatype::Struct::unit()));
+            },
+        ));
         assert!(matches!(
             Kotlin::default().export(&types, IdentityFormat),
             Err(Error::ReservedNamespace { name: actual, .. }) if actual == name
@@ -895,9 +954,13 @@ fn kotlin_export_to_creates_parent_directories() {
 #[test]
 fn kotlin_rejects_unsafe_filenames_and_member_collisions() {
     let mut unsafe_types = Types::default();
-    specta::datatype::NamedDataType::new("../../escape", &mut unsafe_types, |_, datatype| {
-        datatype.ty = Some(DataType::Struct(specta::datatype::Struct::unit()));
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "../../escape",
+        &mut unsafe_types,
+        |_, datatype| {
+            datatype.ty = Some(DataType::Struct(specta::datatype::Struct::unit()));
+        },
+    ));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
     std::fs::create_dir_all(&root).expect("temporary workspace directory should be creatable");
     let temp = TempDir::new_in(root).expect("temporary export directory should be creatable");
@@ -911,24 +974,28 @@ fn kotlin_rejects_unsafe_filenames_and_member_collisions() {
     ));
 
     let mut collision_types = Types::default();
-    specta::datatype::NamedDataType::new("Collision", &mut collision_types, |_, datatype| {
-        datatype.ty = Some(
-            specta::datatype::Struct::named()
-                .field(
-                    "foo_bar",
-                    specta::datatype::Field::new(DataType::Primitive(
-                        specta::datatype::Primitive::bool,
-                    )),
-                )
-                .field(
-                    "fooBar",
-                    specta::datatype::Field::new(DataType::Primitive(
-                        specta::datatype::Primitive::bool,
-                    )),
-                )
-                .build(),
-        );
-    });
+    drop(specta::datatype::NamedDataType::new(
+        "Collision",
+        &mut collision_types,
+        |_, datatype| {
+            datatype.ty = Some(
+                specta::datatype::Struct::named()
+                    .field(
+                        "foo_bar",
+                        specta::datatype::Field::new(DataType::Primitive(
+                            specta::datatype::Primitive::Bool,
+                        )),
+                    )
+                    .field(
+                        "fooBar",
+                        specta::datatype::Field::new(DataType::Primitive(
+                            specta::datatype::Primitive::Bool,
+                        )),
+                    )
+                    .build(),
+            );
+        },
+    ));
     assert!(matches!(
         Kotlin::default()
             .naming(NamingConvention::CamelCase)
@@ -938,7 +1005,7 @@ fn kotlin_rejects_unsafe_filenames_and_member_collisions() {
 }
 
 #[test]
-fn kotlin_exports_shared_type_corpus() {
+fn kotlin_exports_shared_type_corpus() -> Result<(), Error> {
     let (mut types, _) = crate::types();
     // `crate::types()` adds a synthetic `Primitives` record whose stringify-based field names
     // intentionally contain duplicates. It is useful to TypeScript's structural snapshots but
@@ -949,9 +1016,7 @@ fn kotlin_exports_shared_type_corpus() {
         }
     });
     let exporter = Kotlin::default().serialization(Serialization::None);
-    exporter
-        .export(&types, IdentityFormat)
-        .expect("the raw shared datatype corpus should export to Kotlin");
+    exporter.export(&types, IdentityFormat).map(drop)?;
     let error = exporter
         .export(&types, specta_serde::Format)
         .expect_err("the Serde corpus contains a recursive alias Kotlin must reject");
@@ -960,7 +1025,8 @@ fn kotlin_exports_shared_type_corpus() {
     let (phased_types, _) = crate::types_phased();
     exporter
         .export(&phased_types, specta_serde::PhasesFormat)
-        .expect("the phased Serde shared datatype corpus should export to Kotlin");
+        .map(drop)?;
+    Ok(())
 }
 
 /// The datatype `ty!([])` builds: a list whose element type is uninhabited, which Specta

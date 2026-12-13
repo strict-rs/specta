@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! `add_protocol` is documented as "a protocol that all generated types should
 //! conform to", but it only emitted `import <protocol>`, which does not compile
 //! for a protocol. It now appends the protocol to each declaration's conformance

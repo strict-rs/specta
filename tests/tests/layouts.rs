@@ -26,15 +26,15 @@ mod testing {
     use super::*;
 
     #[derive(Type)]
-    pub struct Testing {
+    pub(super) struct Testing {
         b: testing2::Testing,
     }
 
-    pub mod testing2 {
+    pub(super) mod testing2 {
         use super::*;
 
         #[derive(Type)]
-        pub struct Testing {
+        pub(crate) struct Testing {
             c: String,
         }
     }
@@ -139,7 +139,7 @@ fn empty_module_path_layouts() {
     let mut types = Types::default();
 
     let mut testing = NamedDataType::new("testing", &mut types, |_, ndt| {
-        ndt.ty = Some(DataType::Primitive(Primitive::i8));
+        ndt.ty = Some(DataType::Primitive(Primitive::I8));
     });
     testing.module_path = "".into();
     let flat = Typescript::default()

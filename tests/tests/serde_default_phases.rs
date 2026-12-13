@@ -1061,16 +1061,16 @@ fn non_trailing_hand_built_tuple_default_does_not_split() {
     use specta::datatype::{Field, NamedDataType, Primitive, Struct};
 
     let mut types = Types::default();
-    NamedDataType::new("HandBuilt", &mut types, |_, ndt| {
+    drop(NamedDataType::new("HandBuilt", &mut types, |_, ndt| {
         let mut s = Struct::unnamed();
-        let mut first = Field::new(DataType::Primitive(Primitive::u8));
+        let mut first = Field::new(DataType::Primitive(Primitive::U8));
         first
             .attributes
             .insert(specta::markers::SERDE_FIELD_DEFAULT, true);
         s.field_mut(first);
-        s.field_mut(Field::new(DataType::Primitive(Primitive::u8)));
+        s.field_mut(Field::new(DataType::Primitive(Primitive::U8)));
         ndt.ty = Some(s.build());
-    });
+    }));
 
     let rendered = Typescript::default()
         .export(&types, PhasesFormat)
@@ -1188,21 +1188,21 @@ fn hand_built_skip_variant_with_default_payload_does_not_split() {
     use specta::datatype::{Enum, Field, NamedDataType, Primitive, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("HandBuiltEnum", &mut types, |_, ndt| {
-        let mut hidden_payload = Field::new(DataType::Primitive(Primitive::u8));
+    drop(NamedDataType::new("HandBuiltEnum", &mut types, |_, ndt| {
+        let mut hidden_payload = Field::new(DataType::Primitive(Primitive::U8));
         hidden_payload
             .attributes
             .insert(specta::markers::SERDE_FIELD_DEFAULT, true);
         let hidden = Variant::named().skip().field("x", hidden_payload).build();
         let visible = Variant::named()
-            .field("y", Field::new(DataType::Primitive(Primitive::u8)))
+            .field("y", Field::new(DataType::Primitive(Primitive::U8)))
             .build();
 
         let mut e = Enum::default();
         e.variants.push(("Hidden".into(), hidden));
         e.variants.push(("Visible".into(), visible));
         ndt.ty = Some(DataType::Enum(e));
-    });
+    }));
 
     let rendered = Typescript::default()
         .export(&types, PhasesFormat)

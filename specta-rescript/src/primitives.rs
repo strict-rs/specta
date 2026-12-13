@@ -101,7 +101,7 @@ fn is_valid_identifier(name: &str, valid_start: impl FnOnce(char) -> bool) -> bo
 
 fn is_string_map_key(dt: &DataType) -> bool {
     match dt {
-        DataType::Primitive(Primitive::str) => true,
+        DataType::Primitive(Primitive::Str) => true,
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
             NamedReferenceType::Inline { dt, .. } => is_string_map_key(dt),
             _ => false,
@@ -238,19 +238,19 @@ fn single_unnamed_field_type(variant: &specta::datatype::Variant) -> &DataType {
 
 fn primitive_to_rescript(p: &Primitive) -> Result<String> {
     match p {
-        Primitive::i8 | Primitive::i16 | Primitive::i32 | Primitive::u8 | Primitive::u16 => {
+        Primitive::I8 | Primitive::I16 | Primitive::I32 | Primitive::U8 | Primitive::U16 => {
             Ok("int".to_string())
         }
-        Primitive::i64 | Primitive::isize | Primitive::u32 | Primitive::u64 | Primitive::usize => {
+        Primitive::I64 | Primitive::Isize | Primitive::U32 | Primitive::U64 | Primitive::Usize => {
             Ok("bigint".to_string())
         }
-        Primitive::f32 | Primitive::f64 => Ok("float".to_string()),
-        Primitive::char | Primitive::str => Ok("string".to_string()),
-        Primitive::bool => Ok("bool".to_string()),
-        Primitive::i128 | Primitive::u128 => Err(Error::UnsupportedType(
+        Primitive::F32 | Primitive::F64 => Ok("float".to_string()),
+        Primitive::Char | Primitive::Str => Ok("string".to_string()),
+        Primitive::Bool => Ok("bool".to_string()),
+        Primitive::I128 | Primitive::U128 => Err(Error::UnsupportedType(
             "ReScript does not support 128-bit integers (i128/u128)".to_string(),
         )),
-        Primitive::f16 | Primitive::f128 => Err(Error::UnsupportedType(
+        Primitive::F16 | Primitive::F128 => Err(Error::UnsupportedType(
             "ReScript does not support f16/f128".to_string(),
         )),
     }

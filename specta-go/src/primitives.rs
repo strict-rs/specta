@@ -193,7 +193,7 @@ fn datatype_relies_on_json_methods(
     visited: &mut BTreeSet<String>,
 ) -> bool {
     match dt {
-        DataType::Primitive(Primitive::i128 | Primitive::u128) => true,
+        DataType::Primitive(Primitive::I128 | Primitive::U128) => true,
         DataType::Nullable(inner) => datatype_relies_on_json_methods(types, inner, visited),
         DataType::Struct(strct) => match &strct.fields {
             Fields::Unnamed(fields) => matches!(
@@ -228,7 +228,7 @@ fn datatype_relies_on_json_methods(
                     substitute_generics(&mut ty, &resolve_reference_arguments(ndt, arguments));
                     datatype_relies_on_json_methods(types, &ty, visited)
                 });
-                visited.remove(&type_path);
+                drop(visited.take(&type_path));
                 result
             }
             NamedReferenceType::Recursive(_) => false,
@@ -325,7 +325,7 @@ fn render_datatype(
                 let mut discarded_ctx = Context::default();
                 for (index, element) in elements.iter().enumerate() {
                     path.push(index.to_string());
-                    let _ = render_datatype(
+                    render_datatype(
                         exporter,
                         types,
                         element,
@@ -333,8 +333,9 @@ fn render_datatype(
                         path,
                         false,
                         &mut discarded_ctx,
-                    )?;
-                    path.pop();
+                    )
+                    .map(drop)?;
+                    drop(path.pop());
                 }
                 format!("[{}]any", elements.len())
             }
@@ -381,17 +382,16 @@ fn render_struct(
                 .iter()
                 .filter_map(|field| field.ty.as_ref())
                 .collect::<Vec<_>>();
-            if fields.fields.len() == 1 {
-                match live.as_slice() {
-                    [ty] => render_datatype(exporter, types, ty, generics, path, true, ctx),
-                    [] => Ok("any".into()),
-                    _ => unreachable!("one source field has at most one live field"),
+            if let [field] = fields.fields.as_slice() {
+                match &field.ty {
+                    Some(ty) => render_datatype(exporter, types, ty, generics, path, true, ctx),
+                    None => Ok("any".into()),
                 }
             } else {
                 let mut discarded_ctx = Context::default();
                 for (index, ty) in live.iter().enumerate() {
                     path.push(index.to_string());
-                    let _ = render_datatype(
+                    render_datatype(
                         exporter,
                         types,
                         ty,
@@ -399,8 +399,9 @@ fn render_struct(
                         path,
                         false,
                         &mut discarded_ctx,
-                    )?;
-                    path.pop();
+                    )
+                    .map(drop)?;
+                    drop(path.pop());
                 }
                 Ok(format!("[{}]any", live.len()))
             }
@@ -439,7 +440,7 @@ fn render_struct(
                 path.push(json_name.to_string());
                 let mut field_type =
                     render_datatype(exporter, types, ty, generics, path, true, ctx)?;
-                path.pop();
+                drop(path.pop());
                 if field.optional
                     && (!can_be_nil(&field_type)
                         || field_type.starts_with("[]")
@@ -555,7 +556,7 @@ fn collect_intersection_fields(
                     substitute_generics(&mut ty, &substitutions);
                     collect_intersection_fields(types, &ty, output, visited)
                 });
-                visited.remove(&type_path);
+                drop(visited.take(&type_path));
                 result
             }
             NamedReferenceType::Recursive(_) => false,
@@ -695,10 +696,10 @@ fn render_reference(
             let name = opaque.type_name();
             Ok(
                 if name.ends_with("SystemTime") || name.contains("DateTime") {
-                    ctx.imports.insert("time");
+                    ctx.imports.extend(["time"]);
                     "time.Time".into()
                 } else if name.ends_with("Duration") {
-                    ctx.imports.insert("time");
+                    ctx.imports.extend(["time"]);
                     "time.Duration".into()
                 } else {
                     "any".into()
@@ -726,7 +727,7 @@ fn resolve_reference_arguments(
                 })
             });
         if let Some(argument) = argument {
-            resolved.insert(reference, argument);
+            resolved.extend([(reference, argument)]);
         }
     }
     resolved
@@ -742,18 +743,18 @@ fn render_map_key(
 ) -> Result<String, Error> {
     let valid = match dt {
         DataType::Primitive(
-            Primitive::str
-            | Primitive::char
-            | Primitive::i8
-            | Primitive::i16
-            | Primitive::i32
-            | Primitive::i64
-            | Primitive::isize
-            | Primitive::u8
-            | Primitive::u16
-            | Primitive::u32
-            | Primitive::u64
-            | Primitive::usize,
+            Primitive::Str
+            | Primitive::Char
+            | Primitive::I8
+            | Primitive::I16
+            | Primitive::I32
+            | Primitive::I64
+            | Primitive::Isize
+            | Primitive::U8
+            | Primitive::U16
+            | Primitive::U32
+            | Primitive::U64
+            | Primitive::Usize,
         ) => true,
         DataType::Generic(_) => false,
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
@@ -786,18 +787,18 @@ fn map_key_is_valid(types: &Types, dt: &DataType) -> bool {
 fn map_key_is_valid_inner(types: &Types, dt: &DataType, visited: &mut BTreeSet<String>) -> bool {
     match dt {
         DataType::Primitive(
-            Primitive::str
-            | Primitive::char
-            | Primitive::i8
-            | Primitive::i16
-            | Primitive::i32
-            | Primitive::i64
-            | Primitive::isize
-            | Primitive::u8
-            | Primitive::u16
-            | Primitive::u32
-            | Primitive::u64
-            | Primitive::usize,
+            Primitive::Str
+            | Primitive::Char
+            | Primitive::I8
+            | Primitive::I16
+            | Primitive::I32
+            | Primitive::I64
+            | Primitive::Isize
+            | Primitive::U8
+            | Primitive::U16
+            | Primitive::U32
+            | Primitive::U64
+            | Primitive::Usize,
         ) => true,
         DataType::Generic(_) => false,
         DataType::Enum(enm) => string_enum_variants(enm).is_some(),
@@ -828,7 +829,7 @@ fn map_key_is_valid_inner(types: &Types, dt: &DataType, visited: &mut BTreeSet<S
     }
 }
 
-fn is_bare_generic_newtype(dt: &DataType) -> bool {
+const fn is_bare_generic_newtype(dt: &DataType) -> bool {
     if matches!(dt, DataType::Generic(_)) {
         return true;
     }
@@ -891,12 +892,12 @@ fn datatype_reaches(
                     return false;
                 }
                 let Some(mut ty) = ndt.ty.clone() else {
-                    visited.remove(&path);
+                    drop(visited.take(&path));
                     return false;
                 };
                 substitute_generics(&mut ty, &resolve_reference_arguments(ndt, generics));
                 let reaches = datatype_reaches(types, &ty, target, visited);
-                visited.remove(&path);
+                drop(visited.take(&path));
                 reaches
             }
             NamedReferenceType::Recursive(_) => true,
@@ -937,20 +938,20 @@ fn fields_reach(
 
 fn primitive_type(primitive: &Primitive, ctx: &mut Context) -> String {
     match primitive {
-        Primitive::i8 => "int8",
-        Primitive::i16 => "int16",
-        Primitive::i32 => "int32",
-        Primitive::i64 | Primitive::isize => "int64",
-        Primitive::u8 => "uint8",
-        Primitive::u16 => "uint16",
-        Primitive::u32 => "uint32",
-        Primitive::u64 | Primitive::usize => "uint64",
-        Primitive::f16 | Primitive::f32 => "float32",
-        Primitive::f64 | Primitive::f128 => "float64",
-        Primitive::bool => "bool",
-        Primitive::str | Primitive::char => "string",
-        Primitive::i128 | Primitive::u128 => {
-            ctx.imports.insert("math/big");
+        Primitive::I8 => "int8",
+        Primitive::I16 => "int16",
+        Primitive::I32 => "int32",
+        Primitive::I64 | Primitive::Isize => "int64",
+        Primitive::U8 => "uint8",
+        Primitive::U16 => "uint16",
+        Primitive::U32 => "uint32",
+        Primitive::U64 | Primitive::Usize => "uint64",
+        Primitive::F16 | Primitive::F32 => "float32",
+        Primitive::F64 | Primitive::F128 => "float64",
+        Primitive::Bool => "bool",
+        Primitive::Str | Primitive::Char => "string",
+        Primitive::I128 | Primitive::U128 => {
+            ctx.imports.extend(["math/big"]);
             "*big.Int"
         }
     }

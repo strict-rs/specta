@@ -1,11 +1,12 @@
+#![cfg(test)]
 #![allow(clippy::unwrap_used, dead_code, missing_docs)]
 
 use specta::{Type, Types};
 use specta_swift::Swift;
 
 /// Test enum with struct-like variants (named fields)
-#[derive(Type)]
-pub enum Event {
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+enum Event {
     /// Job started event with named fields
     JobStarted { job_id: String, job_type: String },
     /// Job completed event with named fields
@@ -21,8 +22,8 @@ pub enum Event {
 }
 
 /// Test enum with mixed variant types
-#[derive(Type)]
-pub enum ApiResponse {
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+enum ApiResponse {
     /// Success with data
     Success { data: String, status: u16 },
     /// Error with details

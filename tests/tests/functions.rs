@@ -1,48 +1,50 @@
 use std::fmt;
 
 use specta::{
-    Format as _, Type, Types,
+    Type, Types,
     datatype::{DataType, Function},
     function::{self, fn_datatype},
     specta,
 };
 use specta_typescript::{Typescript, primitives};
-
-fn render_datatype(ts: &Typescript, types: &Types, dt: &DataType) -> String {
-    // This is handled by Specta Typescript for you.
-    let types = specta_serde::Format.map_types(types).unwrap();
-    let dt = specta_serde::Format.map_type(&types, dt).unwrap();
-
-    primitives::reference(ts, &types, &dt).unwrap()
-}
+use strict_test_support::{PredicateFailure, ensure_that};
 
 /// Multiline
 /// Docs
 #[specta]
-fn a() {}
+fn no_arguments() {}
 
 #[specta]
-fn b(demo: String) {}
-
-#[specta]
-fn c(a: String, b: i32, c: bool) {}
-
-#[specta]
-fn d(demo: String) -> i32 {
-    42
+fn one_argument(demo: String) {
+    drop(demo);
 }
 
 #[specta]
-fn e<T: fmt::Debug>(window: T) {}
+fn ordered_arguments(text: String, count: i32, enabled: bool) {
+    drop((text, count, enabled));
+}
+
+#[specta]
+fn number(demo: String) -> i32 {
+    i32::from(demo.is_empty())
+}
+
+#[specta]
+fn generic<T: fmt::Debug>(window: T) {
+    drop(window);
+}
 
 // https://github.com/specta-rs/tauri-specta/issues/24
 #[specta]
-fn f(mut demo: String) -> i32 {
-    42
+fn mutable(mut demo: String) -> i32 {
+    demo.make_ascii_lowercase();
+    i32::from(demo == "yes")
 }
 
 #[specta]
-fn g(x: std::string::String) {}
+fn alternate_name(value: String) {
+    drop(value);
+}
 
 macro_rules! special_string {
     () => {
@@ -51,26 +53,30 @@ macro_rules! special_string {
 }
 
 #[specta]
-fn h(demo: special_string!()) {}
+fn macro_type(demo: special_string!()) {
+    drop(demo);
+}
 
 #[specta]
-fn i() -> Result<i32, f32> {
+fn numeric_result() -> Result<i32, f32> {
     Ok(42)
 }
 
 #[specta]
-fn k() -> Result<String, f32> {
+fn string_result() -> Result<String, f32> {
     Err(42.0)
 }
 
 #[derive(Type)]
 #[specta(collect = false)]
-pub struct Demo {
-    pub demo: String,
+struct Demo {
+    demo: String,
 }
 
 #[specta]
-fn l(Demo { demo }: Demo, (a, b): (String, u32)) {}
+fn destructure(Demo { demo }: Demo, (label, count): (String, u32)) {
+    drop((demo, label, count));
+}
 
 macro_rules! special_destructure {
     () => {
@@ -79,7 +85,7 @@ macro_rules! special_destructure {
 }
 
 #[specta]
-fn m(special_destructure!(): Demo) {}
+fn macro_pattern(special_destructure!(): Demo) {}
 
 #[specta]
 async fn async_fn() {}
@@ -89,269 +95,286 @@ async fn async_fn() {}
 fn with_docs() {}
 
 #[specta]
-pub fn public_function() {}
+pub(crate) fn public_function() {}
 
 mod nested {
-    use super::*;
+    use super::specta;
 
     #[specta]
-    pub fn nested() {}
+    pub(super) fn nested() {}
+
+    #[specta]
+    pub(super) fn typed<T: super::Type>(value: T) -> T {
+        value
+    }
 }
 
 #[specta]
-fn raw(r#type: i32) {}
-
-// https://github.com/specta-rs/specta/issues/213
-#[allow(non_snake_case)]
-#[specta(rename_all = "snake_case")]
-fn rename_all_fn(myArg: i32, anotherValue: String) {}
-
-#[allow(non_snake_case)]
-#[specta(rename = "totally_custom")]
-fn renamed_fn(myArg: i32) {}
-
-// TODO: Finish fixing these
-
-#[test]
-fn test_trailing_comma() {
-    function::collect_functions![a];
-    function::collect_functions![a,];
-    function::collect_functions![a, b, c];
-    function::collect_functions![a, b, c,];
-
-    function::collect_functions![a, b, c, d, e::<i32>, f, g, h, i, k, nested::nested];
+fn raw(r#type: i32) -> i32 {
+    r#type
 }
 
-#[test]
-fn test_function_exporting() {
-    {
+// https://github.com/specta-rs/specta/issues/213
+#[specta(rename_all = "camelCase")]
+fn rename_all_fn(my_arg: i32, another_value: String) {
+    drop((my_arg, another_value));
+}
+
+#[specta(rename = "totally_custom")]
+fn renamed_fn(my_arg: i32) -> i32 {
+    my_arg
+}
+
+/// A function and the concrete TypeScript output for each of its wire positions.
+#[derive(Debug)]
+struct Signature {
+    function: Function,
+    arguments: Vec<String>,
+    result: Option<String>,
+}
+
+/// Return projection and rendering failures separately from assertion failures.
+#[derive(Debug, thiserror::Error)]
+enum SignatureFailure {
+    /// The captured Rust signature could not be projected.
+    #[error(transparent)]
+    Projection(#[from] specta_serde::Error),
+    /// The projected datatype could not be exported.
+    #[error(transparent)]
+    Rendering(#[from] specta_typescript::Error),
+    /// An exported function disagrees with its source contract.
+    #[error(transparent)]
+    Signature(#[from] PredicateFailure<Signature>),
+}
+
+/// Compare argument ordering, return presence, and metadata through the function API.
+fn check_signature(
+    export: fn(&mut Types) -> Function,
+    name: &'static str,
+    arguments: &[&str],
+    result: Option<&str>,
+) -> Result<Signature, SignatureFailure> {
+    let mut types = Types::default();
+    let function = export(&mut types);
+    let projected = specta_serde::Format.resolve_types(&types)?;
+    let exporter = Typescript::default();
+    let render = |ty: &DataType| -> Result<String, SignatureFailure> {
+        let wire = specta_serde::Format.resolve_type(&projected, ty)?;
+        Ok(primitives::reference(&exporter, &projected, &wire)?)
+    };
+    let observed = Signature {
+        arguments: function
+            .args()
+            .iter()
+            .map(|(_, ty)| render(ty))
+            .collect::<Result<Vec<_>, _>>()?,
+        result: function.result().map(render).transpose()?,
+        function,
+    };
+    Ok(ensure_that(observed, name, |observed| {
+        !observed.function.asyncness()
+            && observed.function.name() == name
+            && observed.arguments == arguments
+            && observed.result.as_deref() == result
+    })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_trailing_comma() -> Result<(), PredicateFailure<[Vec<Function>; 5]>> {
         let mut types = Types::default();
-        let def: Function = fn_datatype![a](&mut types);
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"a");
-        insta::assert_snapshot!(def.args().len(), @"0");
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
+        let groups = [
+            function::collect_functions![no_arguments](&mut types),
+            function::collect_functions![no_arguments,](&mut types),
+            function::collect_functions![no_arguments, one_argument, ordered_arguments](&mut types),
+            function::collect_functions![no_arguments, one_argument, ordered_arguments,](
+                &mut types,
+            ),
+            function::collect_functions![
+                no_arguments,
+                one_argument,
+                ordered_arguments,
+                number,
+                generic::<i32>,
+                mutable,
+                alternate_name,
+                macro_type,
+                numeric_result,
+                string_result,
+                nested::nested
+            ](&mut types),
+        ];
+        let expected = [
+            "no_arguments",
+            "one_argument",
+            "ordered_arguments",
+            "number",
+            "generic",
+            "mutable",
+            "alternate_name",
+            "macro_type",
+            "numeric_result",
+            "string_result",
+            "nested",
+        ];
+        ensure_that(
+            groups,
+            "trailing commas preserve every function and its order",
+            |groups| {
+                groups.iter().zip([1, 1, 3, 3, 11]).all(|(group, length)| {
+                    group
+                        .iter()
+                        .map(Function::name)
+                        .eq(expected.iter().copied().take(length))
+                })
+            },
+        )
+        .map(drop)
     }
 
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![b](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"b");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"string"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
+    #[test]
+    fn test_function_exporting() -> Result<(), SignatureFailure> {
+        check_signature(fn_datatype!(no_arguments), "no_arguments", &[], None).map(drop)?;
+        check_signature(
+            fn_datatype!(one_argument),
+            "one_argument",
+            &["string"],
+            None,
+        )
+        .map(drop)?;
+        check_signature(
+            fn_datatype!(ordered_arguments),
+            "ordered_arguments",
+            &["string", "number", "boolean"],
+            None,
+        )
+        .map(drop)?;
+        check_signature(fn_datatype!(number), "number", &["string"], Some("number")).map(drop)?;
+        check_signature(fn_datatype!(generic::<bool>), "generic", &["boolean"], None).map(drop)?;
+        check_signature(
+            fn_datatype!(mutable),
+            "mutable",
+            &["string"],
+            Some("number"),
+        )
+        .map(drop)?;
+        check_signature(
+            fn_datatype!(alternate_name),
+            "alternate_name",
+            &["string"],
+            None,
+        )
+        .map(drop)?;
+        check_signature(fn_datatype!(macro_type), "macro_type", &["string"], None).map(drop)?;
+        check_signature(
+            fn_datatype!(numeric_result),
+            "numeric_result",
+            &[],
+            Some("Result<number, number | null>"),
+        )
+        .map(drop)?;
+        check_signature(
+            fn_datatype!(string_result),
+            "string_result",
+            &[],
+            Some("Result<string, number | null>"),
+        )
+        .map(drop)?;
+        check_signature(
+            fn_datatype!(destructure),
+            "destructure",
+            &["Demo", "[string, number]"],
+            None,
+        )
+        .map(drop)?;
+        check_signature(
+            fn_datatype!(macro_pattern),
+            "macro_pattern",
+            &["Demo"],
+            None,
+        )
+        .map(drop)?;
+        check_signature(fn_datatype!(public_function), "public_function", &[], None).map(drop)
     }
 
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![c](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"c");
-        insta::assert_snapshot!(def.args().len(), @"3");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"string"
-        );
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[1].1),
-            @"number"
-        );
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[2].1),
-            @"boolean"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
+    #[test]
+    fn qualified_generics_keep_their_arguments() -> Result<(), SignatureFailure> {
+        check_signature(
+            fn_datatype!(crate::root_identity::<bool>),
+            "root_identity",
+            &["boolean"],
+            Some("boolean"),
+        )
+        .map(drop)?;
+        check_signature(
+            fn_datatype!(nested::typed::<Result<String, u8>>),
+            "typed",
+            &["Result<string, number>"],
+            Some("Result<string, number>"),
+        )
+        .map(drop)
     }
 
-    {
+    #[test]
+    fn async_and_documented_functions_retain_metadata()
+    -> Result<(), PredicateFailure<[Function; 2]>> {
         let mut types = Types::default();
-        let def: Function = fn_datatype![d](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"d");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"string"
-        );
-        insta::assert_snapshot!(
-            def.result()
-                .map(|result| render_datatype(&ts, &types, result))
-                .as_deref()
-                .unwrap_or("None"),
-            @"number"
-        );
+        let functions = [
+            fn_datatype!(async_fn)(&mut types),
+            fn_datatype!(with_docs)(&mut types),
+        ];
+        ensure_that(
+            functions,
+            "asyncness, documentation, and omitted results",
+            |[asynchronous, documented]| {
+                asynchronous.asyncness()
+                    && asynchronous.name() == "async_fn"
+                    && asynchronous.args().is_empty()
+                    && asynchronous.result().is_none()
+                    && !documented.asyncness
+                    && documented.name == "with_docs"
+                    && documented.args.is_empty()
+                    && documented.result.is_none()
+                    && documented.docs == " Testing Doc Comment"
+            },
+        )
+        .map(drop)
     }
 
-    {
+    #[test]
+    fn function_and_argument_renaming_have_independent_scopes()
+    -> Result<(), PredicateFailure<[Function; 3]>> {
         let mut types = Types::default();
-        let def: Function = fn_datatype![e::<bool>](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"e");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"boolean"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![f](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"f");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"string"
-        );
-        insta::assert_snapshot!(
-            def.result()
-                .map(|result| render_datatype(&ts, &types, result))
-                .as_deref()
-                .unwrap_or("None"),
-            @"number"
-        );
-    }
-
-    {
-        let mut types = Types::default();
-        let def: specta::datatype::Function = fn_datatype![g](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"g");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"string"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: specta::datatype::Function = fn_datatype![h](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"h");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"string"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![i](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"i");
-        insta::assert_snapshot!(def.args().len(), @"0");
-        insta::assert_snapshot!(
-            def.result()
-                .map(|result| render_datatype(&ts, &types, result))
-                .as_deref()
-                .unwrap_or("None"),
-            @"Result<number, number | null>"
-        );
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![k](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"k");
-        insta::assert_snapshot!(def.args().len(), @"0");
-        insta::assert_snapshot!(
-            def.result()
-                .map(|result| render_datatype(&ts, &types, result))
-                .as_deref()
-                .unwrap_or("None"),
-            @"Result<string, number | null>"
-        );
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![l](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"l");
-        insta::assert_snapshot!(def.args().len(), @"2");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"Demo"
-        );
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[1].1),
-            @"[string, number]"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![m](&mut types);
-        let ts = Typescript::new();
-        insta::assert_snapshot!(def.asyncness(), @"false");
-        insta::assert_snapshot!(def.name(), @"m");
-        insta::assert_snapshot!(def.args().len(), @"1");
-        insta::assert_snapshot!(
-            render_datatype(&ts, &types, &def.args()[0].1),
-            @"Demo"
-        );
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![async_fn](&mut types);
-        insta::assert_snapshot!(def.asyncness(), @"true");
-        insta::assert_snapshot!(def.name(), @"async_fn");
-        insta::assert_snapshot!(def.args().len(), @"0");
-        insta::assert_snapshot!(format!("{:?}", def.result()), @"None");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![with_docs](&mut types);
-        insta::assert_snapshot!(def.asyncness, @"false");
-        insta::assert_snapshot!(def.name, @"with_docs");
-        insta::assert_snapshot!(def.args.len(), @"0");
-        insta::assert_snapshot!(format!("{:?}", def.result), @"None");
-        insta::assert_snapshot!(def.docs, @" Testing Doc Comment");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![raw](&mut types);
-        insta::assert_snapshot!(def.args()[0].0, @"type");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![rename_all_fn](&mut types);
-        insta::assert_snapshot!(def.name, @"rename_all_fn");
-        insta::assert_snapshot!(def.args[0].0, @"my_arg");
-        insta::assert_snapshot!(def.args[1].0, @"another_value");
-    }
-
-    {
-        let mut types = Types::default();
-        let def: Function = fn_datatype![renamed_fn](&mut types);
-        insta::assert_snapshot!(def.name, @"totally_custom");
-        insta::assert_snapshot!(def.args[0].0, @"myArg");
+        let functions = [
+            fn_datatype!(raw)(&mut types),
+            fn_datatype!(rename_all_fn)(&mut types),
+            fn_datatype!(renamed_fn)(&mut types),
+        ];
+        ensure_that(
+            functions,
+            "raw identifiers and explicit names",
+            |[raw, all, renamed]| {
+                raw.args()
+                    .iter()
+                    .map(|(name, _)| name.as_ref())
+                    .eq(["type"])
+                    && all.name == "renameAllFn"
+                    && all
+                        .args()
+                        .iter()
+                        .map(|(name, _)| name.as_ref())
+                        .eq(["myArg", "anotherValue"])
+                    && renamed.name == "totally_custom"
+                    && renamed
+                        .args()
+                        .iter()
+                        .map(|(name, _)| name.as_ref())
+                        .eq(["my_arg"])
+            },
+        )
+        .map(drop)
     }
 }

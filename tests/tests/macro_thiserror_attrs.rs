@@ -33,7 +33,7 @@ enum OrdinaryError {
 #[test]
 fn thiserror_method_call_arguments_compile_and_serde_attributes_are_captured() {
     let mut types = specta::Types::default();
-    InheritanceError::definition(&mut types);
+    drop(InheritanceError::definition(&mut types));
 
     let data_type = types
         .into_unsorted_iter()
@@ -54,5 +54,5 @@ fn thiserror_method_call_arguments_compile_and_serde_attributes_are_captured() {
 #[test]
 fn ordinary_thiserror_enum_still_compiles_with_specta() {
     let mut types = specta::Types::default();
-    OrdinaryError::definition(&mut types);
+    drop(OrdinaryError::definition(&mut types));
 }

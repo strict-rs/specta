@@ -44,9 +44,13 @@ impl fmt::Display for Layout {
     }
 }
 
+/// Framework callback that renders additional bindings using the projected graph.
+type RuntimeRenderer =
+    dyn Fn(FrameworkExporter<'_>) -> Result<Cow<'static, str>, Error> + Send + Sync;
+
+/// Share a configured renderer across cloned exporters.
 #[derive(Clone)]
-#[allow(clippy::type_complexity)]
-struct RuntimeFn(Arc<dyn Fn(FrameworkExporter) -> Result<Cow<'static, str>, Error> + Send + Sync>);
+struct RuntimeFn(Arc<RuntimeRenderer>);
 
 impl fmt::Debug for RuntimeFn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,15 +58,14 @@ impl fmt::Debug for RuntimeFn {
     }
 }
 
+/// Resolve a branded datatype with the currently active module and formatter.
+type BrandRenderer = dyn for<'a> Fn(BrandedTypeExporter<'a>, &Branded) -> Result<Cow<'static, str>, Error>
+    + Send
+    + Sync;
+
+/// Share the caller's branded type renderer with each nested export.
 #[derive(Clone)]
-#[allow(clippy::type_complexity)]
-pub struct BrandedTypeImpl(
-    pub(crate)  Arc<
-        dyn for<'a> Fn(BrandedTypeExporter<'a>, &Branded) -> Result<Cow<'static, str>, Error>
-            + Send
-            + Sync,
-    >,
-);
+pub(crate) struct BrandedTypeImpl(pub(crate) Arc<BrandRenderer>);
 
 impl fmt::Debug for BrandedTypeImpl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -114,7 +117,10 @@ impl Exporter {
     /// Ensure you call `T::reference()` within the closure if you want an import to be created.
     pub fn framework_runtime(
         mut self,
-        builder: impl Fn(FrameworkExporter) -> Result<Cow<'static, str>, Error> + Send + Sync + 'static,
+        builder: impl Fn(FrameworkExporter<'_>) -> Result<Cow<'static, str>, Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         self.framework_runtime = Some(RuntimeFn(Arc::new(builder)));
         self
@@ -184,8 +190,9 @@ impl Exporter {
         self
     }
 
+    #[must_use]
     /// Configure the bindings layout
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -301,7 +308,7 @@ impl Exporter {
                 exporter: &Exporter,
                 format: Option<&dyn Format>,
                 types: &Types,
-                module: &mut Module,
+                module: &mut Module<'_>,
                 s: &mut String,
                 path: &Path,
                 files: &mut HashMap<PathBuf, String>,
@@ -359,14 +366,16 @@ impl Exporter {
                         continue;
                     }
 
-                    let mut path = path.join(name);
+                    let path = path.join(name);
                     let mut out = render_file_header(exporter)?;
 
                     let has_types =
                         export(exporter, format, types, module, &mut out, &path, files)?;
                     if has_types {
-                        path.set_extension(if exporter.jsdoc { "js" } else { "ts" });
-                        files.insert(path, out);
+                        files.extend([(
+                            path.with_extension(if exporter.jsdoc { "js" } else { "ts" }),
+                            out,
+                        )]);
                     }
                 }
 
@@ -374,8 +383,9 @@ impl Exporter {
             }
 
             let mut files = HashMap::new();
-            let mut runtime_path = path.join("index");
-            runtime_path.set_extension(if exporter.jsdoc { "js" } else { "ts" });
+            let runtime_path =
+                path.join("index")
+                    .with_extension(if exporter.jsdoc { "js" } else { "ts" });
 
             let mut root_types = String::new();
             export(
@@ -386,7 +396,8 @@ impl Exporter {
                 &mut root_types,
                 path,
                 &mut files,
-            )?;
+            )
+            .map(drop)?;
 
             {
                 let mut has_manually_exported_user_types = false;
@@ -415,7 +426,7 @@ impl Exporter {
                     !has_manually_exported_user_types && !root_types.is_empty();
 
                 if !runtime.is_empty() || should_export_user_types {
-                    files.insert(runtime_path, {
+                    files.extend([(runtime_path, {
                         let mut out = render_file_header(&exporter)?;
                         let mut body = String::new();
 
@@ -463,7 +474,7 @@ impl Exporter {
                         }
 
                         out
-                    });
+                    })]);
                 }
             }
 
@@ -557,98 +568,6 @@ fn map_datatype_format(
         return Ok(dt.clone());
     }
 
-    fn contains_generic_reference(dt: &DataType) -> Result<bool, Error> {
-        Ok(match dt {
-            DataType::Primitive(_) => false,
-            DataType::List(list) => contains_generic_reference(&list.ty)?,
-            DataType::Map(map) => {
-                contains_generic_reference(map.key_ty())?
-                    || contains_generic_reference(map.value_ty())?
-            }
-            DataType::Nullable(inner) => contains_generic_reference(inner)?,
-            DataType::Struct(strct) => match &strct.fields {
-                Fields::Unit => false,
-                Fields::Unnamed(unnamed) => unnamed
-                    .fields
-                    .iter()
-                    .filter_map(|field| field.ty.as_ref())
-                    .try_fold(false, |found, ty| {
-                        Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                    })?,
-                Fields::Named(named) => named
-                    .fields
-                    .iter()
-                    .filter_map(|(_, field)| field.ty.as_ref())
-                    .try_fold(false, |found, ty| {
-                        Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                    })?,
-            },
-            DataType::Enum(enm) => enm.variants.iter().try_fold(false, |found, (_, variant)| {
-                let variant_found = match &variant.fields {
-                    Fields::Unit => false,
-                    Fields::Unnamed(unnamed) => unnamed
-                        .fields
-                        .iter()
-                        .filter_map(|field| field.ty.as_ref())
-                        .try_fold(false, |found, ty| {
-                            Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                        })?,
-                    Fields::Named(named) => named
-                        .fields
-                        .iter()
-                        .filter_map(|(_, field)| field.ty.as_ref())
-                        .try_fold(false, |found, ty| {
-                            Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                        })?,
-                };
-
-                Ok::<_, Error>(found || variant_found)
-            })?,
-            DataType::Tuple(tuple) => tuple.elements.iter().try_fold(false, |found, ty| {
-                Ok::<_, Error>(found || contains_generic_reference(ty)?)
-            })?,
-            DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-                NamedReferenceType::Reference { generics, .. } => {
-                    generics.iter().try_fold(false, |found, (_, dt)| {
-                        Ok::<_, Error>(found || contains_generic_reference(dt)?)
-                    })?
-                }
-                NamedReferenceType::Inline { .. } => false,
-                NamedReferenceType::Recursive(_) => false,
-            },
-            DataType::Generic(_) => true,
-            DataType::Reference(Reference::Opaque(_)) => false,
-            DataType::Intersection(types) => types.iter().try_fold(false, |found, ty| {
-                Ok::<_, Error>(found || contains_generic_reference(ty)?)
-            })?,
-        })
-    }
-
-    if contains_generic_reference(dt)? {
-        let Some(format) = format else {
-            return map_datatype_format_children(None, types, dt.clone(), path);
-        };
-
-        match format.map_type(types, dt) {
-            Ok(Cow::Borrowed(dt)) => {
-                return map_datatype_format_children(Some(format), types, dt.clone(), path);
-            }
-            Ok(Cow::Owned(dt)) => {
-                return map_datatype_format_children(Some(format), types, dt, path);
-            }
-            Err(err) if is_unresolved_generic_format_error(err.as_ref()) => {
-                return map_datatype_format_children(Some(format), types, dt.clone(), path);
-            }
-            Err(err) => {
-                return Err(Error::format_at(
-                    "datatype formatter failed",
-                    path.join("."),
-                    err,
-                ));
-            }
-        }
-    }
-
     let Some(format) = format else {
         return Ok(dt.clone());
     };
@@ -657,19 +576,10 @@ fn map_datatype_format(
         .map_type(types, dt)
         .map_err(|err| Error::format_at("datatype formatter failed", path.join("."), err))?;
 
-    match mapped {
-        Cow::Borrowed(dt) => map_datatype_format_children(Some(format), types, dt.clone(), path),
-        Cow::Owned(dt) => map_datatype_format_children(Some(format), types, dt, path),
-    }
+    map_datatype_format_children(Some(format), types, mapped.into_owned(), path)
 }
 
-fn is_unresolved_generic_format_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    // The format trait currently erases its concrete error type, so this is the
-    // narrowest compatibility fallback available for formatters that reject
-    // unresolved generics before child mapping has substituted them.
-    err.to_string().contains("Unresolved generic reference")
-}
-
+/// Project each nested datatype after the parent formatter has succeeded.
 fn map_datatype_format_children(
     format: Option<&dyn Format>,
     types: &Types,
@@ -1038,7 +948,8 @@ fn render_types(
                         types,
                         module.types.iter().copied(),
                         &content_indent,
-                    )?;
+                    )
+                    .map(drop)?;
 
                     // Namespaces
                     export(
@@ -1093,7 +1004,8 @@ fn render_types(
             s.push_str(&reexports);
         }
         Layout::ModulePrefixedName | Layout::FlatFile => {
-            render_flat_types(s, exporter, format, types, types.into_sorted_iter(), "")?;
+            render_flat_types(s, exporter, format, types, types.into_sorted_iter(), "")
+                .map(drop)?;
         }
         // The types will get their own files
         // So we keep the user types empty for easy downstream detection.
@@ -1159,7 +1071,7 @@ fn collect_existing_files(root: &Path) -> Result<HashSet<PathBuf>, Error> {
         if file_type.is_dir() {
             files.extend(collect_existing_files(&path)?);
         } else if matches!(path.extension().and_then(|e| e.to_str()), Some("ts" | "js")) {
-            files.insert(path);
+            files.extend([path]);
         }
     }
 

@@ -271,92 +271,84 @@ fn legacy_impl_individual_bigint_errors() {
 
     let mut failures = Vec::new();
 
-    for (name, assert) in [
+    let checks: &[(&str, crate::BigIntCheck)] = &[
         (
             "bson::Document",
-            assert_bigint_export_error::<BsonDocumentBigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<BsonDocumentBigint>,
         ),
-        (
-            "bson::Bson",
-            assert_bigint_export_error::<BsonValueBigint> as fn(&mut Vec<String>, &str),
-        ),
+        ("bson::Bson", assert_bigint_export_error::<BsonValueBigint>),
         (
             "serde_json::Map<String, serde_json::Value>",
-            assert_bigint_export_error::<SerdeJsonMapBigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<SerdeJsonMapBigint>,
         ),
         (
             "serde_json::Value",
-            assert_bigint_export_error::<SerdeJsonValueBigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<SerdeJsonValueBigint>,
         ),
         (
             "serde_json::Number",
-            assert_bigint_export_error::<SerdeJsonNumberBigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<SerdeJsonNumberBigint>,
         ),
         (
             "serde_yaml::Mapping",
-            assert_bigint_or_invalid_map_key_error::<SerdeYamlMappingBigint>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_or_invalid_map_key_error::<SerdeYamlMappingBigint>,
         ),
         (
             "serde_yaml::value::TaggedValue",
-            assert_bigint_or_invalid_map_key_error::<SerdeYamlTaggedBigint>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_or_invalid_map_key_error::<SerdeYamlTaggedBigint>,
         ),
         (
             "serde_yaml::Value",
-            assert_bigint_or_invalid_map_key_error::<SerdeYamlValueBigint>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_or_invalid_map_key_error::<SerdeYamlValueBigint>,
         ),
         (
             "serde_yaml::Number",
-            assert_bigint_export_error::<SerdeYamlNumberBigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<SerdeYamlNumberBigint>,
         ),
         (
             "toml::map::Map<String, toml::Value>",
-            assert_bigint_export_error::<TomlMapBigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<TomlMapBigint>,
         ),
-        (
-            "toml::Value",
-            assert_bigint_export_error::<TomlValueBigint> as fn(&mut Vec<String>, &str),
-        ),
+        ("toml::Value", assert_bigint_export_error::<TomlValueBigint>),
         (
             "glam::I64Vec2",
-            assert_bigint_export_error::<GlamI64Vec2Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamI64Vec2Bigint>,
         ),
         (
             "glam::I64Vec3",
-            assert_bigint_export_error::<GlamI64Vec3Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamI64Vec3Bigint>,
         ),
         (
             "glam::I64Vec4",
-            assert_bigint_export_error::<GlamI64Vec4Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamI64Vec4Bigint>,
         ),
         (
             "glam::U64Vec2",
-            assert_bigint_export_error::<GlamU64Vec2Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamU64Vec2Bigint>,
         ),
         (
             "glam::U64Vec3",
-            assert_bigint_export_error::<GlamU64Vec3Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamU64Vec3Bigint>,
         ),
         (
             "glam::U64Vec4",
-            assert_bigint_export_error::<GlamU64Vec4Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamU64Vec4Bigint>,
         ),
         (
             "glam::USizeVec2",
-            assert_bigint_export_error::<GlamUSizeVec2Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamUSizeVec2Bigint>,
         ),
         (
             "glam::USizeVec3",
-            assert_bigint_export_error::<GlamUSizeVec3Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamUSizeVec3Bigint>,
         ),
         (
             "glam::USizeVec4",
-            assert_bigint_export_error::<GlamUSizeVec4Bigint> as fn(&mut Vec<String>, &str),
+            assert_bigint_export_error::<GlamUSizeVec4Bigint>,
         ),
-    ] {
-        assert(&mut failures, name);
+    ];
+    for &(name, check) in checks {
+        check(&mut failures, name);
     }
 
     assert!(

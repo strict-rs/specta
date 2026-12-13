@@ -2,7 +2,49 @@ use std::{
     borrow::Cow,
     fs,
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
+
+/// Isolate generated files and symlink targets, including concurrent invocations.
+pub(crate) fn export_workspace() -> std::io::Result<tempfile::TempDir> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    fs::create_dir_all(&directory)?;
+    tempfile::tempdir_in(directory)
+}
+
+/// The native result of rendering a recursive declaration graph.
+type RecursiveExport = Result<String, specta_typescript::Error>;
+
+/// A bounded export can fail at thread creation, during the wait, or in the renderer.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ExportTimeout {
+    /// The worker could not start.
+    #[error(transparent)]
+    Spawn(#[from] std::io::Error),
+    /// The worker timed out or terminated before returning the export.
+    #[error(transparent)]
+    Receive(#[from] mpsc::RecvTimeoutError),
+    /// A graph that should render failed.
+    #[error(transparent)]
+    Export(#[from] specta_typescript::Error),
+    /// A rejected graph returned a different outcome.
+    #[error(transparent)]
+    Outcome(#[from] strict_test_support::PredicateFailure<RecursiveExport>),
+}
+
+/// Bound the wait for recursive exports while preserving the complete renderer outcome.
+pub(crate) fn with_timeout(
+    timeout: Duration,
+    export: impl FnOnce() -> RecursiveExport + Send + 'static,
+) -> Result<RecursiveExport, ExportTimeout> {
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::Builder::new().spawn(move || sender.send(export()))?;
+    // A nonterminating recursion must not hold up the test process during shutdown.
+    drop(worker);
+    receiver.recv_timeout(timeout).map_err(Into::into)
+}
 
 /// Get a `String` representation of the filesystem.
 /// This is used for snapshot testing multi-file exports.

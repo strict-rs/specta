@@ -99,8 +99,9 @@ impl Param {
         })
     }
 
+    #[must_use]
     /// Marks the parameter required.
-    pub fn required(mut self) -> Self {
+    pub const fn required(mut self) -> Self {
         self.0.required = true;
         self
     }
@@ -111,6 +112,7 @@ impl Param {
         self
     }
 
+    #[must_use]
     /// Sets the parameter's example value.
     pub fn example(mut self, example: serde_json::Value) -> Self {
         self.0.example = Some(example);
@@ -261,6 +263,7 @@ impl Operation {
         self.parameter(Param::header::<T>(name))
     }
 
+    #[must_use]
     /// Declares a parameter built with [`Param`], which can say what the bare
     /// conveniences cannot: required query parameters, descriptions, and
     /// example values.
@@ -269,6 +272,7 @@ impl Operation {
         self
     }
 
+    #[must_use]
     /// Declares the JSON request body as `T`.
     pub fn request_body<T: Type>(mut self) -> Self {
         self.request_body = Some(capture::<T>());
@@ -339,6 +343,7 @@ impl Operation {
         self
     }
 
+    #[must_use]
     /// Also allows the operation to be called with no credentials at all: the
     /// empty security requirement, which makes any [`security`](Self::security)
     /// alternatives optional.

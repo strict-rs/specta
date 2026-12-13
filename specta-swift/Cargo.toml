@@ -1,7 +1,8 @@
 [package]
 name = "specta-swift"
 description = "Export your Rust types to Swift"
-version = "0.0.5"
+version = "0.0.7"
+publish.workspace = true
 authors = ["Jamie Pine <hello@jamiepine.com>", "Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -19,14 +20,14 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "uuid", "chrono"] }
+specta = { workspace = true, features = ["derive", "uuid", "chrono"] }
 thiserror.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
 insta = "1.49"
 trybuild.workspace = true
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta-serde.workspace = true
 uuid = "1.29.3"
 chrono = { workspace = true, features = ["default", "clock"] }
 

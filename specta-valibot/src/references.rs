@@ -12,7 +12,7 @@ pub(crate) fn with_module_path<R>(module_path: &str, func: impl FnOnce() -> R) -
     impl Drop for Guard {
         fn drop(&mut self) {
             MODULE_PATH_CONTEXT.with_borrow_mut(|ctx| {
-                ctx.pop();
+                drop(ctx.pop());
             });
         }
     }
@@ -25,7 +25,7 @@ pub(crate) fn with_module_path<R>(module_path: &str, func: impl FnOnce() -> R) -
     let result = func();
     std::mem::forget(guard);
     MODULE_PATH_CONTEXT.with_borrow_mut(|ctx| {
-        ctx.pop();
+        drop(ctx.pop());
     });
 
     result
@@ -45,7 +45,7 @@ pub fn collect_references<R>(func: impl FnOnce() -> R) -> (R, HashSet<NamedRefer
                     if v.len() == 1 {
                         *types = None;
                     } else {
-                        v.pop();
+                        drop(v.pop());
                     }
                 }
             })
@@ -80,7 +80,7 @@ pub(crate) fn track_nr(r: &NamedReference) {
     REFERENCED_TYPES.with_borrow_mut(|ctxs| {
         if let Some(ctxs) = ctxs {
             for ctx in ctxs {
-                ctx.insert(r.clone());
+                ctx.extend([r.clone()]);
             }
         }
     });

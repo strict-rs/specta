@@ -19,12 +19,12 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ApplyMode {
+pub(crate) enum ApplyMode {
     Unified,
     Phases,
 }
 
-pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
+pub(crate) fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
     for ndt in types.into_unsorted_iter() {
         let Some(ty) = &ndt.ty else {
             continue;
@@ -505,7 +505,7 @@ fn inner(
                 // space stays finite.
                 let reference_key = (resolved_reference_key(reference, env), root_directions);
                 if follow_named_references && !checked_references.contains(&reference_key) {
-                    checked_references.insert(reference_key);
+                    checked_references.extend([reference_key]);
                     if let Some(ty) = named_reference_ty(reference, types) {
                         let name = types
                             .get(reference)
@@ -847,7 +847,7 @@ fn validate_named_field_keys(
             ));
         }
 
-        occupied_deserialize_keys.insert(deserialize_key, name.as_ref());
+        occupied_deserialize_keys.extend([(deserialize_key, name.as_ref())]);
     }
 
     for (name, field) in &named.fields {
@@ -869,7 +869,7 @@ fn validate_named_field_keys(
                     ),
                 ));
             }
-            occupied_deserialize_keys.insert(alias, name.as_ref());
+            occupied_deserialize_keys.extend([(alias, name.as_ref())]);
         }
     }
 
@@ -943,10 +943,10 @@ fn validate_variant_aliases(
             continue;
         }
 
-        occupied_deserialize_names.insert(
+        occupied_deserialize_names.extend([(
             serialized_variant_name(name, variant, container_attrs, PhaseRewrite::Deserialize)?,
             name.as_ref(),
-        );
+        )]);
     }
 
     for (name, variant) in &enm.variants {
@@ -968,7 +968,7 @@ fn validate_variant_aliases(
                     ),
                 ));
             }
-            occupied_deserialize_names.insert(alias, name.as_ref());
+            occupied_deserialize_names.extend([(alias, name.as_ref())]);
         }
     }
 
@@ -1162,7 +1162,7 @@ impl FlattenDirections {
     /// The single direction a per-phase rendering serves:
     /// `PhasesFormat::map_type` selects and rewrites one phase of an inline
     /// datatype, so only that phase's flatten shapes are reachable there.
-    fn for_phase(phase: Phase) -> Self {
+    const fn for_phase(phase: Phase) -> Self {
         match phase {
             Phase::Serialize => Self::SERIALIZE_ONLY,
             Phase::Deserialize => Self::DESERIALIZE_ONLY,
@@ -1171,7 +1171,7 @@ impl FlattenDirections {
 
     /// Both liveness constraints apply (e.g. a variant's own skips *and* the
     /// walk's root phase).
-    fn and(self, other: Self) -> Self {
+    const fn and(self, other: Self) -> Self {
         Self {
             serialize: self.serialize && other.serialize,
             deserialize: self.deserialize && other.deserialize,
@@ -1435,7 +1435,7 @@ fn validate_flatten_target(
             if let Some((serialize_wire, deserialize_wire)) =
                 conversion_wire_targets(attrs.as_ref())
             {
-                validate_conversion_wires(
+                return validate_conversion_wires(
                     serialize_wire,
                     deserialize_wire,
                     types,
@@ -1443,7 +1443,8 @@ fn validate_flatten_target(
                     seen,
                     env,
                     directions,
-                )?;
+                )
+                .map(drop);
             }
 
             Ok(())
@@ -1578,7 +1579,7 @@ fn validate_flatten_target(
                 // A recursive-inline marker is a cycle we've already checked.
                 NamedReferenceType::Recursive(_) => Ok(()),
             };
-            seen.remove(&key);
+            drop(seen.take(&key));
 
             result
         }
@@ -2244,7 +2245,7 @@ fn validate_internally_tag_enum_datatype(
                 }
                 NamedReferenceType::Recursive(_) => Ok(()),
             };
-            seen.remove(&key);
+            drop(seen.take(&key));
 
             result
         }

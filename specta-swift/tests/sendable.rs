@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! A generated type has to declare `Sendable` itself for Swift 6 concurrency to
 //! accept it: a consumer can only add `@unchecked Sendable`, which gives up the
 //! compiler's check. Everything the exporter emits is a value type built from

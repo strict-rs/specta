@@ -1,18 +1,16 @@
-// These types exist only to be exported into the `tests/typescript-typecheck`
-// harness, so their fields are never read.
-#![allow(dead_code)]
+//! Export map key types for the TypeScript assignability harness.
 
 use std::{collections::HashMap, path::Path};
 
 use specta::{Type, Types};
 use specta_typescript::{Typescript, semantic::Configuration};
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize)]
 #[specta(collect = false)]
 #[specta(transparent)]
 struct MaybeValidKey<T>(T);
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize)]
 #[specta(collect = false)]
 struct WireMapTypes {
     floats: HashMap<f32, String>,
@@ -22,14 +20,14 @@ struct WireMapTypes {
     named_wrapper: HashMap<MaybeValidKey<String>, String>,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize)]
 #[specta(collect = false)]
 struct GenericKeyMap<K> {
     generic: HashMap<K, String>,
     generic_wrapper: HashMap<MaybeValidKey<K>, String>,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize)]
 #[specta(collect = false)]
 struct LosslessMapTypes {
     wide: HashMap<u64, String>,

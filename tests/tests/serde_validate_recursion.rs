@@ -16,8 +16,8 @@
 // the union instead of emitting an illegal alias. See
 // `collapse_untagged_alias_cycle` in `specta-typescript/src/primitives.rs`.
 
+use crate::utils::{ExportTimeout, with_timeout};
 use std::collections::HashMap;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -84,22 +84,9 @@ enum WrapsTree {
     Leaf(u32),
 }
 
-/// Runs `f` on a background thread, panicking if it doesn't finish within
-/// `timeout`, so a recursion regression fails the test instead of hanging
-/// CI. The thread is leaked on timeout; the process exits shortly after.
-fn with_timeout<T: Send + 'static>(timeout: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(f());
-    });
-    rx.recv_timeout(timeout)
-        .expect("operation timed out - likely an infinite recursion regression")
-}
-
 #[test]
 fn serde_json_confirms_self_recursive_variant_serializes_fine() {
-    let mut map = HashMap::new();
-    map.insert("k".to_string(), "v".to_string());
+    let map = HashMap::from([("k".to_string(), "v".to_string())]);
     let value = TagRec::X(Rec::B(map));
 
     let json = serde_json::to_string(&value).expect("serde_json should serialize this fine");
@@ -108,8 +95,7 @@ fn serde_json_confirms_self_recursive_variant_serializes_fine() {
 
 #[test]
 fn serde_json_confirms_mutually_recursive_variant_serializes_fine() {
-    let mut map = HashMap::new();
-    map.insert("k".to_string(), "v".to_string());
+    let map = HashMap::from([("k".to_string(), "v".to_string())]);
     let value = TagMutual::Y(RecA::Terminal(map));
 
     let json = serde_json::to_string(&value).expect("serde_json should serialize this fine");
@@ -117,26 +103,27 @@ fn serde_json_confirms_mutually_recursive_variant_serializes_fine() {
 }
 
 #[test]
-fn self_recursive_untagged_enum_inside_internal_tag_does_not_hang() {
+fn self_recursive_untagged_enum_inside_internal_tag_does_not_hang() -> Result<(), ExportTimeout> {
     let ts = with_timeout(Duration::from_secs(10), || {
         Typescript::default().export(&Types::default().register::<TagRec>(), specta_serde::Format)
-    })
-    .expect("export should succeed - serde_json serializes this fine at runtime");
+    })??;
 
     insta::assert_snapshot!("serde-validate-recursion-self-recursive-typescript", ts);
+    Ok(())
 }
 
 #[test]
-fn mutually_recursive_untagged_enums_inside_internal_tag_does_not_hang() {
+fn mutually_recursive_untagged_enums_inside_internal_tag_does_not_hang() -> Result<(), ExportTimeout>
+{
     let ts = with_timeout(Duration::from_secs(10), || {
         Typescript::default().export(
             &Types::default().register::<TagMutual>(),
             specta_serde::Format,
         )
-    })
-    .expect("export should succeed - serde_json serializes this fine at runtime");
+    })??;
 
     insta::assert_snapshot!("serde-validate-recursion-mutually-recursive-typescript", ts);
+    Ok(())
 }
 
 /// `Rec::A(Box<Rec>)` used to make `Rec`'s own alias directly reference
@@ -319,7 +306,7 @@ enum Tri2 {
 #[serde(untagged)]
 enum Tri3 {
     Next(Box<Tri1>),
-    T(bool),
+    T(Box<bool>),
 }
 
 #[test]
@@ -762,7 +749,7 @@ fn dynamic_self_cycle(
     };
 
     let mut types = Types::default();
-    NamedDataType::new(name, &mut types, |_, ndt| {
+    drop(NamedDataType::new(name, &mut types, |_, ndt| {
         let t = GenericDefinition::new("T".into(), None);
         ndt.generics = std::borrow::Cow::Owned(vec![t.clone()]);
 
@@ -785,7 +772,7 @@ fn dynamic_self_cycle(
                 .build(),
         ));
         ndt.ty = Some(DataType::Enum(e));
-    });
+    }));
     types
 }
 
@@ -801,7 +788,7 @@ fn large_finite_instantiation_set_reaches_its_fixed_point() {
 
     let types = dynamic_self_cycle("Many", 70, |k| {
         // 70 structurally-distinct concrete arguments: k-times-nullable u8.
-        let mut dt = DataType::Primitive(Primitive::u8);
+        let mut dt = DataType::Primitive(Primitive::U8);
         for _ in 0..k {
             dt = DataType::Nullable(Box::new(dt));
         }
@@ -828,7 +815,7 @@ fn large_finite_instantiation_set_reaches_its_fixed_point() {
 /// the export must fail with an honest error rather than hang or emit the
 /// illegal TS2456 alias.
 #[test]
-fn divergent_instantiation_set_still_fails_honestly() {
+fn divergent_instantiation_set_still_fails_honestly() -> Result<(), ExportTimeout> {
     use specta::datatype::{DataType, GenericReference};
 
     let types = dynamic_self_cycle("Diverge", 1, |_| {
@@ -837,16 +824,21 @@ fn divergent_instantiation_set_still_fails_honestly() {
         ))))
     });
 
-    let err = with_timeout(Duration::from_secs(20), move || {
+    let result = with_timeout(Duration::from_secs(20), move || {
         Typescript::default().export(&types, RawFormat)
-    })
-    .expect_err("a divergent instantiation set must fail the export");
-
-    let message = err.to_string();
-    assert!(
-        message.contains("recursive type-alias cycle") && message.contains("converge"),
-        "error should explain the divergence: {message}"
-    );
+    })?;
+    strict_test_support::ensure_that(
+        result,
+        "divergent alias expansion reports its convergence failure",
+        |observed| {
+            observed.as_ref().is_err_and(|err| {
+                let message = err.to_string();
+                message.contains("recursive type-alias cycle") && message.contains("converge")
+            })
+        },
+    )
+    .map(drop)
+    .map_err(Into::into)
 }
 
 /// Builds the two-node cycle `DefP<T> -> DefQ<U> -> DefP<T>` where `DefQ`'s
@@ -858,7 +850,7 @@ fn define_cycle(raw: &'static str) -> Types {
     use specta::datatype::{DataType, Enum, Field, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("DefP", &mut types, |types, p| {
+    drop(NamedDataType::new("DefP", &mut types, |types, p| {
         let t = GenericDefinition::new("T".into(), None);
         p.generics = std::borrow::Cow::Owned(vec![t.clone()]);
 
@@ -903,7 +895,7 @@ fn define_cycle(raw: &'static str) -> Types {
                 .build(),
         ));
         p.ty = Some(DataType::Enum(e));
-    });
+    }));
     types
 }
 
@@ -951,7 +943,7 @@ fn define_in_a_non_generic_cycle_is_untouched() {
     use specta::datatype::{DataType, Enum, Field, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("DefSelf", &mut types, |_, ndt| {
+    drop(NamedDataType::new("DefSelf", &mut types, |_, ndt| {
         let mut e = Enum::default();
         e.variants.push((
             "X".into(),
@@ -968,7 +960,7 @@ fn define_in_a_non_generic_cycle_is_untouched() {
                 .build(),
         ));
         ndt.ty = Some(DataType::Enum(e));
-    });
+    }));
 
     let ts = Typescript::default()
         .export(&types, RawFormat)
@@ -988,7 +980,7 @@ fn omitted_args_cycle(default: Option<specta::datatype::DataType>) -> Types {
     use specta::datatype::{DataType, Enum, Field, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("OmitRoot", &mut types, |types, root| {
+    drop(NamedDataType::new("OmitRoot", &mut types, |types, root| {
         let node = NamedDataType::new("OmitNode", types, |_, node| {
             let t = GenericDefinition::new("T".into(), default);
             node.generics = std::borrow::Cow::Owned(vec![t.clone()]);
@@ -1021,12 +1013,12 @@ fn omitted_args_cycle(default: Option<specta::datatype::DataType>) -> Types {
             "Y".into(),
             Variant::unnamed()
                 .field(Field::new(DataType::Primitive(
-                    specta::datatype::Primitive::u32,
+                    specta::datatype::Primitive::U32,
                 )))
                 .build(),
         ));
         root.ty = Some(DataType::Enum(e));
-    });
+    }));
     types
 }
 
@@ -1039,7 +1031,7 @@ fn omitted_args_cycle(default: Option<specta::datatype::DataType>) -> Types {
 fn omitted_generic_arguments_fall_back_to_the_declared_default() {
     use specta::datatype::{DataType, Primitive};
 
-    let types = omitted_args_cycle(Some(DataType::Primitive(Primitive::str)));
+    let types = omitted_args_cycle(Some(DataType::Primitive(Primitive::Str)));
 
     let ts = Typescript::default()
         .export(&types, RawFormat)
@@ -1083,7 +1075,7 @@ fn revealed_backedge_cycle(
     use specta::datatype::{DataType, Enum, Field, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("RevRoot", &mut types, |types, root| {
+    drop(NamedDataType::new("RevRoot", &mut types, |types, root| {
         let t = GenericDefinition::new("T".into(), None);
         let node = NamedDataType::new("RevGen", types, |_, node| {
             node.generics = std::borrow::Cow::Owned(vec![t.clone()]);
@@ -1117,12 +1109,12 @@ fn revealed_backedge_cycle(
             "Y".into(),
             Variant::unnamed()
                 .field(Field::new(DataType::Primitive(
-                    specta::datatype::Primitive::u32,
+                    specta::datatype::Primitive::U32,
                 )))
                 .build(),
         ));
         root.ty = Some(DataType::Enum(e));
-    });
+    }));
     types
 }
 
@@ -1169,7 +1161,7 @@ fn substitution_revealed_back_edge_propagates_its_instantiation() {
         .export(
             &revealed_backedge_cycle(|_, node, t| {
                 DataType::Reference(
-                    node.reference(vec![(t.reference(), DataType::Primitive(Primitive::str))]),
+                    node.reference(vec![(t.reference(), DataType::Primitive(Primitive::Str))]),
                 )
             }),
             RawFormat,

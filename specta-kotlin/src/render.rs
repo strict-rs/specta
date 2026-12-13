@@ -197,7 +197,7 @@ fn contains_named_reference(
         types,
         dt,
         target,
-        &mut vec![target as *const NamedDataType],
+        &mut vec![std::ptr::from_ref(target)],
     )
 }
 
@@ -271,7 +271,7 @@ fn contains_named_reference_inner(
             if ndt == target {
                 return Ok(true);
             }
-            let pointer = ndt as *const NamedDataType;
+            let pointer = std::ptr::from_ref(ndt);
             if visited.contains(&pointer) {
                 return Ok(false);
             }
@@ -282,9 +282,10 @@ fn contains_named_reference_inner(
             if matches!(mapped, DataType::Struct(_) | DataType::Enum(_)) {
                 return Ok(false);
             }
+            let depth = visited.len();
             visited.push(pointer);
             let result = contains_named_reference_inner(format, types, &mapped, target, visited);
-            visited.pop();
+            visited.truncate(depth);
             result
         }
         DataType::Intersection(types_) => {
@@ -525,7 +526,7 @@ fn render_enum(
                 if !used_names.contains(&identifier)
                     && !ROOT_NAMESPACES.contains(&resolved.as_str())
                 {
-                    used_names.insert(identifier);
+                    used_names.extend([identifier]);
                     break;
                 }
                 resolved.push_str("Variant");
@@ -893,7 +894,7 @@ fn datatype_nullability_mapped(
     let ndt = types
         .get(reference)
         .ok_or_else(|| Error::DanglingReference { path: path.into() })?;
-    let pointer = ndt as *const NamedDataType;
+    let pointer = std::ptr::from_ref(ndt);
     if visited.contains(&pointer) {
         return Ok(Nullability::NonNullable);
     }
@@ -919,9 +920,10 @@ fn datatype_nullability_mapped(
         substitute_generics(&mut aliased, &substitutions);
     }
 
+    let depth = visited.len();
     visited.push(pointer);
     let nullable = datatype_nullability_mapped(format, types, &aliased, path, visited);
-    visited.pop();
+    visited.truncate(depth);
     nullable
 }
 
@@ -935,7 +937,7 @@ fn datatype(
 ) -> Result<String, Error> {
     let dt = map_datatype(format, types, dt)?;
     Ok(match &dt {
-        DataType::Primitive(Primitive::i128 | Primitive::u128 | Primitive::f128)
+        DataType::Primitive(Primitive::I128 | Primitive::U128 | Primitive::F128)
             if kotlin.serialization == Serialization::Kotlinx =>
         {
             return Err(Error::UnsupportedType {
@@ -943,7 +945,7 @@ fn datatype(
                 reason: "wide number has no built-in Kotlinx serializer",
             });
         }
-        DataType::Primitive(Primitive::char) if kotlin.serialization == Serialization::Kotlinx => {
+        DataType::Primitive(Primitive::Char) if kotlin.serialization == Serialization::Kotlinx => {
             "kotlin.String".to_owned()
         }
         DataType::Primitive(primitive) => primitive_name(primitive).to_owned(),
@@ -1224,24 +1226,24 @@ fn substitute_field_generics(fields: &mut Fields, generics: &[(Generic, DataType
     }
 }
 
-fn primitive_name(primitive: &Primitive) -> &'static str {
+const fn primitive_name(primitive: &Primitive) -> &'static str {
     match primitive {
-        Primitive::i8 => "kotlin.Byte",
-        Primitive::i16 => "kotlin.Short",
-        Primitive::i32 => "kotlin.Int",
-        Primitive::i64 | Primitive::isize => "kotlin.Long",
-        Primitive::i128 => "java.math.BigInteger",
-        Primitive::u8 => "kotlin.UByte",
-        Primitive::u16 => "kotlin.UShort",
-        Primitive::u32 => "kotlin.UInt",
-        Primitive::u64 | Primitive::usize => "kotlin.ULong",
-        Primitive::u128 => "java.math.BigInteger",
-        Primitive::f16 | Primitive::f32 => "kotlin.Float",
-        Primitive::f64 => "kotlin.Double",
-        Primitive::f128 => "java.math.BigDecimal",
-        Primitive::bool => "kotlin.Boolean",
-        Primitive::char => "kotlin.Char",
-        Primitive::str => "kotlin.String",
+        Primitive::I8 => "kotlin.Byte",
+        Primitive::I16 => "kotlin.Short",
+        Primitive::I32 => "kotlin.Int",
+        Primitive::I64 | Primitive::Isize => "kotlin.Long",
+        Primitive::I128 => "java.math.BigInteger",
+        Primitive::U8 => "kotlin.UByte",
+        Primitive::U16 => "kotlin.UShort",
+        Primitive::U32 => "kotlin.UInt",
+        Primitive::U64 | Primitive::Usize => "kotlin.ULong",
+        Primitive::U128 => "java.math.BigInteger",
+        Primitive::F16 | Primitive::F32 => "kotlin.Float",
+        Primitive::F64 => "kotlin.Double",
+        Primitive::F128 => "java.math.BigDecimal",
+        Primitive::Bool => "kotlin.Boolean",
+        Primitive::Char => "kotlin.Char",
+        Primitive::Str => "kotlin.String",
     }
 }
 
@@ -1319,7 +1321,7 @@ fn literal_enum_value(dt: &DataType) -> Option<&str> {
     is_unit_fields(&variant.fields).then_some(name)
 }
 
-fn property_keyword(kotlin: &Kotlin) -> &'static str {
+const fn property_keyword(kotlin: &Kotlin) -> &'static str {
     if kotlin.mutable_properties {
         "var"
     } else {
@@ -1519,7 +1521,7 @@ fn ensure_unique(
     path: &str,
     names: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> Result<(), Error> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for name in names {
         let name = semantic_identifier(name.as_ref());
         if !seen.insert(name.to_owned()) {

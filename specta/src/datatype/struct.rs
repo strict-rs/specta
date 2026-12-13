@@ -17,6 +17,7 @@ pub struct Struct {
 // Do not implement `Default` for `Struct` as it's unclear what that would be. `Unit`, yes but still.
 
 impl Struct {
+    #[must_use]
     /// Construct a new unit struct.
     pub fn unit() -> Self {
         Self {
@@ -25,6 +26,7 @@ impl Struct {
         }
     }
 
+    #[must_use]
     /// Starts building a struct with named fields.
     pub fn named() -> StructBuilder<NamedFields> {
         StructBuilder {
@@ -34,6 +36,7 @@ impl Struct {
         }
     }
 
+    #[must_use]
     /// Starts building a tuple struct with unnamed fields.
     pub fn unnamed() -> StructBuilder<UnnamedFields> {
         StructBuilder {

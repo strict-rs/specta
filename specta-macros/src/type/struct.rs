@@ -9,7 +9,7 @@ use syn::{DataStruct, Field, Fields, Type, spanned::Spanned};
 
 use super::attr::*;
 
-pub fn decode_field_attrs<'a>(
+pub(super) fn decode_field_attrs<'a>(
     field: &'a Field,
     skip_attrs: &[String],
 ) -> syn::Result<(FieldAttr, &'a [syn::Attribute])> {
@@ -23,7 +23,7 @@ pub fn decode_field_attrs<'a>(
     Ok((field_attrs, &field.attrs))
 }
 
-pub fn parse_struct(
+pub(super) fn parse_struct(
     crate_ref: &TokenStream,
     container_attrs: &ContainerAttr,
     data: &DataStruct,
@@ -38,7 +38,7 @@ pub fn parse_struct(
             ));
         }
 
-        let fields = data
+        let mut fields = data
             .fields
             .iter()
             .map(|field| {
@@ -47,18 +47,17 @@ pub fn parse_struct(
             })
             .collect::<syn::Result<Vec<(Type, FieldAttr, &[syn::Attribute])>>>()?
             .into_iter()
-            .filter(|(_, attrs, _)| !attrs.skip)
-            .collect::<Vec<_>>();
+            .filter(|(_, attrs, _)| !attrs.skip);
 
-        if fields.len() != 1 {
-            return Err(syn::Error::new(
-                data.fields.span(),
-                "specta: transparent structs must have exactly one field",
-            ));
-        }
-
-        let (field_ty, field_attrs, raw_attrs) =
-            fields.into_iter().next().expect("fields.len() != 1");
+        let (field_ty, field_attrs, raw_attrs) = match (fields.next(), fields.next()) {
+            (Some(field), None) => field,
+            _ => {
+                return Err(syn::Error::new(
+                    data.fields.span(),
+                    "specta: transparent structs must have exactly one field",
+                ));
+            }
+        };
 
         let field = construct_field(
             crate_ref,
@@ -70,7 +69,7 @@ pub fn parse_struct(
             bounded_params,
         )?;
 
-        return Ok(quote!(datatype::Struct::unnamed().field(#field).build()));
+        return Ok(quote!(datatype::Struct::unnamed().field(#field).build_struct()));
     }
 
     let fields = match &data.fields {
@@ -107,7 +106,7 @@ pub fn parse_struct(
             quote!({
                 let mut builder = datatype::Struct::named();
                 #(#fields)*
-                builder.build()
+                builder.build_struct()
             })
         }
         Fields::Unnamed(_) => {
@@ -140,10 +139,10 @@ pub fn parse_struct(
             quote!({
                 let mut builder = datatype::Struct::unnamed();
                 #(#fields)*
-                builder.build()
+                builder.build_struct()
             })
         }
-        Fields::Unit => quote!(datatype::Struct::unit().into()),
+        Fields::Unit => quote!(datatype::Struct::unit()),
     };
 
     Ok(fields)

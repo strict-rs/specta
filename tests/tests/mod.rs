@@ -1,4 +1,5 @@
 //! We register a single entrypoint so all tests are compiled into a single binary.
+#![cfg(test)]
 #![allow(unused_parens, unused_variables, dead_code, unused_mut)]
 
 macro_rules! register {
@@ -11,6 +12,28 @@ macro_rules! register {
         )*
     }};
 }
+
+/// Exercise all integral types too wide for lossless JavaScript numbers.
+macro_rules! for_bigint_types {
+    ($alias:ident -> $check:expr) => {
+        for_bigint_types!($alias, $check; usize, isize, i64, u64, i128, u128);
+    };
+    ($alias:ident, $check:expr; $($integer:ty),+) => {{
+        $({
+            type $alias = $integer;
+            $check(stringify!($integer));
+        })+
+    }};
+}
+
+/// Export and validation modes applicable to a Serde wire contract.
+const SERDE_FORMATS: [(&str, &dyn specta::Format); 2] = [
+    ("unified", &specta_serde::Format),
+    ("phases", &specta_serde::PhasesFormat),
+];
+
+/// Each check receives the failure report and the type it is exercising.
+type BigIntCheck = fn(&mut Vec<String>, &str);
 
 mod bound;
 mod bound_nested;
@@ -63,6 +86,13 @@ mod zod;
 
 pub use types::{types, types_phased};
 pub use utils::fs_to_string;
+
+/// Public functions at the crate root must be callable through the same macro
+/// path as nested functions without colliding with their exported wrappers.
+#[specta::specta]
+pub fn root_identity<T: specta::Type>(input: T) -> T {
+    input
+}
 
 #[test]
 fn compile_errors() -> Result<(), trybuild::TryBuildError> {

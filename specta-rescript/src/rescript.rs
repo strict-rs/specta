@@ -31,6 +31,7 @@ impl Default for ReScript {
 }
 
 impl ReScript {
+    #[must_use]
     /// Create a new ReScript exporter with default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -42,14 +43,16 @@ impl ReScript {
         self
     }
 
+    #[must_use]
     /// Enable Serde transformation.
-    pub fn with_serde(mut self) -> Self {
+    pub const fn with_serde(mut self) -> Self {
         self.serde = true;
         self
     }
 
+    #[must_use]
     /// Disable Serde transformation.
-    pub fn without_serde(mut self) -> Self {
+    pub const fn without_serde(mut self) -> Self {
         self.serde = false;
         self
     }
@@ -59,7 +62,7 @@ impl ReScript {
         if self.serde {
             validate_serde_enum_representations(types)?;
         }
-        let processed: Cow<Types> = if self.serde {
+        let processed: Cow<'_, Types> = if self.serde {
             let processed = specta_serde::Format
                 .map_types(types)
                 .map_err(|e| Error::format("serde apply failed", e))?;

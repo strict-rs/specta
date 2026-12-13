@@ -1,3 +1,5 @@
+//! Demonstrate the mapping from Rust result types to ReScript results.
+
 use specta::{Type, Types};
 
 /// Example showcasing ReScript's built-in `result<ok, err>` type.
@@ -9,35 +11,35 @@ use specta::{Type, Types};
 /// This is especially useful for Tauri apps where commands return `Result<T, E>`.
 
 /// Custom Result-shaped enum — detected and emitted as `result<t, e>`
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum MyResult<T, E> {
     Ok(T),
     Err(E),
 }
 
 /// Tauri-style command payload
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct UserData {
     id: u32,
     name: String,
     email: String,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct AppError {
     code: String,
     message: String,
 }
 
 /// A struct whose field uses our Result type
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct CommandResponse {
     request_id: String,
     result: MyResult<UserData, AppError>,
 }
 
 /// Result can appear in arrays (e.g. batch operations)
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct BatchResponse {
     results: Vec<MyResult<UserData, AppError>>,
     total: u32,
@@ -45,7 +47,7 @@ struct BatchResponse {
 }
 
 /// Richer error type
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum CommandError {
     NotFound(String),
     Unauthorized,
@@ -53,14 +55,14 @@ enum CommandError {
     Internal(String),
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct FetchResult<T> {
     data: MyResult<T, CommandError>,
     cached: bool,
 }
 
 /// Option type — maps to ReScript's `option<t>`
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct SearchResult {
     /// option<userData> — None means not found
     user: Option<UserData>,
@@ -69,7 +71,8 @@ struct SearchResult {
     total_count: u32,
 }
 
-pub fn types() -> Types {
+/// Build the named declarations shared by the executable and its export test.
+fn types() -> Types {
     Types::default()
         .register::<MyResult<String, String>>()
         .register::<UserData>()
@@ -81,30 +84,34 @@ pub fn types() -> Types {
         .register::<SearchResult>()
 }
 
-#[cfg(not(test))]
-fn main() {
-    use specta_rescript::ReScript;
+#[cfg(test)]
+mod tests;
 
+/// The generated declarations checked by the ReScript compiler.
+const OUTPUT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/generated/ResultTypes.res"
+);
+
+/// Use the same exporter for generation and comparison.
+fn exporter() -> specta_rescript::ReScript {
+    specta_rescript::ReScript::default().without_serde()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<(), specta_rescript::Error> {
     println!("Result Types Example - result<ok, err> and option<t> in ReScript");
     println!("{}", "=".repeat(60));
 
     let types = types();
 
-    let rescript = ReScript::default().without_serde();
-    let output = rescript.export(&types).unwrap();
+    let rescript = exporter();
+    let output = rescript.export(&types)?;
 
     println!("Generated ReScript code:\n");
     println!("{}", output);
 
-    rescript
-        .export_to(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/generated/ResultTypes.res"
-            ),
-            &types,
-        )
-        .unwrap();
+    rescript.export_to(OUTPUT, &types)?;
     println!("Result types exported to ResultTypes.res");
 
     println!("\nKey Features Demonstrated:");
@@ -118,4 +125,5 @@ fn main() {
     println!("Note: ReScript result uses Ok/Error constructors.");
     println!("Rust serializes as {{\"Ok\": ...}}/{{\"Err\": ...}}.");
     println!("Use a decode adapter in your ReScript code as needed.");
+    Ok(())
 }

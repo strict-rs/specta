@@ -2,7 +2,7 @@
 name = "specta-tests"
 version = "0.0.0"
 edition = { workspace = true }
-publish = false
+publish.workspace = true
 autotests = false
 rust-version = { workspace = true }
 
@@ -11,19 +11,27 @@ name = "test"
 path = "tests/mod.rs"
 harness = true
 
+[[test]]
+name = "native_outcomes"
+path = "tests/native_outcomes.rs"
+harness = true
+
+[lints]
+workspace = true
+
 [dependencies]
-specta = { path = "../specta", features = ["function", "std", "derive", "serde_json", "serde_yaml", "toml", "chrono", "either", "error-stack", "ulid", "glam", "ordered-float", "heapless", "semver", "smol_str", "arrayvec", "smallvec", "geojson", "bson", "uhlc", "uuid", "url", "jiff", "bit-vec"] , version = "2.0.0-rc.27" }
+specta = { workspace = true, features = ["function", "std", "derive", "serde_json", "serde_yaml", "toml", "chrono", "either", "error-stack", "ulid", "glam", "ordered-float", "heapless", "semver", "smol_str", "arrayvec", "smallvec", "geojson", "bson", "uhlc", "uuid", "url", "jiff", "bit-vec"] }
 specta-go = { workspace = true }
-specta-jsonschema = { path = "../specta-jsonschema" , version = "0.0.5" }
+specta-jsonschema = { path = "../specta-jsonschema" , version = "0.0.7" }
 specta-java = { workspace = true }
 specta-kotlin = { workspace = true }
 specta-openapi = { workspace = true }
 specta-rust = { workspace = true }
 specta-python = { workspace = true }
 specta-csharp = { workspace = true }
-specta-serde = { path = "../specta-serde" , version = "0.0.14" }
+specta-serde.workspace = true
 specta-swift = { workspace = true }
-specta-typescript = { path = "../specta-typescript" , version = "0.0.14" }
+specta-typescript.workspace = true
 specta-zod = { workspace = true }
 specta-valibot = { workspace = true }
 specta-util = { workspace = true, features = ["serde"] }                # TODO: Remove `serde` feature
@@ -31,7 +39,7 @@ specta-util = { workspace = true, features = ["serde"] }                # TODO: 
 serde = { version = "1.0.230", features = ["std", "derive"] }
 trybuild.workspace = true
 wasm-bindgen = { workspace = true }
-serde_json = "1.0.157"
+serde_json = { workspace = true, features = ["std"] }
 serde_yaml = "0.9.34"
 toml = "1.2.3"
 insta = "1.49.0"

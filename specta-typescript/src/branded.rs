@@ -109,13 +109,15 @@ impl Branded {
         }
     }
 
+    #[must_use]
     /// Get the brand label.
-    pub fn brand(&self) -> &Cow<'static, str> {
+    pub const fn brand(&self) -> &Cow<'static, str> {
         &self.brand
     }
 
+    #[must_use]
     /// Get the inner data type.
-    pub fn ty(&self) -> &DataType {
+    pub const fn ty(&self) -> &DataType {
         &self.ty
     }
 }

@@ -20,13 +20,15 @@ pub struct JsonSchema {
 }
 
 impl JsonSchema {
+    #[must_use]
     /// Construct a new exporter with default options.
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[must_use]
     /// Configure the JSON Schema draft version.
-    pub fn schema_version(mut self, version: SchemaVersion) -> Self {
+    pub const fn schema_version(mut self, version: SchemaVersion) -> Self {
         self.schema_version = version;
         self
     }
@@ -55,6 +57,7 @@ impl JsonSchema {
         self
     }
 
+    #[must_use]
     /// Allow properties not declared by named structs.
     ///
     /// By default, exported object schemas describe exact serialized shapes and
@@ -66,11 +69,12 @@ impl JsonSchema {
     /// `#[serde(deny_unknown_fields)]` stays closed either way, because Serde
     /// itself rejects the extra keys. Synthetic externally-tagged variant
     /// wrappers are also always closed, since they accept exactly one key.
-    pub fn allow_additional_properties(mut self, allow: bool) -> Self {
+    pub const fn allow_additional_properties(mut self, allow: bool) -> Self {
         self.allow_additional_properties = allow;
         self
     }
 
+    #[must_use]
     /// Annotate numeric schemas with OpenAPI-style `format` values: `int32`
     /// for integers that fit a signed 32-bit value, `int64` for wider ones,
     /// and `float`/`double` for `f32`/`f64`.
@@ -78,11 +82,12 @@ impl JsonSchema {
     /// Off by default: `format` is an annotation keyword in JSON Schema, and
     /// the numeric bounds already state the exact range. Generators that map
     /// formats to language types (OpenAPI tooling in particular) can opt in.
-    pub fn number_formats(mut self, enabled: bool) -> Self {
+    pub const fn number_formats(mut self, enabled: bool) -> Self {
         self.number_formats = enabled;
         self
     }
 
+    #[must_use]
     /// Emit JSON Schema string `format` annotations for well-known named
     /// types, keyed by the same name and module-path identity that
     /// `specta_typescript::semantic`'s default rules match on:
@@ -92,7 +97,7 @@ impl JsonSchema {
     /// satisfies the format are listed (`chrono::NaiveDateTime` serializes
     /// without an offset, so it carries no format). Off by default so plain
     /// JSON Schema output is unchanged.
-    pub fn string_formats(mut self, enabled: bool) -> Self {
+    pub const fn string_formats(mut self, enabled: bool) -> Self {
         self.string_formats = enabled;
         self
     }
@@ -106,72 +111,22 @@ impl JsonSchema {
 
     /// Export the schema document as a [`serde_json::Value`].
     pub fn export_value(&self, types: &Types, format: impl Format) -> Result<Value, Error> {
-        let roots = types.roots().cloned().collect::<Vec<_>>();
-        let types = format
-            .map_types(types)
-            .map_err(|err| Error::format("type graph formatter failed", err))?;
-        let types = types.as_ref();
-        let roots = roots
-            .iter()
-            .map(|root| {
-                format
-                    .map_type(types, root)
-                    .map(Cow::into_owned)
-                    .map_err(|err| Error::format("root type formatter failed", err))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let renderer = Renderer::new(
-            self.schema_version,
-            types,
-            self.allow_additional_properties,
-            self.number_formats,
-            self.string_formats,
-        );
-        let (definitions, _) = renderer.render_definitions(&roots)?;
-
-        let mut root = Map::new();
-        root.insert(
-            "$schema".to_string(),
-            Value::String(self.schema_version.uri().to_string()),
-        );
-        if let Some(id) = &self.id {
-            root.insert("$id".to_string(), Value::String(id.to_string()));
-        }
-        if let Some(title) = &self.title {
-            root.insert("title".to_string(), Value::String(title.to_string()));
-        }
-        if let Some(description) = &self.description {
-            root.insert(
-                "description".to_string(),
-                Value::String(description.to_string()),
-            );
-        }
-        if let Some(comment) = &self.comment {
-            root.insert("$comment".to_string(), Value::String(comment.to_string()));
-        }
-        root.insert(
-            self.schema_version.definitions_key().to_string(),
-            Value::Object(definitions),
-        );
-
-        Ok(Value::Object(root))
+        let (definitions, _) = self.render(types, &format)?;
+        Ok(self.document(Map::new(), definitions))
     }
 
-    /// Export `T` as the document's root schema.
-    ///
-    /// Unlike [`Self::export_value`], this preserves the concrete registered
-    /// root itself, including anonymous collection and tuple types, while
-    /// still placing named dependencies in the definitions object.
-    pub fn export_type_value<T: Type>(&self, format: impl Format) -> Result<Value, Error> {
-        let types = Types::default().register::<T>();
-        let roots = types.roots().cloned().collect::<Vec<_>>();
+    /// Project the registered roots against the same graph used to render definitions.
+    fn render(
+        &self,
+        types: &Types,
+        format: &impl Format,
+    ) -> Result<(Map<String, Value>, Vec<Value>), Error> {
         let mapped = format
-            .map_types(&types)
+            .map_types(types)
             .map_err(|err| Error::format("type graph formatter failed", err))?;
         let mapped = mapped.as_ref();
-        let roots = roots
-            .iter()
+        let roots = types
+            .roots()
             .map(|root| {
                 format
                     .map_type(mapped, root)
@@ -186,7 +141,21 @@ impl JsonSchema {
             self.number_formats,
             self.string_formats,
         );
-        let (definitions, mut roots) = renderer.render_definitions(&roots)?;
+        renderer.render_definitions(&roots)
+    }
+
+    /// Export `T` as the document's root schema.
+    ///
+    /// Unlike [`Self::export_value`], this preserves the concrete registered
+    /// root itself, including anonymous collection and tuple types, while
+    /// still placing named dependencies in the definitions object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the format or schema renderer rejects the registered type.
+    pub fn export_type_value<T: Type>(&self, format: impl Format) -> Result<Value, Error> {
+        let types = Types::default().register::<T>();
+        let (definitions, mut roots) = self.render(&types, &format)?;
         let root_schema = roots.pop().unwrap_or(Value::Bool(true));
 
         let mut document = match root_schema {
@@ -196,38 +165,39 @@ impl JsonSchema {
         if matches!(self.schema_version, SchemaVersion::Draft7)
             && let Some(reference) = document.remove("$ref")
         {
-            document.insert(
+            document.extend([(
                 "allOf".to_string(),
                 Value::Array(vec![Value::Object(Map::from_iter([(
                     "$ref".to_string(),
                     reference,
                 )]))]),
-            );
+            )]);
         }
-        document.insert(
+        Ok(self.document(document, definitions))
+    }
+
+    /// Apply configured annotations and the draft-specific definitions key to a root.
+    fn document(&self, mut document: Map<String, Value>, definitions: Map<String, Value>) -> Value {
+        document.extend([(
             "$schema".to_string(),
             Value::String(self.schema_version.uri().to_string()),
-        );
-        if let Some(id) = &self.id {
-            document.insert("$id".to_string(), Value::String(id.to_string()));
-        }
-        if let Some(title) = &self.title {
-            document.insert("title".to_string(), Value::String(title.to_string()));
-        }
-        if let Some(description) = &self.description {
-            document.insert(
-                "description".to_string(),
-                Value::String(description.to_string()),
-            );
-        }
-        if let Some(comment) = &self.comment {
-            document.insert("$comment".to_string(), Value::String(comment.to_string()));
-        }
-        document.insert(
+        )]);
+        let annotations = [
+            ("$id", &self.id),
+            ("title", &self.title),
+            ("description", &self.description),
+            ("$comment", &self.comment),
+        ];
+        document.extend(annotations.into_iter().filter_map(|(key, value)| {
+            value
+                .as_ref()
+                .map(|text| (key.to_owned(), Value::String(text.to_string())))
+        }));
+        document.extend([(
             self.schema_version.definitions_key().to_string(),
             Value::Object(definitions),
-        );
-        Ok(Value::Object(document))
+        )]);
+        Value::Object(document)
     }
 
     /// Export `T` as a pretty-printed root schema document.
@@ -255,14 +225,14 @@ impl JsonSchema {
                     definition: definition.to_string(),
                 });
             }
-            root.insert(
+            root.extend([(
                 "$ref".to_string(),
                 Value::String(format!(
                     "#/{}/{}",
                     self.schema_version.definitions_key(),
                     crate::render::encode_ref_token(definition)
                 )),
-            );
+            )]);
         }
 
         Ok(schema)

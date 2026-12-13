@@ -36,12 +36,14 @@ fn typescript_types() -> (Types, Vec<(&'static str, DataType)>) {
         specta_typescript::BigInt,
         specta_typescript::BigInt<i128>,
     );
-    let _ = <HashMap<specta_typescript::Any, ()> as Type>::definition(&mut types);
+    drop(<HashMap<specta_typescript::Any, ()> as Type>::definition(
+        &mut types,
+    ));
 
     (types, dts)
 }
 
-pub type PhaseCollection = (
+pub(crate) type PhaseCollection = (
     &'static str,
     Box<dyn Format>,
     Vec<(&'static str, DataType)>,
@@ -64,7 +66,7 @@ impl Format for IdentityFormat {
     }
 }
 
-pub fn phase_collections() -> Vec<PhaseCollection> {
+pub(crate) fn phase_collections() -> Vec<PhaseCollection> {
     let (types, dts) = {
         let (mut types, mut dts) = crate::types();
         let (types2, dts2) = typescript_types();
@@ -302,10 +304,7 @@ fn typescript_export_serde_errors() {
         let mut types = Types::default();
         let dt = T::definition(&mut types);
 
-        for (mode, format) in [
-            ("serde", Box::new(specta_serde::Format) as Box<dyn Format>),
-            ("serde_phases", Box::new(specta_serde::PhasesFormat)),
-        ] {
+        for (mode, format) in crate::SERDE_FORMATS {
             match Typescript::default().export(&types, format) {
                 Ok(_) => failures.push(format!(
                     "{name} ({mode}) [export]: expected error containing '{expected_error}', but export succeeded"
@@ -321,10 +320,7 @@ fn typescript_export_serde_errors() {
         let mut types = Types::default();
         let dt = T::definition(&mut types);
 
-        for (mode, format) in [
-            ("serde", Box::new(specta_serde::Format) as Box<dyn Format>),
-            ("serde_phases", Box::new(specta_serde::PhasesFormat)),
-        ] {
+        for (mode, format) in crate::SERDE_FORMATS {
             if let Err(err) = format.map_type(&types, &dt) {
                 failures.push(format!(
                     "{name} ({mode}) [map_type]: expected export to succeed, got '{err}'"
@@ -537,7 +533,7 @@ fn typescript_export_serde_errors() {
     {
         #[derive(Type)]
         #[specta(collect = false)]
-        pub struct A(HashMap<(), ()>);
+        pub(crate) struct A(HashMap<(), ()>);
 
         assert_serde_error::<A>(
             &mut failures,
@@ -548,7 +544,7 @@ fn typescript_export_serde_errors() {
     {
         #[derive(Type)]
         #[specta(collect = false)]
-        pub struct B(HashMap<RegularStruct, ()>);
+        pub(crate) struct B(HashMap<RegularStruct, ()>);
 
         assert_serde_error::<B>(
             &mut failures,
@@ -559,7 +555,7 @@ fn typescript_export_serde_errors() {
     {
         #[derive(Type)]
         #[specta(collect = false)]
-        pub struct C(HashMap<Variants, ()>);
+        pub(crate) struct C(HashMap<Variants, ()>);
 
         assert_serde_error::<C>(
             &mut failures,
@@ -642,18 +638,6 @@ fn typescript_export_bigint_errors() {
         }
     }
 
-    macro_rules! for_bigint_types {
-        (T -> $s:expr) => {{
-            for_bigint_types!(usize, isize, i64, u64, i128, u128; $s);
-        }};
-        ($($i:ty),+; $s:expr) => {{
-            $({
-                type T = $i;
-                $s(stringify!($i));
-            })*
-        }};
-    }
-
     #[derive(Type)]
     #[specta(collect = false)]
     struct StructWithSystemTime {
@@ -717,43 +701,39 @@ fn typescript_export_bigint_errors() {
         assert_bigint_error::<T>(&mut failures, name);
     });
 
-    for (name, assert) in [
+    let checks: &[(&str, crate::BigIntCheck)] = &[
         (
             "StructWithSystemTime",
-            assert_bigint_error::<StructWithSystemTime> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithSystemTime>,
         ),
         (
             "StructWithDuration",
-            assert_bigint_error::<StructWithDuration> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithDuration>,
         ),
-        (
-            "StructWithBigInt",
-            assert_bigint_error::<StructWithBigInt> as fn(&mut Vec<String>, &str),
-        ),
+        ("StructWithBigInt", assert_bigint_error::<StructWithBigInt>),
         (
             "StructWithStructWithBigInt",
-            assert_bigint_error::<StructWithStructWithBigInt> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithStructWithBigInt>,
         ),
         (
             "StructWithStructWithStructWithBigInt",
-            assert_bigint_error::<StructWithStructWithStructWithBigInt>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithStructWithStructWithBigInt>,
         ),
         (
             "StructWithOptionWithStructWithBigInt",
-            assert_bigint_error::<StructWithOptionWithStructWithBigInt>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithOptionWithStructWithBigInt>,
         ),
         (
             "EnumWithStructWithStructWithBigInt",
-            assert_bigint_error::<EnumWithStructWithStructWithBigInt> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<EnumWithStructWithStructWithBigInt>,
         ),
         (
             "EnumWithInlineStructWithBigInt",
-            assert_bigint_error::<EnumWithInlineStructWithBigInt> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<EnumWithInlineStructWithBigInt>,
         ),
-    ] {
-        assert(&mut failures, name);
+    ];
+    for &(name, check) in checks {
+        check(&mut failures, name);
     }
 
     assert_inline_bigint_error::<SystemTime>(&mut failures, "SystemTime");
@@ -918,7 +898,7 @@ fn typescript_errors_include_recursive_inline_error() {
         )
     );
 
-    let mut dt = DataType::Primitive(specta::datatype::Primitive::str);
+    let mut dt = DataType::Primitive(Primitive::Str);
     for _ in 0..25 {
         dt = DataType::Nullable(Box::new(dt));
     }
@@ -972,57 +952,60 @@ fn typescript_errors_include_recursive_inline_generic_cycle() {
     let _ = node_line;
 }
 
-#[test]
-fn typescript_errors_use_specific_invalid_shape_messages() {
-    use std::borrow::Cow;
+/// Compare the public diagnostic and its actual registration site with the
+/// expected description while retaining the native exporter result on failure.
+#[track_caller]
+fn invalid_shape_diagnostic(
+    name: &'static str,
+    shape: DataType,
+    message: &str,
+) -> Result<
+    Result<String, specta_typescript::Error>,
+    strict_test_support::PredicateFailure<Result<String, specta_typescript::Error>>,
+> {
+    let expected_location = std::panic::Location::caller();
+    let mut types = Types::default();
+    let named = NamedDataType::new(name, &mut types, |_, declaration| {
+        declaration.ty = Some(shape);
+    });
+    let result = primitives::export(&Typescript::default(), &types, [&named].into_iter(), "");
+    let expected =
+        format!("{message}\nRust type: tests::tests::typescript::{name} at {expected_location}");
+    strict_test_support::ensure_that(
+        result,
+        "invalid shape diagnostic and declaration site",
+        |result| {
+            result
+                .as_ref()
+                .is_err_and(|error| error.to_string() == expected)
+        },
+    )
+}
 
-    let anonymous_enum_line = line!() + 1;
+#[test]
+fn typescript_errors_use_specific_invalid_shape_messages()
+-> Result<(), strict_test_support::PredicateFailure<Result<String, specta_typescript::Error>>> {
     let mut anonymous_enum = specta::datatype::Enum::default();
     anonymous_enum.variants.push((
         Cow::Borrowed(""),
         specta::datatype::Variant::named()
             .field(
                 "value",
-                specta::datatype::Field::new(DataType::Primitive(specta::datatype::Primitive::str)),
+                specta::datatype::Field::new(DataType::Primitive(Primitive::Str)),
             )
             .build(),
     ));
 
-    let mut types = Types::default();
-    let ndt =
-        specta::datatype::NamedDataType::new("AnonymousVariantContainer", &mut types, |_, ndt| {
-            ndt.ty = Some(DataType::Enum(anonymous_enum));
-        });
-
-    let err =
-        primitives::export(&Typescript::default(), &types, [&ndt].into_iter(), "").unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "Attempted to export \"tests::tests::typescript::AnonymousVariantContainer.\" but anonymous named-field enum variants cannot be exported to Typescript. Try giving the variant a name or changing the enum representation.\nRust type: tests::tests::typescript::AnonymousVariantContainer at {}:{}:{}",
-            file!(),
-            anonymous_enum_line + 13,
-            9
-        )
-    );
-
-    let empty_name_line = line!() + 1;
-    let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new("", &mut types, |_, ndt| {
-        ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::str));
-    });
-
-    let err =
-        primitives::export(&Typescript::default(), &types, [&ndt].into_iter(), "").unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "Attempted to export \"tests::tests::typescript::\" but was unable to because the Typescript type name is empty. Try renaming it or using `#[specta(rename = \"new name\")]`\nRust type: tests::tests::typescript:: at {}:{}:{}",
-            file!(),
-            empty_name_line + 1,
-            15
-        )
-    );
+    invalid_shape_diagnostic(
+        "AnonymousVariantContainer",
+        DataType::Enum(anonymous_enum),
+        "Attempted to export \"tests::tests::typescript::AnonymousVariantContainer.\" but anonymous named-field enum variants cannot be exported to Typescript. Try giving the variant a name or changing the enum representation.",
+    ).map(drop)?;
+    invalid_shape_diagnostic(
+        "",
+        Primitive::Str.into(),
+        "Attempted to export \"tests::tests::typescript::\" but was unable to because the Typescript type name is empty. Try renaming it or using `#[specta(rename = \"new name\")]`",
+    ).map(drop)
 }
 
 #[test]
@@ -1032,7 +1015,7 @@ fn typescript_errors_include_unsupported_opaque_path() {
 
     let opaque_line = line!() + 1;
     let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new("OpaqueContainer", &mut types, |_, ndt| {
+    let ndt = NamedDataType::new("OpaqueContainer", &mut types, |_, ndt| {
         ndt.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -1137,10 +1120,10 @@ fn typescript_export_to() {
 #[test]
 fn typescript_module_prefixed_root_has_no_empty_prefix() {
     let mut types = Types::default();
-    NamedDataType::new("RootType", &mut types, |_, ndt| {
+    drop(NamedDataType::new("RootType", &mut types, |_, ndt| {
         ndt.module_path = "".into();
-        ndt.ty = Some(Primitive::str.into());
-    });
+        ndt.ty = Some(Primitive::Str.into());
+    }));
 
     let rendered = Typescript::default()
         .layout(Layout::ModulePrefixedName)
@@ -1269,7 +1252,7 @@ fn reserved_names() {
         #[derive(Type)]
         #[specta(collect = false)]
         #[allow(non_camel_case_types)]
-        pub struct r#enum {
+        pub(crate) struct r#enum {
             a: String,
         }
 
@@ -1296,7 +1279,7 @@ fn reserved_names() {
         #[derive(Type)]
         #[specta(collect = false)]
         #[allow(non_camel_case_types)]
-        pub struct r#enum(String);
+        pub(crate) struct r#enum(String);
 
         let mut types = Types::default();
         let ndt = match r#enum::definition(&mut types) {
@@ -1322,7 +1305,7 @@ fn reserved_names() {
         #[derive(Type)]
         #[specta(collect = false)]
         #[allow(non_camel_case_types)]
-        pub enum r#enum {
+        pub(crate) enum r#enum {
             A(String),
         }
 
@@ -1419,8 +1402,10 @@ fn internally_tagged_enum_with_content_variants_renders_correctly() {
     }
 
     let mut types = Types::default();
-    let _ = <ItcInner as Type>::definition(&mut types);
-    let _ = <InternallyTaggedWithContent as Type>::definition(&mut types);
+    drop(<ItcInner as Type>::definition(&mut types));
+    drop(<InternallyTaggedWithContent as Type>::definition(
+        &mut types,
+    ));
 
     let output = Typescript::default()
         .export(&types, &specta_serde::PhasesFormat)

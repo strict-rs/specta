@@ -8,11 +8,22 @@ use specta::{
         DataType, Enum, Fields, GenericReference, List, Map, NamedDataType, NamedReference,
         NamedReferenceType, OpaqueReference, Primitive, Reference, Struct, Tuple,
     },
-    markers::{OPTIONAL_FLATTEN_UNION_MARKER, STRICT_OBJECT_MARKER},
+    markers::{
+        ALIAS_UNION_MARKER, FLATTENED_PAYLOAD_MARKER, OPTIONAL_FLATTEN_UNION_MARKER,
+        SERDE_CONTAINER_DENY_UNKNOWN_FIELDS, STRICT_OBJECT_MARKER,
+    },
 };
 use specta_typescript::{Layout as TypescriptLayout, Typescript};
 
-use crate::{Error, Layout, Zod, map_keys, opaque, reserved_names::RESERVED_TYPE_NAMES};
+use crate::{
+    Layout, RenderError as Error, TypeAnnotations, Zod, map_keys, opaque,
+    reserved_names::RESERVED_TYPE_NAMES,
+};
+
+/// A JavaScript string containing only Unicode scalar values.
+const RUST_STRING_SCHEMA: &str = r"z.string().refine(value => !/[\uD800-\uDFFF]/u.test(value), { message: 'A Rust string requires valid Unicode' })";
+/// A JavaScript string containing exactly one Unicode scalar value.
+const RUST_CHAR_SCHEMA: &str = r"z.string().refine(value => !/[\uD800-\uDFFF]/u.test(value) && Array.from(value).length === 1, { message: 'A Rust char requires one Unicode scalar value' })";
 
 pub(crate) type TypeRenderStack = Vec<(Cow<'static, str>, Cow<'static, str>)>;
 
@@ -20,9 +31,7 @@ fn named_reference_generics(r: &NamedReference) -> Result<&[(GenericReference, D
     match &r.inner {
         NamedReferenceType::Reference { generics, .. } => Ok(generics),
         NamedReferenceType::Inline { .. } => Ok(&[]),
-        NamedReferenceType::Recursive(_) => Err(Error::dangling_named_reference(format!(
-            "recursive inline named reference {r:?}"
-        ))),
+        NamedReferenceType::Recursive(_) => Err(Error::dangling_named_reference(r.clone())),
     }
 }
 
@@ -31,15 +40,17 @@ fn named_reference_ty<'a>(types: &'a Types, r: &'a NamedReference) -> Result<&'a
         NamedReferenceType::Reference { .. } => types
             .get(r)
             .and_then(|ndt| ndt.ty.as_ref())
-            .ok_or_else(|| Error::dangling_named_reference(format!("{r:?}"))),
+            .ok_or_else(|| Error::dangling_named_reference(r.clone())),
         NamedReferenceType::Inline { dt, .. } => Ok(dt),
-        NamedReferenceType::Recursive(_) => Err(Error::dangling_named_reference(format!(
-            "recursive inline named reference {r:?}"
-        ))),
+        NamedReferenceType::Recursive(_) => Err(Error::dangling_named_reference(r.clone())),
     }
 }
 
 /// Generate a group of `export const XSchema = ...` declarations for named types.
+///
+/// # Errors
+///
+/// Returns the native render error when a supplied declaration cannot be expressed in Zod.
 pub fn export<'a>(
     exporter: &dyn AsRef<Zod>,
     types: &Types,
@@ -77,6 +88,119 @@ pub(crate) fn export_internal<'a>(
     Ok(())
 }
 
+/// Resolve the TypeScript output type in the same module layout as the decoder.
+#[allow(
+    clippy::single_call_fn,
+    reason = "TypeScript alias projection and module qualification form a separate export operation."
+)]
+fn output_type_alias(
+    exporter: &Zod,
+    types: &Types,
+    ndt: &NamedDataType,
+    indent: &str,
+) -> Result<String, Error> {
+    let typescript = Typescript::default().layout(match exporter.layout {
+        Layout::Namespaces => TypescriptLayout::Namespaces,
+        Layout::FlatFile => TypescriptLayout::FlatFile,
+        Layout::ModulePrefixedName => TypescriptLayout::ModulePrefixedName,
+        Layout::Files => TypescriptLayout::Files,
+    });
+    let mut alias_ndt = ndt.clone();
+    alias_ndt.generics.to_mut().iter_mut().for_each(|generic| {
+        if let Some(default) = &mut generic.default {
+            typescript_alias_datatype(default, false, types);
+        }
+    });
+    if let Some(ty) = &mut alias_ndt.ty {
+        typescript_alias_datatype(ty, false, types);
+    }
+    let render_type_alias = || {
+        specta_typescript::primitives::export(
+            &typescript,
+            types,
+            std::iter::once(&alias_ndt),
+            indent,
+        )
+    };
+    let mut type_alias = if exporter.layout == Layout::Files {
+        specta_typescript::with_module_path(&ndt.module_path, render_type_alias)
+    } else {
+        render_type_alias()
+    }?;
+    if exporter.layout == Layout::Files {
+        let current_alias = if ndt.module_path.is_empty() {
+            "$root".to_string()
+        } else {
+            ndt.module_path.split("::").collect::<Vec<_>>().join("$")
+        };
+        type_alias = replace_typescript_code(&type_alias, &format!("{current_alias}."), "");
+        let sanitized_current_alias = crate::zod::module_alias(&ndt.module_path);
+        if current_alias != sanitized_current_alias {
+            type_alias =
+                replace_typescript_code(&type_alias, &format!("{sanitized_current_alias}."), "");
+        }
+        for module_path in types
+            .into_unsorted_iter()
+            .map(|ndt| ndt.module_path.as_ref())
+            .filter(|path| !path.is_empty() && *path != ndt.module_path.as_ref())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let raw = module_path.split("::").collect::<Vec<_>>().join("$");
+            let sanitized = crate::zod::module_alias(module_path);
+            if raw != sanitized {
+                type_alias = replace_typescript_code(
+                    &type_alias,
+                    &format!("{raw}."),
+                    &format!("{sanitized}."),
+                );
+            }
+        }
+    } else if exporter.layout == Layout::Namespaces {
+        let mut module_paths = types
+            .into_unsorted_iter()
+            .map(|ndt| ndt.module_path.as_ref())
+            .filter(|path| !path.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        module_paths.sort_by_key(|path| std::cmp::Reverse(path.split("::").count()));
+        for module_path in module_paths {
+            let raw = module_path.split("::").collect::<Vec<_>>().join(".");
+            let sanitized = crate::zod::namespace_module_path(module_path);
+            if raw != sanitized {
+                type_alias = replace_typescript_code(
+                    &type_alias,
+                    &format!("$s$.{raw}."),
+                    &format!("$s$.{sanitized}."),
+                );
+            }
+        }
+    }
+    let alias_prefix = format!("{indent}export type ");
+    if type_alias
+        .lines()
+        .any(|line| line.starts_with(&alias_prefix) && line.ends_with(" = "))
+    {
+        let had_trailing_newline = type_alias.ends_with('\n');
+        type_alias = type_alias
+            .lines()
+            .map(|line| {
+                if line.starts_with(&alias_prefix) && line.ends_with(" = ") {
+                    line.trim_end_matches(' ')
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if had_trailing_newline {
+            type_alias.push('\n');
+        }
+    }
+    Ok(type_alias)
+}
+
+/// Emit the output type and its decoder while tracking recursive references.
 fn export_single_internal(
     s: &mut String,
     exporter: &Zod,
@@ -98,114 +222,12 @@ fn export_single_internal(
         return Ok(());
     };
 
+    validate_declaration(exporter, ndt)?;
+
     type_render_stack.push((ndt.module_path.clone(), ndt.name.clone()));
 
     let result = (|| {
-        let typescript = Typescript::default().layout(match exporter.layout {
-            Layout::Namespaces => TypescriptLayout::Namespaces,
-            Layout::FlatFile => TypescriptLayout::FlatFile,
-            Layout::ModulePrefixedName => TypescriptLayout::ModulePrefixedName,
-            Layout::Files => TypescriptLayout::Files,
-        });
-        let mut alias_ndt = ndt.clone();
-        alias_ndt.generics.to_mut().iter_mut().for_each(|generic| {
-            if let Some(default) = &mut generic.default {
-                typescript_alias_datatype(default, false, types);
-            }
-        });
-        if let Some(ty) = &mut alias_ndt.ty {
-            typescript_alias_datatype(ty, false, types);
-        }
-        let render_type_alias = || {
-            specta_typescript::primitives::export(
-                &typescript,
-                types,
-                std::iter::once(&alias_ndt),
-                indent,
-            )
-        };
-        let mut type_alias = if exporter.layout == Layout::Files {
-            specta_typescript::with_module_path(&ndt.module_path, render_type_alias)
-        } else {
-            render_type_alias()
-        }
-        .map_err(|source| {
-            Error::framework("failed to render the inferred TypeScript type", source)
-        })?;
-        if exporter.layout == Layout::Files {
-            let current_alias = if ndt.module_path.is_empty() {
-                "$root".to_string()
-            } else {
-                ndt.module_path.split("::").collect::<Vec<_>>().join("$")
-            };
-            type_alias = replace_typescript_code(&type_alias, &format!("{current_alias}."), "");
-            let sanitized_current_alias = crate::zod::module_alias(&ndt.module_path);
-            if current_alias != sanitized_current_alias {
-                type_alias = replace_typescript_code(
-                    &type_alias,
-                    &format!("{sanitized_current_alias}."),
-                    "",
-                );
-            }
-            for module_path in types
-                .into_unsorted_iter()
-                .map(|ndt| ndt.module_path.as_ref())
-                .filter(|path| !path.is_empty() && *path != ndt.module_path.as_ref())
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                let raw = module_path.split("::").collect::<Vec<_>>().join("$");
-                let sanitized = crate::zod::module_alias(module_path);
-                if raw != sanitized {
-                    type_alias = replace_typescript_code(
-                        &type_alias,
-                        &format!("{raw}."),
-                        &format!("{sanitized}."),
-                    );
-                }
-            }
-        } else if exporter.layout == Layout::Namespaces {
-            let mut module_paths = types
-                .into_unsorted_iter()
-                .map(|ndt| ndt.module_path.as_ref())
-                .filter(|path| !path.is_empty())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            module_paths.sort_by_key(|path| std::cmp::Reverse(path.split("::").count()));
-            for module_path in module_paths {
-                let raw = module_path.split("::").collect::<Vec<_>>().join(".");
-                let sanitized = crate::zod::namespace_module_path(module_path);
-                if raw != sanitized {
-                    type_alias = replace_typescript_code(
-                        &type_alias,
-                        &format!("$s$.{raw}."),
-                        &format!("$s$.{sanitized}."),
-                    );
-                }
-            }
-        }
-        let alias_prefix = format!("{indent}export type ");
-        if type_alias
-            .lines()
-            .any(|line| line.starts_with(&alias_prefix) && line.ends_with(" = "))
-        {
-            let had_trailing_newline = type_alias.ends_with('\n');
-            type_alias = type_alias
-                .lines()
-                .map(|line| {
-                    if line.starts_with(&alias_prefix) && line.ends_with(" = ") {
-                        &line[..line.len() - 1]
-                    } else {
-                        line
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            if had_trailing_newline {
-                type_alias.push('\n');
-            }
-        }
-        s.push_str(&type_alias);
+        s.push_str(&output_type_alias(exporter, types, ndt, indent)?);
 
         if ndt.generics.is_empty() {
             let mut schema_expr = String::new();
@@ -220,6 +242,10 @@ fn export_single_internal(
                 type_render_stack,
             )?;
             let schema_expr = indent_continuations(&schema_expr, indent);
+            let schema_expr = match exporter.type_annotations {
+                TypeAnnotations::Inferred => schema_expr,
+                TypeAnnotations::Explicit => Cow::Owned(format!("z.lazy(() => {schema_expr})")),
+            };
 
             writeln!(
                 s,
@@ -241,7 +267,7 @@ fn export_single_internal(
             let mut fn_group = Vec::new();
             let mut overload_group = vec![format!("{name}: {name}")];
             if let Some(default) = &generic.default {
-                first_default.get_or_insert(index);
+                first_default = first_default.or(Some(index));
                 let mut default_schema = String::new();
                 datatype(
                     &mut default_schema,
@@ -309,20 +335,24 @@ fn export_single_internal(
 
         if let Some(first_default) = first_default {
             for argument_count in first_default..=ndt.generics.len() {
-                let generics = generic_params[..argument_count]
+                let generics = generic_params
                     .iter()
+                    .take(argument_count)
                     .flatten()
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
-                let params = overload_params[..argument_count]
+                let params = overload_params
                     .iter()
+                    .take(argument_count)
                     .flatten()
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
-                let type_arguments = ndt.generics[..argument_count]
+                let type_arguments = ndt
+                    .generics
                     .iter()
+                    .take(argument_count)
                     .map(|generic| format!("z.output<{}>", generic.name))
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -370,7 +400,7 @@ fn export_single_internal(
         Ok(())
     })();
 
-    type_render_stack.pop();
+    drop(type_render_stack.pop());
     result
 }
 
@@ -400,16 +430,9 @@ fn resolved_typescript_map_key_alias(
         loop {
             match &resolved {
                 DataType::Struct(strct) => {
-                    let Fields::Unnamed(fields) = &strct.fields else {
+                    let Some(inner) = map_keys::newtype_payload(&strct.fields) else {
                         break;
                     };
-                    let mut live = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                    let Some(inner) = live.next() else {
-                        break;
-                    };
-                    if live.next().is_some() {
-                        break;
-                    }
                     resolved = inner.clone();
                 }
                 DataType::Reference(Reference::Named(inner)) => {
@@ -421,7 +444,7 @@ fn resolved_typescript_map_key_alias(
 
         Some(resolved)
     })();
-    visiting.remove(reference);
+    drop(visiting.take(reference));
     result
 }
 
@@ -565,7 +588,7 @@ fn contains_zod_define(
                 };
                 stack.push(reference.clone());
                 let contains = contains_zod_define(ty, types, &reference_generics, stack);
-                stack.pop();
+                drop(stack.pop());
                 contains
             }
             NamedReferenceType::Recursive(_) => false,
@@ -618,7 +641,7 @@ fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
                 {
                     collect(replacement, types, map_key, generics, stack, result);
                 } else if map_key {
-                    result.insert(generic.name().to_string());
+                    result.extend([generic.name().to_string()]);
                 }
             }
             DataType::List(list) => collect(&list.ty, types, map_key, generics, stack, result),
@@ -657,7 +680,7 @@ fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
                     };
                     stack.push(reference.clone());
                     collect(ty, types, map_key, &reference_generics, stack, result);
-                    stack.pop();
+                    drop(stack.pop());
                 }
                 NamedReferenceType::Recursive(_) => {}
             },
@@ -674,7 +697,7 @@ fn named_map_key_parameters(ndt: &NamedDataType, types: &Types) -> HashSet<Strin
         match dt {
             DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => {}
             DataType::Generic(generic) => {
-                result.insert(generic.name().to_string());
+                result.extend([generic.name().to_string()]);
             }
             DataType::List(list) => collect_generic_references(&list.ty, result),
             DataType::Map(map) => {
@@ -842,6 +865,10 @@ fn replace_typescript_code(input: &str, from: &str, to: &str) -> String {
 /// If you are using a custom format such as `specta_serde::Format`, this helper does not apply
 /// datatype mapping automatically. Map both the full [`Types`] graph and any top-level
 /// [`DataType`] values before calling this helper.
+///
+/// # Errors
+///
+/// Returns the native render error when the supplied datatype cannot be expressed in Zod.
 pub fn inline(exporter: &dyn AsRef<Zod>, types: &Types, dt: &DataType) -> Result<String, Error> {
     let mut s = String::new();
     let mut type_render_stack = TypeRenderStack::new();
@@ -862,6 +889,10 @@ pub fn inline(exporter: &dyn AsRef<Zod>, types: &Types, dt: &DataType) -> Result
 ///
 /// If you are using a custom format such as `specta_serde::Format`, this helper does not apply
 /// datatype mapping automatically.
+///
+/// # Errors
+///
+/// Returns the native render error when the reference cannot be resolved or rendered.
 pub fn reference(exporter: &dyn AsRef<Zod>, types: &Types, r: &Reference) -> Result<String, Error> {
     let mut s = String::new();
     let mut type_render_stack = TypeRenderStack::new();
@@ -910,7 +941,7 @@ fn datatype(
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(p) => s.push_str(primitive_dt(p, location)?),
+        DataType::Primitive(p) => s.push_str(primitive_dt(p, location, exporter.type_annotations)?),
         DataType::List(l) => list_dt(s, exporter, types, l, location, generics, type_render_stack)?,
         DataType::Map(m) => map_dt(s, exporter, types, m, location, generics, type_render_stack)?,
         DataType::Nullable(def) => {
@@ -980,106 +1011,199 @@ fn datatype(
                 reference_dt(s, exporter, types, r, location, generics, type_render_stack)?;
             }
         }
-        DataType::Generic(g) => generic_dt(s, g),
-        DataType::Intersection(intersection) => {
-            if intersection.is_empty() {
-                s.push_str("z.unknown()");
-                return Ok(());
-            }
-            let allowed_object_keys = intersection
-                .iter()
-                .filter_map(|ty| match ty {
-                    DataType::Struct(strct) => match &strct.fields {
-                        Fields::Named(named) => Some(named),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .flat_map(|named| {
-                    named
-                        .fields
-                        .iter()
-                        .filter(|(_, field)| field.ty.is_some())
-                        .map(|(name, _)| name.as_ref())
-                })
-                .collect::<Vec<_>>();
-            let mut parts = Vec::with_capacity(intersection.len());
-            for ty in intersection {
-                let mut part = String::new();
-                if let DataType::Enum(enm) = ty {
-                    enum_dt(
-                        &mut part,
-                        exporter,
-                        types,
-                        enm,
-                        location.clone(),
-                        generics,
-                        type_render_stack,
-                        &allowed_object_keys,
-                    )?;
-                } else if let DataType::Reference(Reference::Named(named)) = ty
-                    && !matches!(&named.inner, NamedReferenceType::Recursive(_))
-                    && let DataType::Enum(enm) = named_reference_ty(types, named)?
-                {
-                    let reference_generics = named_reference_generics(named)?;
-                    let mut resolved = DataType::Enum(enm.clone());
-                    substitute_generics(&mut resolved, reference_generics);
-                    let DataType::Enum(resolved) = resolved else {
-                        unreachable!("enum generic substitution preserves the datatype kind")
-                    };
-                    enum_dt(
-                        &mut part,
-                        exporter,
-                        types,
-                        &resolved,
-                        location.clone(),
-                        generics,
-                        type_render_stack,
-                        &allowed_object_keys,
-                    )?;
-                } else {
-                    datatype(
-                        &mut part,
-                        exporter,
-                        types,
-                        ty,
-                        location.clone(),
-                        generics,
-                        false,
-                        type_render_stack,
-                    )?;
-                }
-                parts.push(part);
-            }
-            s.push_str(&parts.join(".and("));
-            for _ in 1..parts.len() {
-                s.push(')');
-            }
-        }
+        DataType::Generic(generic) => generic_dt(s, exporter, generic)?,
+        DataType::Intersection(intersection) => intersection_dt(
+            s,
+            exporter,
+            types,
+            intersection,
+            location,
+            generics,
+            type_render_stack,
+        )?,
     }
-
     Ok(())
 }
 
-fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
-    use Primitive::*;
-
-    Ok(match p {
-        i8 => "z.int().min(-128).max(127)",
-        i16 => "z.int().min(-32768).max(32767)",
-        i32 => "z.int().min(-2147483648).max(2147483647)",
-        u8 => "z.int().min(0).max(255)",
-        u16 => "z.int().min(0).max(65535)",
-        u32 => "z.int().min(0).max(4294967295)",
-        // JSON serializers encode non-finite floats as `null`.
-        f16 | f32 | f64 => "z.number().nullable()",
-        usize | isize | i64 | u64 | i128 | u128 | f128 => {
-            return Err(Error::bigint_forbidden(location.join(".")));
+/// Render the key policy and validators of a merged object in input order.
+#[allow(
+    clippy::single_call_fn,
+    reason = "An intersection coordinates sibling keys and closure before rendering its operands."
+)]
+fn intersection_dt(
+    s: &mut String,
+    exporter: &Zod,
+    types: &Types,
+    intersection: &[DataType],
+    location: Vec<Cow<'static, str>>,
+    generics: &[(GenericReference, DataType)],
+    type_render_stack: &mut TypeRenderStack,
+) -> Result<(), Error> {
+    if intersection.is_empty() {
+        s.push_str("z.unknown()");
+        return Ok(());
+    }
+    let allowed_object_keys = intersection
+        .iter()
+        .filter_map(|ty| match ty {
+            DataType::Struct(strct) => match &strct.fields {
+                Fields::Named(named) => Some(named),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flat_map(|named| {
+            named
+                .fields
+                .iter()
+                .filter(|(_, field)| field.ty.is_some())
+                .map(|(name, _)| name.as_ref())
+        })
+        .collect::<Vec<_>>();
+    let mut parts = Vec::with_capacity(intersection.len());
+    let closed = intersection.iter().any(closes_intersection);
+    if closed {
+        // Zod reconciles unknown keys between intersection branches. Check the
+        // complete input first, before any branch can strip a sibling's keys.
+        let mut keys = std::collections::BTreeSet::new();
+        for part in intersection {
+            let Some(known) = object_field_keys(part, types, generics, &mut HashSet::new()) else {
+                return Err(Error::UnsupportedStrictIntersection {
+                    path: location,
+                    part: Box::new(part.clone()),
+                });
+            };
+            keys.extend(known);
         }
-        Primitive::bool => "z.boolean()",
-        str => "z.string()",
-        char => "z.string().refine((value) => [...value].length === 1)",
+        s.push_str("z.strictObject({");
+        for key in keys {
+            write!(s, "\n\t{}: z.unknown().optional(),", sanitise_key(&key))?;
+        }
+        s.push_str("\n}).pipe(");
+    }
+    for ty in intersection {
+        let mut part = String::new();
+        let member = intersection_member(ty, types)?;
+        if let DataType::Enum(enm) = member.as_ref() {
+            enum_dt(
+                &mut part,
+                exporter,
+                types,
+                enm,
+                location.clone(),
+                generics,
+                type_render_stack,
+                &allowed_object_keys,
+            )?;
+        } else {
+            datatype(
+                &mut part,
+                exporter,
+                types,
+                member.as_ref(),
+                location.clone(),
+                generics,
+                false,
+                type_render_stack,
+            )?;
+        }
+        parts.push(part);
+    }
+    s.push_str(&parts.join(".and("));
+    for _ in 1..parts.len() {
+        s.push(')');
+    }
+    if closed {
+        s.push(')');
+    }
+    Ok(())
+}
+
+/// A flattened child's own key policy is local to its standalone representation.
+fn closes_intersection(part: &DataType) -> bool {
+    let attributes = match part {
+        DataType::Struct(record) => &record.attributes,
+        DataType::Enum(group) if group.attributes.contains_key(ALIAS_UNION_MARKER) => {
+            &group.attributes
+        }
+        _ => return false,
+    };
+    attributes.contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
+        && !attributes.contains_key(FLATTENED_PAYLOAD_MARKER)
+}
+
+/// Open each participating record locally. Leave nested fields and the shared
+/// named declarations intact so standalone decoders keep their own policies.
+fn intersection_member<'a>(part: &'a DataType, types: &Types) -> Result<Cow<'a, DataType>, Error> {
+    let (shape, arguments) = match part {
+        DataType::Reference(Reference::Named(named))
+            if !matches!(named.inner, NamedReferenceType::Recursive(_)) =>
+        {
+            (
+                named_reference_ty(types, named)?,
+                named_reference_generics(named)?,
+            )
+        }
+        _ => (part, &[][..]),
+    };
+    let mut resolved = match shape {
+        DataType::Struct(record)
+            if record
+                .attributes
+                .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS) =>
+        {
+            let mut open = record.clone();
+            open.attributes
+                .remove_all([SERDE_CONTAINER_DENY_UNKNOWN_FIELDS]);
+            DataType::Struct(open)
+        }
+        DataType::Enum(_) if matches!(part, DataType::Reference(_)) => shape.clone(),
+        _ => return Ok(Cow::Borrowed(part)),
+    };
+    substitute_generics(&mut resolved, arguments);
+    Ok(Cow::Owned(resolved))
+}
+
+/// Render a primitive using the selected decoder output contract.
+fn primitive_dt(
+    p: &Primitive,
+    location: Vec<Cow<'static, str>>,
+    annotations: TypeAnnotations,
+) -> Result<&'static str, Error> {
+    Ok(match p {
+        Primitive::I8 => "z.int().min(-128).max(127)",
+        Primitive::I16 => "z.int().min(-32768).max(32767)",
+        Primitive::I32 => "z.int().min(-2147483648).max(2147483647)",
+        Primitive::U8 => "z.int().min(0).max(255)",
+        Primitive::U16 => "z.int().min(0).max(65535)",
+        Primitive::U32 => "z.int().min(0).max(4294967295)",
+        // JSON serializers encode non-finite floats as `null`.
+        Primitive::F16 | Primitive::F32 | Primitive::F64 => "z.number().nullable()",
+        Primitive::Usize
+        | Primitive::Isize
+        | Primitive::I64
+        | Primitive::U64
+        | Primitive::I128
+        | Primitive::U128
+        | Primitive::F128 => {
+            return Err(Error::bigint_forbidden(*p, location));
+        }
+        Primitive::Bool => "z.boolean()",
+        Primitive::Str => text_schema(annotations, false),
+        Primitive::Char => text_schema(annotations, true),
     })
+}
+
+/// Keep the standard text rendering and validate Unicode in checked output.
+const fn text_schema(annotations: TypeAnnotations, scalar: bool) -> &'static str {
+    match (annotations, scalar) {
+        (TypeAnnotations::Inferred, false) => "z.string()",
+        (TypeAnnotations::Inferred, true) => {
+            "z.string().refine((value) => [...value].length === 1)"
+        }
+        (TypeAnnotations::Explicit, false) => RUST_STRING_SCHEMA,
+        (TypeAnnotations::Explicit, true) => RUST_CHAR_SCHEMA,
+    }
 }
 
 fn list_dt(
@@ -1173,32 +1297,19 @@ fn map_key_is_finite(
     generics: &[(GenericReference, DataType)],
 ) -> bool {
     match dt {
-        DataType::Primitive(Primitive::bool) => true,
+        DataType::Primitive(Primitive::Bool) => true,
         DataType::Enum(enm) => enm
             .variants
             .iter()
             .filter(|(_, variant)| !variant.skip)
             .all(|(_, variant)| match &variant.fields {
                 Fields::Unit => true,
-                Fields::Unnamed(fields) => {
-                    let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                    fields
-                        .next()
-                        .is_some_and(|dt| map_key_is_finite(dt, types, generics))
-                        && fields.next().is_none()
-                }
+                Fields::Unnamed(_) => map_keys::newtype_payload(&variant.fields)
+                    .is_some_and(|key| map_key_is_finite(key, types, generics)),
                 Fields::Named(_) => false,
             }),
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Unnamed(fields) => {
-                let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                fields
-                    .next()
-                    .is_some_and(|dt| map_key_is_finite(dt, types, generics))
-                    && fields.next().is_none()
-            }
-            _ => false,
-        },
+        DataType::Struct(strct) => map_keys::newtype_payload(&strct.fields)
+            .is_some_and(|key| map_key_is_finite(key, types, generics)),
         DataType::Reference(Reference::Named(reference)) => types
             .get(reference)
             .and_then(|ndt| ndt.ty.as_ref())
@@ -1218,6 +1329,50 @@ fn map_key_is_finite(
     }
 }
 
+/// Object keys are JSON strings even when their Rust values are numeric.
+#[allow(
+    clippy::single_call_fn,
+    reason = "Keep the lexical key grammar separate from value schemas and container traversal."
+)]
+fn primitive_key_schema(
+    primitive: Primitive,
+    annotations: TypeAnnotations,
+    location: Vec<Cow<'static, str>>,
+) -> Result<&'static str, Error> {
+    Ok(match primitive {
+        Primitive::Str => text_schema(annotations, false),
+        Primitive::Char => text_schema(annotations, true),
+        Primitive::Bool => r#"z.enum(["true", "false"])"#,
+        Primitive::I8 => {
+            r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -128 && Number(value) <= 127)"
+        }
+        Primitive::I16 => {
+            r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -32768 && Number(value) <= 32767)"
+        }
+        Primitive::I32 => {
+            r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647)"
+        }
+        Primitive::U8 => r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 255)",
+        Primitive::U16 => r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 65535)",
+        Primitive::U32 => {
+            r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 4294967295)"
+        }
+        Primitive::F16 | Primitive::F32 | Primitive::F64 => {
+            r"z.string().regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/).refine((value) => Number.isFinite(Number(value)))"
+        }
+        Primitive::I64
+        | Primitive::U64
+        | Primitive::I128
+        | Primitive::U128
+        | Primitive::Isize
+        | Primitive::Usize
+        | Primitive::F128 => {
+            return Err(Error::bigint_forbidden(primitive, location));
+        }
+    })
+}
+
+/// Resolve the key domain through references, aliases, and concrete generic arguments.
 fn map_key_datatype(
     s: &mut String,
     exporter: &Zod,
@@ -1228,39 +1383,15 @@ fn map_key_datatype(
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(Primitive::str) => s.push_str("z.string()"),
-        DataType::Primitive(Primitive::char) => {
-            s.push_str("z.string().refine((value) => [...value].length === 1)")
-        }
-        DataType::Primitive(Primitive::bool) => s.push_str(r#"z.enum(["true", "false"])"#),
-        DataType::Primitive(Primitive::i8) => s.push_str(
-            r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -128 && Number(value) <= 127)",
-        ),
-        DataType::Primitive(Primitive::i16) => s.push_str(
-            r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -32768 && Number(value) <= 32767)",
-        ),
-        DataType::Primitive(Primitive::i32) => s.push_str(
-            r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647)",
-        ),
-        DataType::Primitive(Primitive::isize | Primitive::usize) => {
-            return Err(Error::bigint_forbidden(location.join(".")));
-        }
-        DataType::Primitive(Primitive::u8) => s.push_str(
-            r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 255)",
-        ),
-        DataType::Primitive(Primitive::u16) => s.push_str(
-            r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 65535)",
-        ),
-        DataType::Primitive(Primitive::u32) => s.push_str(
-            r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 4294967295)",
-        ),
-        DataType::Primitive(Primitive::f16 | Primitive::f32 | Primitive::f64) => {
-            s.push_str(
-                r"z.string().regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/).refine((value) => Number.isFinite(Number(value)))",
-            )
+        DataType::Primitive(primitive) => {
+            s.push_str(primitive_key_schema(
+                *primitive,
+                exporter.type_annotations,
+                location,
+            )?);
         }
         DataType::Struct(strct) => {
-            let Fields::Unnamed(fields) = &strct.fields else {
+            let Some(field) = map_keys::newtype_payload(&strct.fields) else {
                 return datatype(
                     s,
                     exporter,
@@ -1272,31 +1403,6 @@ fn map_key_datatype(
                     type_render_stack,
                 );
             };
-            let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-            let Some(field) = fields.next() else {
-                return datatype(
-                    s,
-                    exporter,
-                    types,
-                    dt,
-                    location,
-                    generics,
-                    false,
-                    type_render_stack,
-                );
-            };
-            if fields.next().is_some() {
-                return datatype(
-                    s,
-                    exporter,
-                    types,
-                    dt,
-                    location,
-                    generics,
-                    false,
-                    type_render_stack,
-                );
-            }
             map_key_datatype(
                 s,
                 exporter,
@@ -1313,12 +1419,13 @@ fn map_key_datatype(
                 let mut rendered = String::new();
                 match &variant.fields {
                     Fields::Unit => write!(rendered, "z.literal(\"{}\")", escape_string(name))?,
-                    Fields::Unnamed(fields) => {
-                        let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                        let Some(field) = fields.next() else {
-                            continue;
-                        };
-                        if fields.next().is_some() {
+                    Fields::Unnamed(fields)
+                        if fields.fields.iter().all(|field| field.ty.is_none()) =>
+                    {
+                        continue;
+                    }
+                    Fields::Unnamed(_) | Fields::Named(_) => {
+                        let Some(field) = map_keys::newtype_payload(&variant.fields) else {
                             return datatype(
                                 s,
                                 exporter,
@@ -1329,7 +1436,7 @@ fn map_key_datatype(
                                 false,
                                 type_render_stack,
                             );
-                        }
+                        };
                         map_key_datatype(
                             &mut rendered,
                             exporter,
@@ -1339,18 +1446,6 @@ fn map_key_datatype(
                             generics,
                             type_render_stack,
                         )?;
-                    }
-                    Fields::Named(_) => {
-                        return datatype(
-                            s,
-                            exporter,
-                            types,
-                            dt,
-                            location,
-                            generics,
-                            false,
-                            type_render_stack,
-                        );
                     }
                 }
                 variants.push(rendered);
@@ -1362,6 +1457,11 @@ fn map_key_datatype(
             }
         }
         DataType::Reference(Reference::Named(reference)) => {
+            if !matches!(reference.inner, NamedReferenceType::Inline { .. })
+                && let Some(declaration) = types.get(reference)
+            {
+                validate_declaration(exporter, declaration)?;
+            }
             crate::references::track_nr(reference);
             let ty = named_reference_ty(types, reference)?;
             let reference_generics = resolved_reference_generics(reference, generics)?;
@@ -1388,6 +1488,8 @@ fn map_key_datatype(
                     generics,
                     type_render_stack,
                 )?;
+            } else if exporter.type_annotations == TypeAnnotations::Explicit {
+                return Err(Error::UnboundGeneric(generic.clone()));
             } else {
                 s.push_str(&map_key_generic_name(generic.name()));
             }
@@ -1582,6 +1684,9 @@ fn struct_dt(
             }
         }
         Fields::Named(named) => {
+            let strict_object = st
+                .attributes
+                .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS);
             let all_fields = named
                 .fields
                 .iter()
@@ -1589,13 +1694,21 @@ fn struct_dt(
                 .collect::<Vec<_>>();
 
             if all_fields.is_empty() {
-                s.push_str("z.object({})");
+                s.push_str(if strict_object {
+                    "z.strictObject({})"
+                } else {
+                    "z.object({})"
+                });
                 return Ok(());
             }
 
             let non_flattened = all_fields.iter().collect::<Vec<_>>();
 
-            let mut schema = String::from("z.object({");
+            let mut schema = String::from(if strict_object {
+                "z.strictObject({"
+            } else {
+                "z.object({"
+            });
             for (name, field, ty) in &non_flattened {
                 let key = sanitise_key(name.as_ref());
                 write!(schema, "\n\t{key}: ")?;
@@ -1635,25 +1748,9 @@ fn object_field_keys(
     visiting: &mut HashSet<NamedReference>,
 ) -> Option<HashSet<String>> {
     match dt {
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Named(named) => Some(
-                named
-                    .fields
-                    .iter()
-                    .filter(|(_, field)| field.ty.is_some())
-                    .map(|(name, _)| name.to_string())
-                    .collect(),
-            ),
-            Fields::Unnamed(fields) => {
-                let mut live = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                let inner = live.next()?;
-                if live.next().is_some() {
-                    return None;
-                }
-                object_field_keys(inner, types, generics, visiting)
-            }
-            Fields::Unit => Some(HashSet::new()),
-        },
+        DataType::Struct(strct) => {
+            object_field_keys_for_fields(&strct.fields, types, generics, visiting)
+        }
         DataType::Intersection(parts) => {
             let mut keys = HashSet::new();
             for part in parts {
@@ -1684,7 +1781,7 @@ fn object_field_keys(
                 let reference_generics = resolved_reference_generics(reference, generics).ok()?;
                 object_field_keys(ty, types, &reference_generics, visiting)
             })();
-            visiting.remove(reference);
+            drop(visiting.take(reference));
             result
         }
         DataType::Generic(generic) => generics
@@ -1714,14 +1811,12 @@ fn object_field_keys_for_fields(
                 .map(|(name, _)| name.to_string())
                 .collect(),
         ),
-        Fields::Unnamed(unnamed) => {
-            let mut live = unnamed.fields.iter().filter_map(|field| field.ty.as_ref());
-            let inner = live.next()?;
-            if live.next().is_some() {
-                return None;
-            }
-            object_field_keys(inner, types, generics, visiting)
-        }
+        Fields::Unnamed(_) => object_field_keys(
+            map_keys::newtype_payload(fields)?,
+            types,
+            generics,
+            visiting,
+        ),
         Fields::Unit => Some(HashSet::new()),
     }
 }
@@ -1757,7 +1852,10 @@ fn enum_dt(
     let variants = entries
         .into_iter()
         .map(|(name, variant, keys)| -> Result<Option<String>, Error> {
-            let strict_object = variant.attributes.contains_key(STRICT_OBJECT_MARKER);
+            let strict_object = e
+                .attributes
+                .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
+                || variant.attributes.contains_key(STRICT_OBJECT_MARKER);
             let rendered = enum_variant_dt(
                 exporter,
                 types,
@@ -1968,8 +2066,21 @@ fn reference_dt(
     }
 }
 
-fn generic_dt(s: &mut String, g: &GenericReference) {
-    s.push_str(g.name());
+/// Checked declarations and references require the same fully concrete output.
+fn validate_declaration(exporter: &Zod, declaration: &NamedDataType) -> Result<(), Error> {
+    if exporter.type_annotations == TypeAnnotations::Explicit && !declaration.generics.is_empty() {
+        return Err(Error::UnsupportedGeneric(Box::new(declaration.clone())));
+    }
+    Ok(())
+}
+
+/// Preserve unresolved type parameters for inferred schema factories only.
+fn generic_dt(s: &mut String, exporter: &Zod, generic: &GenericReference) -> Result<(), Error> {
+    if exporter.type_annotations == TypeAnnotations::Explicit {
+        return Err(Error::UnboundGeneric(generic.clone()));
+    }
+    s.push_str(generic.name());
+    Ok(())
 }
 
 fn reference_opaque_dt(s: &mut String, r: &OpaqueReference) -> Result<(), Error> {
@@ -2004,8 +2115,7 @@ fn reference_named_dt(
 ) -> Result<(), Error> {
     let ndt = types
         .get(r)
-        .ok_or_else(|| Error::dangling_named_reference(format!("{r:?}")))?;
-
+        .ok_or_else(|| Error::dangling_named_reference(r.clone()))?;
     if matches!(r.inner, NamedReferenceType::Inline { .. }) {
         let ty = named_reference_ty(types, r)?;
         let reference_generics = named_reference_generics(r)?;
@@ -2021,6 +2131,7 @@ fn reference_named_dt(
         );
     }
 
+    validate_declaration(exporter, ndt)?;
     crate::references::track_nr(r);
 
     let schema_name = match exporter.layout {

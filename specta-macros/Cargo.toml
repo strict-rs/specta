@@ -1,7 +1,8 @@
 [package]
 name = "specta-macros"
 description = "Macros for specta. Don't use directly!"
-version = "2.0.0-rc.27"
+version = "3.0.0-rc.1"
+publish = ["strict"]
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -17,11 +18,11 @@ proc-macro = true
 [features]
 default = []
 # Retained as a no-op for compatibility: serde attribute lowering is now always performed by the
-# derive (see `specta-macros/src/type/mod.rs`). Enabling this feature no longer changes anything.
+# derive (see `specta-macros/src/type.rs`). Enabling this feature no longer changes anything.
 serde = []
 # These will be enabled by `specta` or `specta-util` automatically as required. They depend on certain exports of it so enabling them manually is not useful.
 DO_NOT_USE_collect = []
-DO_NOT_USE_function = ["syn/full"]
+DO_NOT_USE_function = ["syn/full", "dep:Inflector"]
 
 [lints]
 workspace = true
@@ -30,4 +31,9 @@ workspace = true
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true, default-features = false }
-Inflector = { workspace = true, default-features = false }
+Inflector = { workspace = true, default-features = false, optional = true }
+
+[dev-dependencies]
+strict-test-support.workspace = true
+syn = { workspace = true, features = ["extra-traits"] }
+thiserror.workspace = true

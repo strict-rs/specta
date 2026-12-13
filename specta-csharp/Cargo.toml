@@ -1,7 +1,8 @@
 [package]
 name = "specta-csharp"
 description = "Export your Rust types to C#"
-version = "0.0.5"
+version = "0.0.7"
+publish.workspace = true
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -9,7 +10,7 @@ repository = { workspace = true }
 documentation = "https://docs.rs/specta-csharp/latest/specta-csharp"
 keywords = ["specta", "csharp", "dotnet", "typesafe"]
 categories = ["development-tools::ffi"]
-readme = "../README.md"
+readme.workspace = true
 rust-version = { workspace = true }
 
 [package.metadata."docs.rs"]
@@ -19,12 +20,12 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive"] }
+specta-serde.workspace = true

@@ -2,23 +2,27 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::{Type, Types};
 
-// Global type store for collecting custom types to export.
-//
-// We intentionally store functions over a `Types` directly to ensure any internal panics aren't done in CTOR.
-#[allow(clippy::type_complexity)]
-static TYPES: OnceLock<Mutex<Vec<fn(&mut Types)>>> = OnceLock::new();
+/// A deferred type registration keeps type resolution out of global constructors.
+type Registration = fn(&mut Types);
+
+/// Registrations collected before the first export.
+static TYPES: OnceLock<Mutex<Vec<Registration>>> = OnceLock::new();
 
 /// Get the global type store containing all automatically collected types.
 ///
 /// All types with the [`Type`](macro@crate::Type) macro will automatically be registered here unless they have been explicitly disabled with `#[specta(collect = false)]`.
 ///
-/// Note that when enabling the `export` feature, you will not be able to enable the `unsafe_code` lint as [`small_ctor`] (which is used internally) is marked unsafe.
+/// The `collect` feature registers callbacks during startup. The callbacks build
+/// their type definitions when this function runs.
 ///
 /// # Example
 ///
-/// ```no_run
+/// Enable the `derive` and `collect` features to register types at startup.
+///
+/// ```
+/// # #[cfg(not(feature = "derive"))]
+/// # use specta_macros::Type;
 /// use specta::Type;
-/// use specta_typescript::Typescript;
 ///
 /// #[derive(Type)]
 /// pub struct User {
@@ -45,13 +49,14 @@ static TYPES: OnceLock<Mutex<Vec<fn(&mut Types)>>> = OnceLock::new();
 ///     latency_ms: u64,
 /// }
 ///
-/// fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     let output = Typescript::default().export(&specta::collect(), specta_serde::Format)?;
-///
-///     println!("{output}");
-///
-///     Ok(())
-/// }
+/// # fn main() -> Result<(), strict_test_support::PredicateFailure<specta::Types>> {
+/// let types = specta::collect();
+/// # strict_test_support::ensure_that(types, "collect public types and omit internal metrics", |types| {
+/// #     let names = types.into_unsorted_iter().map(|ty| ty.name.as_ref()).collect::<std::collections::BTreeSet<_>>();
+/// #     ["User", "Post", "Comment"].iter().all(|name| names.contains(*name))
+/// #         && !names.contains("InternalMetrics")
+/// # }).map(drop)
+/// # }
 /// ```
 pub fn collect() -> Types {
     let types = TYPES
@@ -76,9 +81,7 @@ pub mod internal {
             .get_or_init(Default::default)
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(|types| {
-                types.register_mut::<T>();
-            });
+            .push(Types::register_root::<T>);
     }
 
     // We expose this for the macros

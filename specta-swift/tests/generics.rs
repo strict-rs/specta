@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! A generic declaration has to constrain its parameters, otherwise its own
 //! `Codable` conformance does not hold and its variant wrapper structs refer to
 //! `T` without declaring it. `GenericStyle` picks where the bound goes: on the

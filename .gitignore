@@ -19,6 +19,7 @@ node_modules
 /bindings2.ts
 
 /tests/.temp
+/.runtime-fixtures/
 /tests/zod-typecheck/generated
 /tests/valibot-typecheck/generated
 /tests/typescript-typecheck/generated

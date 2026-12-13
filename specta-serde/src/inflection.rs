@@ -1,17 +1,8 @@
-//! This file has been directed copied from Serde (<https://github.com/serde-rs/serde/blob/master/serde_derive/src/internals/case.rs>).
-//! All code is licensed under the MIT & Apache license by it's original authors.
-//!
-//! We use this to ensure we maintain the exact same result as Serde in regards to renames.
-
-use self::RenameRule::*;
-use std::fmt::{self, Debug, Display};
+//! Field and variant renaming adapted from [Serde's casing rules](https://github.com/serde-rs/serde/blob/master/serde_derive/src/internals/case.rs), licensed by their original authors under MIT or Apache-2.0.
 
 /// The different possible ways to change case of fields in a struct, or variants in an enum.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum RenameRule {
-    /// Don't apply a default rename rule.
-    #[allow(dead_code)]
-    None,
+pub(super) enum RenameRule {
     /// Rename direct children to "lowercase" style.
     LowerCase,
     /// Rename direct children to "UPPERCASE" style.
@@ -33,62 +24,64 @@ pub enum RenameRule {
     ScreamingKebabCase,
 }
 
-static RENAME_RULES: &[(&str, RenameRule)] = &[
-    ("lowercase", LowerCase),
-    ("UPPERCASE", UpperCase),
-    ("PascalCase", PascalCase),
-    ("camelCase", CamelCase),
-    ("snake_case", SnakeCase),
-    ("SCREAMING_SNAKE_CASE", ScreamingSnakeCase),
-    ("kebab-case", KebabCase),
-    ("SCREAMING-KEBAB-CASE", ScreamingKebabCase),
-];
+/// Serde changes ASCII case only. An empty string or a multibyte first scalar
+/// has no initial ASCII letter to lowercase.
+fn lowercase_initial(mut name: String) -> String {
+    if let Some(initial) = name.get_mut(..1) {
+        initial.make_ascii_lowercase();
+    }
+    name
+}
 
 impl RenameRule {
-    /// Parse serde's `rename_all` / `rename_all_fields` rule string.
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(rename_all_str: &str) -> Result<Self, ParseError<'_>> {
-        for (name, rule) in RENAME_RULES {
-            if rename_all_str == *name {
-                return Ok(*rule);
-            }
-        }
-        Err(ParseError {
-            unknown: rename_all_str,
+    /// Recognize Serde's `rename_all` and `rename_all_fields` spellings.
+    pub(super) fn parse(rule: &str) -> Option<Self> {
+        Some(match rule {
+            "lowercase" => Self::LowerCase,
+            "UPPERCASE" => Self::UpperCase,
+            "PascalCase" => Self::PascalCase,
+            "camelCase" => Self::CamelCase,
+            "snake_case" => Self::SnakeCase,
+            "SCREAMING_SNAKE_CASE" => Self::ScreamingSnakeCase,
+            "kebab-case" => Self::KebabCase,
+            "SCREAMING-KEBAB-CASE" => Self::ScreamingKebabCase,
+            _ => return None,
         })
     }
 
     /// Apply a renaming rule to an enum variant, returning the version expected in the source.
-    pub fn apply_to_variant(self, variant: &str) -> String {
+    pub(super) fn apply_to_variant(self, variant: &str) -> String {
         match self {
-            None | PascalCase => variant.to_owned(),
-            LowerCase => variant.to_ascii_lowercase(),
-            UpperCase => variant.to_ascii_uppercase(),
-            CamelCase => variant[..1].to_ascii_lowercase() + &variant[1..],
-            SnakeCase => {
+            Self::PascalCase => variant.to_owned(),
+            Self::LowerCase => variant.to_ascii_lowercase(),
+            Self::UpperCase => variant.to_ascii_uppercase(),
+            Self::CamelCase => lowercase_initial(variant.to_owned()),
+            Self::SnakeCase => {
                 let mut snake = String::new();
-                for (i, ch) in variant.char_indices() {
-                    if i > 0 && ch.is_uppercase() {
+                for (offset, ch) in variant.char_indices() {
+                    if offset > 0 && ch.is_uppercase() {
                         snake.push('_');
                     }
                     snake.push(ch.to_ascii_lowercase());
                 }
                 snake
             }
-            ScreamingSnakeCase => SnakeCase.apply_to_variant(variant).to_ascii_uppercase(),
-            KebabCase => SnakeCase.apply_to_variant(variant).replace('_', "-"),
-            ScreamingKebabCase => ScreamingSnakeCase
+            Self::ScreamingSnakeCase => Self::SnakeCase
+                .apply_to_variant(variant)
+                .to_ascii_uppercase(),
+            Self::KebabCase => Self::SnakeCase.apply_to_variant(variant).replace('_', "-"),
+            Self::ScreamingKebabCase => Self::ScreamingSnakeCase
                 .apply_to_variant(variant)
                 .replace('_', "-"),
         }
     }
 
     /// Apply a renaming rule to a struct field, returning the version expected in the source.
-    pub fn apply_to_field(self, field: &str) -> String {
+    pub(super) fn apply_to_field(self, field: &str) -> String {
         match self {
-            None | LowerCase | SnakeCase => field.to_owned(),
-            UpperCase => field.to_ascii_uppercase(),
-            PascalCase => {
+            Self::LowerCase | Self::SnakeCase => field.to_owned(),
+            Self::UpperCase => field.to_ascii_uppercase(),
+            Self::PascalCase => {
                 let mut pascal = String::new();
                 let mut capitalize = true;
                 for ch in field.chars() {
@@ -103,41 +96,44 @@ impl RenameRule {
                 }
                 pascal
             }
-            CamelCase => {
-                let pascal = PascalCase.apply_to_field(field);
-                pascal[..1].to_ascii_lowercase() + &pascal[1..]
-            }
-            ScreamingSnakeCase => field.to_ascii_uppercase(),
-            KebabCase => field.replace('_', "-"),
-            ScreamingKebabCase => ScreamingSnakeCase.apply_to_field(field).replace('_', "-"),
-        }
-    }
-
-    /// Returns the `RenameRule` if it is not `None`, `rule_b` otherwise.
-    #[allow(dead_code)]
-    pub fn or(self, rule_b: Self) -> Self {
-        match self {
-            None => rule_b,
-            _ => self,
+            Self::CamelCase => lowercase_initial(Self::PascalCase.apply_to_field(field)),
+            Self::ScreamingSnakeCase => field.to_ascii_uppercase(),
+            Self::KebabCase => field.replace('_', "-"),
+            Self::ScreamingKebabCase => Self::ScreamingSnakeCase
+                .apply_to_field(field)
+                .replace('_', "-"),
         }
     }
 }
 
-pub struct ParseError<'a> {
-    unknown: &'a str,
-}
+#[cfg(test)]
+mod tests {
+    use super::RenameRule;
+    use strict_test_support::{ComparisonFailure, ensure_eq};
 
-impl Display for ParseError<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("unknown rename rule `rename_all = ")?;
-        Debug::fmt(self.unknown, f)?;
-        f.write_str("`, expected one of ")?;
-        for (i, (name, _rule)) in RENAME_RULES.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            Debug::fmt(name, f)?;
-        }
-        Ok(())
+    #[test]
+    fn camel_case_preserves_complete_scalars_and_empty_names()
+    -> Result<(), ComparisonFailure<[String; 6], [&'static str; 6]>> {
+        let rule = RenameRule::CamelCase;
+        ensure_eq(
+            [
+                rule.apply_to_field("user_id"),
+                rule.apply_to_field("__"),
+                rule.apply_to_field("\u{e9}tat_actuel"),
+                rule.apply_to_variant("UserId"),
+                rule.apply_to_variant(""),
+                rule.apply_to_variant("\u{c9}tatActuel"),
+            ],
+            [
+                "userId",
+                "",
+                "\u{e9}tatActuel",
+                "userId",
+                "",
+                "\u{c9}tatActuel",
+            ],
+            "only an initial ASCII letter changes case",
+        )
+        .map(drop)
     }
 }

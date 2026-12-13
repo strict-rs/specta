@@ -15,34 +15,34 @@ use crate::typescript::phase_collections;
 mod jsdoc_export_to_files_runtime_imports_types {
     use super::*;
 
-    pub mod three {
+    pub(super) mod three {
         use super::*;
 
         #[derive(Type)]
         #[specta(collect = false)]
-        pub struct Three {
+        pub(crate) struct Three {
             pub active: bool,
         }
     }
 
-    pub mod two {
+    pub(super) mod two {
         use super::*;
 
         #[derive(Type)]
         #[specta(collect = false)]
-        pub struct Two {
+        pub(crate) struct Two {
             pub value: String,
         }
     }
 
-    pub mod one {
+    pub(super) mod one {
         use super::*;
 
         #[derive(Type)]
         #[specta(collect = false)]
-        pub struct One {
-            pub two: super::two::Two,
-            pub three: super::three::Three,
+        pub(crate) struct One {
+            pub two: two::Two,
+            pub three: three::Three,
         }
     }
 }
@@ -247,18 +247,6 @@ fn jsdoc_export_bigint_errors() {
         }
     }
 
-    macro_rules! for_bigint_types {
-        (T -> $s:expr) => {{
-            for_bigint_types!(usize, isize, i64, u64, i128, u128; $s);
-        }};
-        ($($i:ty),+; $s:expr) => {{
-            $({
-                type T = $i;
-                $s(stringify!($i));
-            })*
-        }};
-    }
-
     #[derive(Type)]
     #[specta(collect = false)]
     struct StructWithSystemTime {
@@ -322,43 +310,39 @@ fn jsdoc_export_bigint_errors() {
         assert_bigint_error::<T>(&mut failures, name);
     });
 
-    for (name, assert) in [
+    let checks: &[(&str, crate::BigIntCheck)] = &[
         (
             "StructWithSystemTime",
-            assert_bigint_error::<StructWithSystemTime> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithSystemTime>,
         ),
         (
             "StructWithDuration",
-            assert_bigint_error::<StructWithDuration> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithDuration>,
         ),
-        (
-            "StructWithBigInt",
-            assert_bigint_error::<StructWithBigInt> as fn(&mut Vec<String>, &str),
-        ),
+        ("StructWithBigInt", assert_bigint_error::<StructWithBigInt>),
         (
             "StructWithStructWithBigInt",
-            assert_bigint_error::<StructWithStructWithBigInt> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithStructWithBigInt>,
         ),
         (
             "StructWithStructWithStructWithBigInt",
-            assert_bigint_error::<StructWithStructWithStructWithBigInt>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithStructWithStructWithBigInt>,
         ),
         (
             "StructWithOptionWithStructWithBigInt",
-            assert_bigint_error::<StructWithOptionWithStructWithBigInt>
-                as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<StructWithOptionWithStructWithBigInt>,
         ),
         (
             "EnumWithStructWithStructWithBigInt",
-            assert_bigint_error::<EnumWithStructWithStructWithBigInt> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<EnumWithStructWithStructWithBigInt>,
         ),
         (
             "EnumWithInlineStructWithBigInt",
-            assert_bigint_error::<EnumWithInlineStructWithBigInt> as fn(&mut Vec<String>, &str),
+            assert_bigint_error::<EnumWithInlineStructWithBigInt>,
         ),
-    ] {
-        assert(&mut failures, name);
+    ];
+    for &(name, check) in checks {
+        check(&mut failures, name);
     }
 
     assert_inline_bigint_error::<SystemTime>(&mut failures, "SystemTime");

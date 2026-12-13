@@ -1,3 +1,5 @@
+//! Map unit and data-carrying Rust variants to ReScript.
+
 use specta::{Type, Types};
 
 /// Example showcasing ReScript's enum/variant representation.
@@ -12,7 +14,7 @@ use specta::{Type, Types};
 
 /// All unit variants -> `[ #Active | #Inactive | #Suspended ]`
 /// Perfect for string-like status types.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Status {
     Active,
     Inactive,
@@ -20,7 +22,7 @@ enum Status {
 }
 
 /// HTTP methods
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum HttpMethod {
     Get,
     Post,
@@ -32,7 +34,7 @@ enum HttpMethod {
 }
 
 /// Log levels
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum LogLevel {
     Trace,
     Debug,
@@ -45,7 +47,7 @@ enum LogLevel {
 // ── Regular variants (data-carrying) ────────────────────────────────────────
 
 /// Single unnamed field variants
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Notification {
     Email(String),
     Sms(String),
@@ -53,14 +55,14 @@ enum Notification {
 }
 
 /// Multi-field tuple variants
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Coordinate {
     TwoD(f64, f64),
     ThreeD(f64, f64, f64),
 }
 
 /// Named-field variants generate auxiliary record types
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Shape {
     /// Unit variant — no data
     None,
@@ -73,7 +75,7 @@ enum Shape {
 }
 
 /// Mixed enum: unit + data variants
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum ApiError {
     /// Simple variant — no payload
     NotFound,
@@ -90,13 +92,13 @@ enum ApiError {
 }
 
 /// Referencing other types in variants
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct Point {
     x: f64,
     y: f64,
 }
 
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum DrawCommand {
     MoveTo(Point),
     LineTo(Point),
@@ -108,7 +110,8 @@ enum DrawCommand {
     Close,
 }
 
-pub fn types() -> Types {
+/// Build the named declarations shared by the executable and its export test.
+fn types() -> Types {
     Types::default()
         .register::<Status>()
         .register::<HttpMethod>()
@@ -121,30 +124,34 @@ pub fn types() -> Types {
         .register::<DrawCommand>()
 }
 
-#[cfg(not(test))]
-fn main() {
-    use specta_rescript::ReScript;
+#[cfg(test)]
+mod tests;
 
+/// The generated declarations checked by the ReScript compiler.
+const OUTPUT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/generated/Variants.res"
+);
+
+/// Use the same exporter for generation and comparison.
+fn exporter() -> specta_rescript::ReScript {
+    specta_rescript::ReScript::default().without_serde()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<(), specta_rescript::Error> {
     println!("Variants Example - Enum patterns in ReScript");
     println!("{}", "=".repeat(60));
 
     let types = types();
 
-    let rescript = ReScript::default().without_serde();
-    let output = rescript.export(&types).unwrap();
+    let rescript = exporter();
+    let output = rescript.export(&types)?;
 
     println!("Generated ReScript code:\n");
     println!("{}", output);
 
-    rescript
-        .export_to(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/generated/Variants.res"
-            ),
-            &types,
-        )
-        .unwrap();
+    rescript.export_to(OUTPUT, &types)?;
     println!("Variants exported to Variants.res");
 
     println!("\nKey Features Demonstrated:");
@@ -154,4 +161,5 @@ fn main() {
     println!("• Named-field variants -> auxiliary record types + VariantName(recordType)");
     println!("• Mixed enums -> regular variants throughout");
     println!("• References to other named types in variants");
+    Ok(())
 }

@@ -11,9 +11,9 @@ use specta::{
         NamedReference, NamedReferenceType, Primitive, Reference, Struct, Tuple, Variant,
     },
     markers::{
-        ENUM_OTHER_VARIANT_MARKER, ENUM_REPR_REWRITTEN_MARKER, FLATTENED_PAYLOAD_MARKER,
-        SERDE_CONTAINER_DENY_UNKNOWN_FIELDS, SERDE_CONTAINER_UNTAGGED, SERDE_VARIANT_UNTAGGED,
-        STRICT_OBJECT_MARKER,
+        ALIAS_UNION_MARKER, ENUM_OTHER_VARIANT_MARKER, ENUM_REPR_REWRITTEN_MARKER,
+        FLATTENED_PAYLOAD_MARKER, SERDE_CONTAINER_DENY_UNKNOWN_FIELDS, SERDE_CONTAINER_UNTAGGED,
+        SERDE_VARIANT_UNTAGGED, STRICT_OBJECT_MARKER,
     },
 };
 
@@ -136,7 +136,8 @@ impl<'a> Renderer<'a> {
                 });
             }
         } else {
-            self.definition_sources.insert(key.clone(), source.clone());
+            self.definition_sources
+                .extend([(key.clone(), source.clone())]);
         }
 
         if self.definitions.contains_key(&key) || self.in_progress.contains(&key) {
@@ -158,15 +159,15 @@ impl<'a> Renderer<'a> {
         }
 
         let Some(ty) = &ndt.ty else {
-            self.definitions.insert(key, Value::Object(Map::new()));
+            self.definitions.extend([(key, Value::Object(Map::new()))]);
             return Ok(());
         };
 
         self.in_progress.push(key.clone());
         self.in_progress_types.push(source);
         let schema = self.render_datatype(ty, &generics, path, 0);
-        self.in_progress_types.pop();
-        self.in_progress.pop();
+        drop(self.in_progress_types.pop());
+        drop(self.in_progress.pop());
         let mut schema = schema?;
         self.apply_metadata(
             &mut schema,
@@ -174,7 +175,7 @@ impl<'a> Renderer<'a> {
             &ndt.docs,
             ndt.deprecated.as_ref(),
         );
-        self.definitions.insert(key, schema);
+        self.definitions.extend([(key, schema)]);
         Ok(())
     }
 
@@ -227,7 +228,15 @@ impl<'a> Renderer<'a> {
 
         let parts = types
             .iter()
-            .map(|ty| self.render_datatype_for_intersection(ty, generics, path, depth + 1))
+            .map(|ty| {
+                self.render_datatype_for_intersection(
+                    ty,
+                    generics,
+                    path,
+                    depth + 1,
+                    types.len() > 1,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let deny =
@@ -237,10 +246,10 @@ impl<'a> Renderer<'a> {
         }
 
         let mut schema = Map::new();
-        schema.insert("allOf".to_string(), Value::Array(parts));
+        schema.extend([("allOf".to_string(), Value::Array(parts))]);
         if deny {
             if self.schema_version.supports_unevaluated_properties() {
-                schema.insert("unevaluatedProperties".to_string(), Value::Bool(false));
+                schema.extend([("unevaluatedProperties".to_string(), Value::Bool(false))]);
             } else {
                 let mut properties = BTreeSet::new();
                 let mut saw_object = false;
@@ -256,7 +265,7 @@ impl<'a> Renderer<'a> {
                     });
                 }
                 if saw_object {
-                    schema.insert(
+                    schema.extend([(
                         "properties".to_string(),
                         Value::Object(
                             properties
@@ -264,8 +273,8 @@ impl<'a> Renderer<'a> {
                                 .map(|property| (property, Value::Bool(true)))
                                 .collect(),
                         ),
-                    );
-                    schema.insert("additionalProperties".to_string(), Value::Bool(false));
+                    )]);
+                    schema.extend([("additionalProperties".to_string(), Value::Bool(false))]);
                 }
             }
         }
@@ -289,6 +298,12 @@ impl<'a> Renderer<'a> {
                         .attributes
                         .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
             }
+            DataType::Enum(group) => {
+                group.attributes.contains_key(ALIAS_UNION_MARKER)
+                    && group
+                        .attributes
+                        .contains_key(SERDE_CONTAINER_DENY_UNKNOWN_FIELDS)
+            }
             DataType::Intersection(types) => self.intersection_denies_unknown_fields(types),
             _ => false,
         })
@@ -300,10 +315,41 @@ impl<'a> Renderer<'a> {
         generics: &Generics,
         path: &str,
         depth: usize,
+        has_siblings: bool,
     ) -> Result<Value, Error> {
         match dt {
             DataType::Struct(strct) => {
                 self.render_fields(&strct.fields, generics, path, depth, false)
+            }
+            DataType::Enum(group)
+                if has_siblings && group.attributes.contains_key(ALIAS_UNION_MARKER) =>
+            {
+                // Each spelling owns only one field. Close the combined object after
+                // all groups have contributed their keys. An optional field can be
+                // absent from every spelling, so several alternatives can match.
+                let mut spellings = Vec::with_capacity(group.variants.len());
+                for (_, variant) in group.variants.iter().filter(|(_, variant)| !variant.skip) {
+                    let Fields::Unnamed(fields) = &variant.fields else {
+                        return self.render_enum(group, generics, path, depth);
+                    };
+                    let [field] = fields.fields.as_slice() else {
+                        return self.render_enum(group, generics, path, depth);
+                    };
+                    let Some(DataType::Struct(spelling)) = &field.ty else {
+                        return self.render_enum(group, generics, path, depth);
+                    };
+                    spellings.push(self.render_fields(
+                        &spelling.fields,
+                        generics,
+                        path,
+                        depth,
+                        false,
+                    )?);
+                }
+                if spellings.is_empty() {
+                    return Ok(Value::Bool(false));
+                }
+                Ok(object([("anyOf", Value::Array(spellings))]))
             }
             DataType::Reference(Reference::Named(reference)) => match &reference.inner {
                 NamedReferenceType::Reference {
@@ -404,7 +450,7 @@ impl<'a> Renderer<'a> {
             && object.get("type").and_then(Value::as_str) == Some("string")
             && !object.contains_key("format")
         {
-            object.insert("format".to_string(), string(format));
+            object.extend([("format".to_string(), string(format))]);
         }
     }
 
@@ -416,19 +462,19 @@ impl<'a> Renderer<'a> {
     ) -> Generics {
         let mut generics = Generics::new();
         for (generic, ty) in reference_generics {
-            generics.insert(
+            generics.extend([(
                 generic.name().clone(),
                 substitute_generics(ty, parent_generics),
-            );
+            )]);
         }
         for generic in ndt.generics.iter() {
             if !generics.contains_key(&generic.name)
                 && let Some(default) = &generic.default
             {
-                generics.insert(
+                generics.extend([(
                     generic.name.clone(),
                     substitute_generics(default, &generics),
-                );
+                )]);
             }
         }
 
@@ -448,17 +494,17 @@ impl<'a> Renderer<'a> {
         depth: usize,
     ) -> Result<Value, Error> {
         let mut schema = Map::new();
-        schema.insert("type".to_string(), string("array"));
-        schema.insert(
+        schema.extend([("type".to_string(), string("array"))]);
+        schema.extend([(
             "items".to_string(),
             self.render_datatype(&list.ty, generics, path, depth + 1)?,
-        );
+        )]);
         if let Some(length) = list.length {
-            schema.insert("minItems".to_string(), number(length));
-            schema.insert("maxItems".to_string(), number(length));
+            schema.extend([("minItems".to_string(), number(length))]);
+            schema.extend([("maxItems".to_string(), number(length))]);
         }
         if list.unique {
-            schema.insert("uniqueItems".to_string(), Value::Bool(true));
+            schema.extend([("uniqueItems".to_string(), Value::Bool(true))]);
         }
         Ok(Value::Object(schema))
     }
@@ -478,15 +524,15 @@ impl<'a> Renderer<'a> {
         }
 
         let mut schema = Map::new();
-        schema.insert("type".to_string(), string("object"));
-        schema.insert(
+        schema.extend([("type".to_string(), string("object"))]);
+        schema.extend([(
             "additionalProperties".to_string(),
             self.render_datatype(map.value_ty(), generics, path, depth + 1)?,
-        );
+        )]);
         if let Some(property_names) =
             self.map_key_schema(map.key_ty(), generics, path, depth + 1)?
         {
-            schema.insert("propertyNames".to_string(), property_names);
+            schema.extend([("propertyNames".to_string(), property_names)]);
         }
 
         Ok(Value::Object(schema))
@@ -498,7 +544,7 @@ impl<'a> Renderer<'a> {
         }
 
         match dt {
-            DataType::Primitive(Primitive::f16 | Primitive::f128) => false,
+            DataType::Primitive(Primitive::F16 | Primitive::F128) => false,
             DataType::Primitive(_) => true,
             DataType::Generic(generic) => generics
                 .get(generic.name())
@@ -566,52 +612,52 @@ impl<'a> Renderer<'a> {
         depth: usize,
     ) -> Result<Option<Value>, Error> {
         Ok(match dt {
-            DataType::Primitive(Primitive::char) => Some(self.primitive_schema(&Primitive::char)),
-            DataType::Primitive(Primitive::str) => None,
-            DataType::Primitive(Primitive::bool) => Some(object([(
+            DataType::Primitive(Primitive::Char) => Some(self.primitive_schema(&Primitive::Char)),
+            DataType::Primitive(Primitive::Str) => None,
+            DataType::Primitive(Primitive::Bool) => Some(object([(
                 "enum",
                 Value::Array(vec![string("false"), string("true")]),
             )])),
-            DataType::Primitive(Primitive::i8) => Some(pattern_schema(
+            DataType::Primitive(Primitive::I8) => Some(pattern_schema(
                 &signed_integer_key_pattern(i8::MIN.unsigned_abs().into(), i8::MAX as u128),
             )),
-            DataType::Primitive(Primitive::i16) => Some(pattern_schema(
+            DataType::Primitive(Primitive::I16) => Some(pattern_schema(
                 &signed_integer_key_pattern(i16::MIN.unsigned_abs().into(), i16::MAX as u128),
             )),
-            DataType::Primitive(Primitive::i32) => Some(pattern_schema(
+            DataType::Primitive(Primitive::I32) => Some(pattern_schema(
                 &signed_integer_key_pattern(i32::MIN.unsigned_abs().into(), i32::MAX as u128),
             )),
-            DataType::Primitive(Primitive::i64) => Some(pattern_schema(
+            DataType::Primitive(Primitive::I64) => Some(pattern_schema(
                 &signed_integer_key_pattern(i64::MIN.unsigned_abs().into(), i64::MAX as u128),
             )),
-            DataType::Primitive(Primitive::i128) => Some(pattern_schema(
+            DataType::Primitive(Primitive::I128) => Some(pattern_schema(
                 &signed_integer_key_pattern(i128::MIN.unsigned_abs(), i128::MAX as u128),
             )),
-            DataType::Primitive(Primitive::isize) => Some(pattern_schema(
+            DataType::Primitive(Primitive::Isize) => Some(pattern_schema(
                 &signed_integer_key_pattern(isize::MIN.unsigned_abs() as u128, isize::MAX as u128),
             )),
-            DataType::Primitive(Primitive::u8) => Some(pattern_schema(
+            DataType::Primitive(Primitive::U8) => Some(pattern_schema(
                 &unsigned_integer_key_pattern(u8::MAX.into()),
             )),
-            DataType::Primitive(Primitive::u16) => Some(pattern_schema(
+            DataType::Primitive(Primitive::U16) => Some(pattern_schema(
                 &unsigned_integer_key_pattern(u16::MAX.into()),
             )),
-            DataType::Primitive(Primitive::u32) => Some(pattern_schema(
+            DataType::Primitive(Primitive::U32) => Some(pattern_schema(
                 &unsigned_integer_key_pattern(u32::MAX.into()),
             )),
-            DataType::Primitive(Primitive::u64) => Some(pattern_schema(
+            DataType::Primitive(Primitive::U64) => Some(pattern_schema(
                 &unsigned_integer_key_pattern(u64::MAX.into()),
             )),
-            DataType::Primitive(Primitive::u128) => {
+            DataType::Primitive(Primitive::U128) => {
                 Some(pattern_schema(&unsigned_integer_key_pattern(u128::MAX)))
             }
-            DataType::Primitive(Primitive::usize) => Some(pattern_schema(
+            DataType::Primitive(Primitive::Usize) => Some(pattern_schema(
                 &unsigned_integer_key_pattern(usize::MAX as u128),
             )),
-            DataType::Primitive(Primitive::f32 | Primitive::f64) => Some(pattern_schema(
+            DataType::Primitive(Primitive::F32 | Primitive::F64) => Some(pattern_schema(
                 "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$",
             )),
-            DataType::Primitive(Primitive::f16 | Primitive::f128) => None,
+            DataType::Primitive(Primitive::F16 | Primitive::F128) => None,
             DataType::Generic(generic) => generics
                 .get(generic.name())
                 .filter(|ty| *ty != dt)
@@ -722,7 +768,7 @@ impl<'a> Renderer<'a> {
     /// objects open to match Serde's default of ignoring unknown fields, but an
     /// authored `#[serde(deny_unknown_fields)]` still closes the object because
     /// Serde itself rejects the extra keys.
-    fn deny_unknown_fields(&self, container_denies: bool) -> bool {
+    const fn deny_unknown_fields(&self, container_denies: bool) -> bool {
         container_denies || !self.allow_additional_properties
     }
 
@@ -779,13 +825,13 @@ impl<'a> Renderer<'a> {
                 }
 
                 let mut schema = Map::new();
-                schema.insert("type".to_string(), string("object"));
-                schema.insert("properties".to_string(), Value::Object(properties));
+                schema.extend([("type".to_string(), string("object"))]);
+                schema.extend([("properties".to_string(), Value::Object(properties))]);
                 if !required.is_empty() {
-                    schema.insert("required".to_string(), Value::Array(required));
+                    schema.extend([("required".to_string(), Value::Array(required))]);
                 }
                 if deny_unknown_fields {
-                    schema.insert("additionalProperties".to_string(), Value::Bool(false));
+                    schema.extend([("additionalProperties".to_string(), Value::Bool(false))]);
                 }
                 Ok(Value::Object(schema))
             }
@@ -864,18 +910,18 @@ impl<'a> Renderer<'a> {
 
     fn tuple_schema(&self, items: Vec<Value>, min_items: usize) -> Value {
         let mut schema = Map::new();
-        schema.insert("type".to_string(), string("array"));
+        schema.extend([("type".to_string(), string("array"))]);
         if items.is_empty() {
-            schema.insert("items".to_string(), Value::Bool(false));
+            schema.extend([("items".to_string(), Value::Bool(false))]);
         } else if self.schema_version.uses_prefix_items() {
-            schema.insert("prefixItems".to_string(), Value::Array(items.clone()));
-            schema.insert("items".to_string(), Value::Bool(false));
+            schema.extend([("prefixItems".to_string(), Value::Array(items.clone()))]);
+            schema.extend([("items".to_string(), Value::Bool(false))]);
         } else {
-            schema.insert("items".to_string(), Value::Array(items.clone()));
-            schema.insert("additionalItems".to_string(), Value::Bool(false));
+            schema.extend([("items".to_string(), Value::Array(items.clone()))]);
+            schema.extend([("additionalItems".to_string(), Value::Bool(false))]);
         }
-        schema.insert("minItems".to_string(), number(min_items));
-        schema.insert("maxItems".to_string(), number(items.len()));
+        schema.extend([("minItems".to_string(), number(min_items))]);
+        schema.extend([("maxItems".to_string(), number(items.len()))]);
         Value::Object(schema)
     }
 
@@ -1058,7 +1104,7 @@ impl<'a> Renderer<'a> {
     /// via [`STRICT_OBJECT_MARKER`].
     fn external_variant_schema(&self, name: &str, payload: Value) -> Value {
         let mut properties = Map::new();
-        properties.insert(name.to_string(), payload);
+        properties.extend([(name.to_string(), payload)]);
         object([
             ("type", string("object")),
             ("required", Value::Array(vec![string(name)])),
@@ -1090,14 +1136,14 @@ impl<'a> Renderer<'a> {
             && (title.is_some() || !docs.is_empty() || deprecated.is_some())
         {
             let reference = std::mem::take(schema);
-            schema.insert(
+            schema.extend([(
                 "allOf".to_string(),
                 Value::Array(vec![Value::Object(reference)]),
-            );
+            )]);
         }
 
         if let Some(title) = title {
-            schema.insert("title".to_string(), string(title));
+            schema.extend([("title".to_string(), string(title))]);
         }
         let description = metadata_description(docs, deprecated);
         if !description.is_empty() {
@@ -1108,10 +1154,10 @@ impl<'a> Renderer<'a> {
                 .map_or(description.clone(), |existing| {
                     format!("{description}\n\n{existing}")
                 });
-            schema.insert("description".to_string(), string(description));
+            schema.extend([("description".to_string(), string(description))]);
         }
         if deprecated.is_some() {
-            schema.insert("deprecated".to_string(), Value::Bool(true));
+            schema.extend([("deprecated".to_string(), Value::Bool(true))]);
         }
     }
 
@@ -1150,7 +1196,7 @@ impl<'a> Renderer<'a> {
 
     fn datatype_key(&self, dt: &DataType) -> String {
         match dt {
-            DataType::Primitive(primitive) => format!("{primitive:?}"),
+            DataType::Primitive(primitive) => primitive.to_string(),
             DataType::Generic(generic) => generic.name().to_string(),
             DataType::List(list) => format!("Array_{}", self.datatype_key(&list.ty)),
             DataType::Map(map) => format!(
@@ -1254,7 +1300,7 @@ fn substitute_generics_mut(
             substitute_generics_mut(dt, generics, active);
         }
         if inserted {
-            active.remove(&name);
+            drop(active.take(&name));
         }
         return;
     }
@@ -1327,10 +1373,10 @@ fn default_generics(ndt: &NamedDataType) -> Generics {
     let mut generics = Generics::new();
     for generic in ndt.generics.iter() {
         if let Some(default) = &generic.default {
-            generics.insert(
+            generics.extend([(
                 generic.name.clone(),
                 substitute_generics(default, &generics),
-            );
+            )]);
         }
     }
     generics
@@ -1345,7 +1391,7 @@ impl Renderer<'_> {
             && let Some(format) = number_format(primitive)
             && let Value::Object(object) = &mut schema
         {
-            object.insert("format".to_string(), string(format));
+            object.extend([("format".to_string(), string(format))]);
         }
         schema
     }
@@ -1356,62 +1402,62 @@ impl Renderer<'_> {
 /// by the OpenAPI convention; the bounds state the exact range), and
 /// `float`/`double` for the IEEE 754 sizes. Widths OpenAPI has no name for
 /// get none.
-fn number_format(primitive: &Primitive) -> Option<&'static str> {
+const fn number_format(primitive: &Primitive) -> Option<&'static str> {
     match primitive {
-        Primitive::i8 | Primitive::i16 | Primitive::i32 | Primitive::u8 | Primitive::u16 => {
+        Primitive::I8 | Primitive::I16 | Primitive::I32 | Primitive::U8 | Primitive::U16 => {
             Some("int32")
         }
-        Primitive::i64 | Primitive::isize | Primitive::u32 | Primitive::u64 | Primitive::usize => {
+        Primitive::I64 | Primitive::Isize | Primitive::U32 | Primitive::U64 | Primitive::Usize => {
             Some("int64")
         }
-        Primitive::f32 => Some("float"),
-        Primitive::f64 => Some("double"),
+        Primitive::F32 => Some("float"),
+        Primitive::F64 => Some("double"),
         _ => None,
     }
 }
 
 fn primitive_schema(primitive: &Primitive) -> Value {
     match primitive {
-        Primitive::bool => object([("type", string("boolean"))]),
-        Primitive::str => object([("type", string("string"))]),
-        Primitive::char => object([
+        Primitive::Bool => object([("type", string("boolean"))]),
+        Primitive::Str => object([("type", string("string"))]),
+        Primitive::Char => object([
             ("type", string("string")),
             ("minLength", number(1)),
             ("maxLength", number(1)),
         ]),
-        Primitive::i8 => integer(Some(i8::MIN.into()), Some(i8::MAX.into())),
-        Primitive::i16 => integer(Some(i16::MIN.into()), Some(i16::MAX.into())),
-        Primitive::i32 => integer(Some(i32::MIN.into()), Some(i32::MAX.into())),
-        Primitive::i64 => integer(Some(i64::MIN.into()), Some(i64::MAX.into())),
-        Primitive::i128 => integer(None, None),
-        Primitive::isize => integer(Some(isize::MIN.into()), Some(isize::MAX.into())),
-        Primitive::u8 => integer(Some(0.into()), Some(u8::MAX.into())),
-        Primitive::u16 => integer(Some(0.into()), Some(u16::MAX.into())),
-        Primitive::u32 => integer(Some(0.into()), Some(u32::MAX.into())),
-        Primitive::u64 => integer(Some(0.into()), Some(u64::MAX.into())),
-        Primitive::u128 => integer(Some(0.into()), None),
-        Primitive::usize => integer(Some(0.into()), Some(usize::MAX.into())),
-        Primitive::f16 | Primitive::f32 | Primitive::f64 | Primitive::f128 => number_schema(None),
+        Primitive::I8 => integer(Some(i8::MIN.into()), Some(i8::MAX.into())),
+        Primitive::I16 => integer(Some(i16::MIN.into()), Some(i16::MAX.into())),
+        Primitive::I32 => integer(Some(i32::MIN.into()), Some(i32::MAX.into())),
+        Primitive::I64 => integer(Some(i64::MIN.into()), Some(i64::MAX.into())),
+        Primitive::I128 => integer(None, None),
+        Primitive::Isize => integer(Some(isize::MIN.into()), Some(isize::MAX.into())),
+        Primitive::U8 => integer(Some(0.into()), Some(u8::MAX.into())),
+        Primitive::U16 => integer(Some(0.into()), Some(u16::MAX.into())),
+        Primitive::U32 => integer(Some(0.into()), Some(u32::MAX.into())),
+        Primitive::U64 => integer(Some(0.into()), Some(u64::MAX.into())),
+        Primitive::U128 => integer(Some(0.into()), None),
+        Primitive::Usize => integer(Some(0.into()), Some(usize::MAX.into())),
+        Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128 => number_schema(None),
     }
 }
 
 fn integer(minimum: Option<Number>, maximum: Option<Number>) -> Value {
     let mut schema = Map::new();
-    schema.insert("type".to_string(), string("integer"));
+    schema.extend([("type".to_string(), string("integer"))]);
     if let Some(minimum) = minimum {
-        schema.insert("minimum".to_string(), Value::Number(minimum));
+        schema.extend([("minimum".to_string(), Value::Number(minimum))]);
     }
     if let Some(maximum) = maximum {
-        schema.insert("maximum".to_string(), Value::Number(maximum));
+        schema.extend([("maximum".to_string(), Value::Number(maximum))]);
     }
     Value::Object(schema)
 }
 
 fn number_schema(format: Option<&str>) -> Value {
     let mut schema = Map::new();
-    schema.insert("type".to_string(), string("number"));
+    schema.extend([("type".to_string(), string("number"))]);
     if let Some(format) = format {
-        schema.insert("format".to_string(), string(format));
+        schema.extend([("format".to_string(), string(format))]);
     }
     Value::Object(schema)
 }
@@ -1560,12 +1606,12 @@ fn merge_object_intersection(parts: &[Value], deny_unknown_fields: bool) -> Opti
 
         for (name, property) in part.get("properties")?.as_object()? {
             if let Some(existing) = properties.remove(name) {
-                properties.insert(
+                properties.extend([(
                     name.clone(),
                     object([("allOf", Value::Array(vec![existing, property.clone()]))]),
-                );
+                )]);
             } else {
-                properties.insert(name.clone(), property.clone());
+                properties.extend([(name.clone(), property.clone())]);
             }
         }
 
@@ -1579,13 +1625,13 @@ fn merge_object_intersection(parts: &[Value], deny_unknown_fields: bool) -> Opti
     }
 
     let mut schema = Map::new();
-    schema.insert("type".to_string(), string("object"));
-    schema.insert("properties".to_string(), Value::Object(properties));
+    schema.extend([("type".to_string(), string("object"))]);
+    schema.extend([("properties".to_string(), Value::Object(properties))]);
     if !required.is_empty() {
-        schema.insert("required".to_string(), Value::Array(required));
+        schema.extend([("required".to_string(), Value::Array(required))]);
     }
     if deny_unknown_fields {
-        schema.insert("additionalProperties".to_string(), Value::Bool(false));
+        schema.extend([("additionalProperties".to_string(), Value::Bool(false))]);
     }
     Some(Value::Object(schema))
 }
@@ -1677,7 +1723,10 @@ fn collect_fixed_discriminants(
         return;
     };
     if let Some(value) = schema.get("const").and_then(Value::as_str) {
-        discriminants.entry(None).or_default().insert(value.into());
+        discriminants
+            .entry(None)
+            .or_default()
+            .extend([value.to_owned()]);
     }
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         for (name, property) in properties {
@@ -1685,7 +1734,7 @@ fn collect_fixed_discriminants(
                 discriminants
                     .entry(Some(name.clone()))
                     .or_default()
-                    .insert(value.into());
+                    .extend([value.to_owned()]);
             }
         }
     }
@@ -1709,7 +1758,7 @@ fn exclude_discriminants(
     if schema.get("type").and_then(Value::as_str) == Some("string")
         && let Some(values) = discriminants.get(&None)
     {
-        schema.insert("not".into(), enum_schema(values));
+        schema.extend([("not".into(), enum_schema(values))]);
     }
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         for (name, property) in properties {
@@ -1720,7 +1769,7 @@ fn exclude_discriminants(
                 continue;
             };
             if property.get("type").and_then(Value::as_str) == Some("string") {
-                property.insert("not".into(), enum_schema(values));
+                property.extend([("not".into(), enum_schema(values))]);
             }
         }
     }

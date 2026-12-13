@@ -109,6 +109,7 @@ impl Default for Kotlin {
 }
 
 impl Kotlin {
+    #[must_use]
     /// Creates an exporter with default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -126,44 +127,51 @@ impl Kotlin {
         self
     }
 
+    #[must_use]
     /// Removes the package declaration.
     pub fn without_package(mut self) -> Self {
         self.package = None;
         self
     }
 
+    #[must_use]
     /// Sets the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
+    #[must_use]
     /// Sets indentation.
-    pub fn indent(mut self, indent: IndentStyle) -> Self {
+    pub const fn indent(mut self, indent: IndentStyle) -> Self {
         self.indent = indent;
         self
     }
 
+    #[must_use]
     /// Sets identifier naming conversion.
-    pub fn naming(mut self, naming: NamingConvention) -> Self {
+    pub const fn naming(mut self, naming: NamingConvention) -> Self {
         self.naming = naming;
         self
     }
 
+    #[must_use]
     /// Enables or disables serialization annotations.
-    pub fn serialization(mut self, serialization: Serialization) -> Self {
+    pub const fn serialization(mut self, serialization: Serialization) -> Self {
         self.serialization = serialization;
         self
     }
 
+    #[must_use]
     /// Controls whether constructor properties are mutable.
-    pub fn mutable_properties(mut self, mutable: bool) -> Self {
+    pub const fn mutable_properties(mut self, mutable: bool) -> Self {
         self.mutable_properties = mutable;
         self
     }
 
+    #[must_use]
     /// Configures how unknown exporter-specific opaque references are rendered.
-    pub fn unknown_types(mut self, policy: UnknownType) -> Self {
+    pub const fn unknown_types(mut self, policy: UnknownType) -> Self {
         self.unknown_types = policy;
         self
     }
@@ -238,7 +246,7 @@ impl Kotlin {
             }
             let source =
                 render::render_file(self, types, Some(&format), render::Selection::RawOnly)?;
-            filenames.insert("Specta.kt".into());
+            filenames.extend(["Specta.kt".into()]);
             files.push(("Specta.kt".into(), source));
         }
 

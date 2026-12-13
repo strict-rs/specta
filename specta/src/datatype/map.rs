@@ -8,11 +8,13 @@ use super::DataType;
 pub struct Map(Box<(DataType, DataType)>);
 
 impl Map {
+    #[must_use]
     /// Create a new map with the given key and value types.
     pub fn new(key_ty: DataType, value_ty: DataType) -> Self {
         Self(Box::new((key_ty, value_ty)))
     }
 
+    #[must_use]
     /// The type of the map keys.
     pub fn key_ty(&self) -> &DataType {
         &self.0.0
@@ -28,6 +30,7 @@ impl Map {
         self.0.0 = key_ty;
     }
 
+    #[must_use]
     /// The type of the map values.
     pub fn value_ty(&self) -> &DataType {
         &self.0.1

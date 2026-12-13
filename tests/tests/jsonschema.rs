@@ -114,8 +114,8 @@ fn jsonschema_string_formats_are_opt_in() {
         at: chrono::DateTime<chrono::Utc>,
     }
 
-    let types = specta::Types::default().register::<Stamped>();
-    let plain = specta_jsonschema::JsonSchema::default()
+    let types = Types::default().register::<Stamped>();
+    let plain = JsonSchema::default()
         .export_value(&types, specta_serde::Format)
         .expect("plain export");
     assert!(
@@ -125,7 +125,7 @@ fn jsonschema_string_formats_are_opt_in() {
         "formats must not appear unless enabled"
     );
 
-    let formatted = specta_jsonschema::JsonSchema::default()
+    let formatted = JsonSchema::default()
         .string_formats(true)
         .export_value(&types, specta_serde::Format)
         .expect("formatted export");
@@ -411,10 +411,7 @@ fn jsonschema_deny_unknown_fields_closes_external_and_adjacent_payloads() {
     assert!(serde_json::from_value::<ExternalOpen>(external_extra.clone()).is_ok());
     assert!(serde_json::from_value::<AdjacentOpen>(adjacent_extra.clone()).is_ok());
 
-    for (phase, format) in [
-        ("unified", &specta_serde::Format as &dyn Format),
-        ("phases", &specta_serde::PhasesFormat as &dyn Format),
-    ] {
+    for (phase, format) in crate::SERDE_FORMATS {
         for (shape, name, json, closed) in [
             ("external deny", "ExternalDeny", &external_extra, true),
             ("adjacent deny", "AdjacentDeny", &adjacent_extra, true),
@@ -509,10 +506,7 @@ fn jsonschema_external_wrapper_is_always_strict_but_adjacent_is_not() {
     assert!(serde_json::from_value::<AdjacentOpen>(adjacent_extra_key.clone()).is_ok());
     assert!(serde_json::from_value::<AdjacentDeny>(adjacent_extra_key.clone()).is_err());
 
-    for (phase, format) in [
-        ("unified", &specta_serde::Format as &dyn Format),
-        ("phases", &specta_serde::PhasesFormat as &dyn Format),
-    ] {
+    for (phase, format) in crate::SERDE_FORMATS {
         for (shape, name, json, closed) in [
             ("external open", "ExternalOpen", &external_second_key, true),
             ("external deny", "ExternalDeny", &external_second_key, true),
@@ -578,10 +572,7 @@ fn jsonschema_newtype_and_inline_payloads_match_serde() {
     assert!(serde_json::from_value::<ExternalNewtypeDeny>(newtype_payload.clone()).is_ok());
     assert!(serde_json::from_value::<InlineHolder>(inline_payload.clone()).is_err());
 
-    for (phase, format) in [
-        ("unified", &specta_serde::Format as &dyn Format),
-        ("phases", &specta_serde::PhasesFormat as &dyn Format),
-    ] {
+    for (phase, format) in crate::SERDE_FORMATS {
         for (shape, name, json, closed) in [
             (
                 "external newtype",

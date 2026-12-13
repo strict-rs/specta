@@ -1,7 +1,9 @@
 [package]
 name = "specta-rescript"
+autoexamples = false
 description = "Export your Rust types to ReScript"
-version = "0.0.2"
+version = "0.0.4"
+publish.workspace = true
 authors = ["Rory Finnegan <rory@rofinn.dev>", "Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -20,43 +22,52 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive"] }
+specta-serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
+strict-test-support.workspace = true
 
 [[example]]
+test = true
 name = "rescript_simple_usage"
 path = "examples/simple_usage.rs"
 
 [[example]]
+test = true
 name = "rescript_basic_types"
 path = "examples/basic_types.rs"
 
 [[example]]
+test = true
 name = "rescript_variants"
 path = "examples/variants.rs"
 
 
 [[example]]
+test = true
 name = "rescript_result_types"
 path = "examples/result_types.rs"
 
 
 [[example]]
+test = true
 name = "rescript_generics"
 path = "examples/generics.rs"
 
 [[example]]
+test = true
 name = "rescript_comments_example"
 path = "examples/comments_example.rs"
 
 [[example]]
+test = true
 name = "rescript_comprehensive_demo"
 path = "examples/comprehensive_demo.rs"
 
 [[example]]
+test = true
 name = "rescript_recursive"
 path = "examples/recursive.rs"

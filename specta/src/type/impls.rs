@@ -6,30 +6,6 @@ use crate::{
     r#type::macros::*,
 };
 
-impl_primitives!(
-    i8 i16 i32 i64 i128 isize
-    u8 u16 u32 u64 u128 usize
-    f32 f64
-    bool char
-    str
-);
-
-#[cfg(is_nightly)]
-#[cfg_attr(docsrs, doc(cfg(is_nightly)))]
-impl Type for f16 {
-    fn definition(_: &mut Types) -> DataType {
-        DataType::Primitive(datatype::Primitive::f16)
-    }
-}
-
-#[cfg(is_nightly)]
-#[cfg_attr(docsrs, doc(cfg(is_nightly)))]
-impl Type for f128 {
-    fn definition(_: &mut Types) -> DataType {
-        DataType::Primitive(datatype::Primitive::f128)
-    }
-}
-
 // Technically we only support 12-tuples but the `T13` is required due to how the macro works
 impl_tuple!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13);
 
@@ -47,10 +23,7 @@ impl<T: Type> Type for PrimitiveSet<T> {
 pub(crate) struct PrimitiveMap<K, V>(PhantomData<K>, PhantomData<V>);
 impl<K: Type, V: Type> Type for PrimitiveMap<K, V> {
     fn definition(types: &mut Types) -> DataType {
-        DataType::Map(crate::datatype::Map::new(
-            types.define::<K>(),
-            types.define::<V>(),
-        ))
+        DataType::Map(datatype::Map::new(types.define::<K>(), types.define::<V>()))
     }
 }
 
@@ -220,11 +193,11 @@ const _: () = {
             datatype::Struct::named()
                 .field(
                     "secs_since_epoch",
-                    Field::new(<u64 as crate::Type>::definition(types)),
+                    Field::new(<u64 as Type>::definition(types)),
                 )
                 .field(
                     "nanos_since_epoch",
-                    Field::new(<u32 as crate::Type>::definition(types)),
+                    Field::new(<u32 as Type>::definition(types)),
                 )
                 .build()
         }
@@ -234,8 +207,8 @@ const _: () = {
     impl Type for BaseDuration {
         fn definition(types: &mut Types) -> DataType {
             datatype::Struct::named()
-                .field("secs", Field::new(<u64 as crate::Type>::definition(types)))
-                .field("nanos", Field::new(<u32 as crate::Type>::definition(types)))
+                .field("secs", Field::new(<u64 as Type>::definition(types)))
+                .field("nanos", Field::new(<u32 as Type>::definition(types)))
                 .build()
         }
     }

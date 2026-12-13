@@ -1,7 +1,8 @@
 [package]
 name = "specta-rust"
 description = "Export your Rust types to Rust"
-version = "0.0.2"
+version = "0.0.4"
+publish.workspace = true
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -9,7 +10,7 @@ repository = { workspace = true }
 documentation = "https://docs.rs/specta-rust/latest/specta-rust"
 keywords = ["specta", "rust", "types", "codegen"]
 categories = ["development-tools", "encoding"]
-readme = "../README.md"
+readme.workspace = true
 rust-version = { workspace = true }
 
 [package.metadata."docs.rs"]
@@ -19,9 +20,9 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta.workspace = true
 unicode-ident = { workspace = true }
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive"] }
+specta-serde.workspace = true

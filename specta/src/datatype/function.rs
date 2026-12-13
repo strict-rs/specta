@@ -27,23 +27,27 @@ pub struct Function {
 }
 
 impl Function {
+    #[must_use]
     /// Whether the function is async.
-    pub fn asyncness(&self) -> bool {
+    pub const fn asyncness(&self) -> bool {
         self.asyncness
     }
 
+    #[must_use]
     /// The function's name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    #[must_use]
     /// The name and type of each of the function's arguments.
     pub fn args(&self) -> &[(Cow<'static, str>, DataType)] {
         &self.args
     }
 
+    #[must_use]
     /// The return type of the function.
-    pub fn result(&self) -> Option<&DataType> {
+    pub const fn result(&self) -> Option<&DataType> {
         self.result.as_ref()
     }
 }

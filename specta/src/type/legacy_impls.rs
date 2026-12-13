@@ -5,7 +5,7 @@ use crate::{datatype::*, r#type::impls::*, r#type::macros::impl_ndt};
 // `String` requires `std` feature, while `str` does not.
 // We can't use `str` in a lot of places because it's not `Sized`, so this bridges that.
 #[allow(unused)]
-pub struct String;
+pub(super) struct String;
 impl Type for String {
     fn definition(types: &mut Types) -> DataType {
         str::definition(types)
@@ -179,19 +179,19 @@ const _: () = {
                     (
                         "f64".into(),
                         Variant::unnamed()
-                            .field(Field::new(DataType::Primitive(Primitive::f64)))
+                            .field(Field::new(DataType::Primitive(Primitive::F64)))
                             .build(),
                     ),
                     (
                         "i64".into(),
                         Variant::unnamed()
-                            .field(Field::new(DataType::Primitive(Primitive::i64)))
+                            .field(Field::new(DataType::Primitive(Primitive::I64)))
                             .build(),
                     ),
                     (
                         "u64".into(),
                         Variant::unnamed()
-                            .field(Field::new(DataType::Primitive(Primitive::u64)))
+                            .field(Field::new(DataType::Primitive(Primitive::U64)))
                             .build(),
                     ),
                 ],
@@ -280,19 +280,19 @@ const _: () = {
                     (
                         "f64".into(),
                         Variant::unnamed()
-                            .field(Field::new(DataType::Primitive(Primitive::f64)))
+                            .field(Field::new(DataType::Primitive(Primitive::F64)))
                             .build(),
                     ),
                     (
                         "i64".into(),
                         Variant::unnamed()
-                            .field(Field::new(DataType::Primitive(Primitive::i64)))
+                            .field(Field::new(DataType::Primitive(Primitive::I64)))
                             .build(),
                     ),
                     (
                         "u64".into(),
                         Variant::unnamed()
-                            .field(Field::new(DataType::Primitive(Primitive::u64)))
+                            .field(Field::new(DataType::Primitive(Primitive::U64)))
                             .build(),
                     ),
                 ],
@@ -483,7 +483,7 @@ const _: () = {
         bson::Document as PrimitiveMap<String, bson::Bson> = named;
         bson::Bson as Bson = named;
         bson::Utf8Lossy<T> as T = passthrough;
-        bson::RawBsonRef<'a,> as Bson = passthrough;
+        bson::RawBsonRef<'_,> as Bson = passthrough;
     );
 
     struct BsonObjectId;

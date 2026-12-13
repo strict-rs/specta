@@ -1,9 +1,11 @@
+//! Exercise field selection using only the dependencies exposed by Specta utilities.
+
 struct User {
     serde: String,
     specta: u32,
 }
 
-fn assert_selection_traits<T>(_: &T)
+const fn assert_selection_traits<T>(_: &T)
 where
     T: specta_util::__private::serde::Serialize + specta_util::__private::specta::Type,
 {

@@ -117,6 +117,7 @@ impl Transform {
         Self(Some(Arc::new(runtime)))
     }
 
+    #[must_use]
     /// Construct an identity runtime transform.
     ///
     /// This is useful when a rule only changes the exported TypeScript type, or
@@ -259,6 +260,7 @@ impl Default for Configuration {
 }
 
 impl Configuration {
+    #[must_use]
     /// Construct a [`Configuration`] without the default rules.
     ///
     /// Prefer [`Configuration::default`] when possible; the default
@@ -274,7 +276,7 @@ impl Configuration {
     /// Exposes the rules applies to this instance for manual manipulation.
     ///
     /// This could be used to filter the default rules if you want to exclude certain ones.
-    pub fn rules_mut(&mut self) -> &mut Vec<Rule> {
+    pub const fn rules_mut(&mut self) -> &mut Vec<Rule> {
         &mut self.rules
     }
 
@@ -327,6 +329,7 @@ impl Configuration {
         self
     }
 
+    #[must_use]
     /// Enable lossless support for large integer types (`BigInt`s).
     ///
     /// This remaps `usize`, `isize`, `u64`, `i64`, `u128`, and `i128` so they
@@ -335,7 +338,7 @@ impl Configuration {
     /// This is only safe if your serialization and deserialization layer can losslessly transmit `BigInt`s to the frontend.
     ///
     /// Refer to [specta-rs/specta#203](https://github.com/specta-rs/specta/issues/203) for implementation details.
-    pub fn enable_lossless_bigints(mut self) -> Self {
+    pub const fn enable_lossless_bigints(mut self) -> Self {
         if !self.lossless_bigint {
             self.lossless_bigint = true;
         }
@@ -343,13 +346,14 @@ impl Configuration {
         self
     }
 
+    #[must_use]
     /// Enable lossless float support.
     ///
     /// By enabling this, you assert that your runtime *must* preserve `NaN`,
     /// `Infinity`, and `-Infinity` values from JavaScript to Rust and we will flatten `number | null` into `number`.
     ///
     /// Refer to [specta-rs/specta#203](https://github.com/specta-rs/specta/issues/203) for implementation details.
-    pub fn enable_lossless_floats(mut self) -> Self {
+    pub const fn enable_lossless_floats(mut self) -> Self {
         if !self.lossless_floats {
             self.lossless_floats = true;
         }
@@ -357,6 +361,7 @@ impl Configuration {
         self
     }
 
+    #[must_use]
     /// Transform a [`Types`] collection using the configured rules.
     ///
     /// This rewrites registered named types so their exported TypeScript shapes
@@ -673,7 +678,7 @@ impl Configuration {
                             .apply_inner(walk, ty, js_ident)
                             .map(|(_, runtime)| (None, runtime));
                         walk.current = previous;
-                        walk.stack.pop();
+                        drop(walk.stack.pop());
                         result
                     }
                 }
@@ -1054,7 +1059,7 @@ impl Configuration {
         }
     }
 
-    fn has_builtin_remaps(&self) -> bool {
+    const fn has_builtin_remaps(&self) -> bool {
         self.lossless_bigint || self.lossless_floats
     }
 
@@ -1146,16 +1151,16 @@ fn registered_generics_changed(dt: &DataType, next_ty: &DataType) -> bool {
     source != remapped
 }
 
-fn is_lossless_bigint_primitive(dt: &DataType) -> bool {
+const fn is_lossless_bigint_primitive(dt: &DataType) -> bool {
     matches!(
         dt,
         DataType::Primitive(
-            Primitive::usize
-                | Primitive::isize
-                | Primitive::u64
-                | Primitive::i64
-                | Primitive::u128
-                | Primitive::i128
+            Primitive::Usize
+                | Primitive::Isize
+                | Primitive::U64
+                | Primitive::I64
+                | Primitive::U128
+                | Primitive::I128
         )
     )
 }
@@ -1278,18 +1283,18 @@ fn remap_primitive(
     if lossless_bigint
         && matches!(
             primitive,
-            Primitive::usize
-                | Primitive::isize
-                | Primitive::u64
-                | Primitive::i64
-                | Primitive::u128
-                | Primitive::i128
+            Primitive::Usize
+                | Primitive::Isize
+                | Primitive::U64
+                | Primitive::I64
+                | Primitive::U128
+                | Primitive::I128
         )
     {
         return Some(remap_bigint());
     }
 
-    if lossless_floats && matches!(primitive, Primitive::f16 | Primitive::f32 | Primitive::f64) {
+    if lossless_floats && matches!(primitive, Primitive::F16 | Primitive::F32 | Primitive::F64) {
         return Some(Reference::opaque(crate::opaque::Number).into());
     }
 
@@ -1297,7 +1302,7 @@ fn remap_primitive(
 }
 
 fn serialize_bigint() -> DataType {
-    crate::define("bigint | number").into()
+    define("bigint | number").into()
 }
 
 fn deserialize_bigint() -> DataType {
@@ -1583,26 +1588,26 @@ fn wire_shape(types: &Types, ty: &DataType, depth: usize) -> Option<UntaggedShap
 
 const WIRE_SHAPE_DEPTH: usize = 32;
 
-fn primitive_shape(primitive: &Primitive) -> UntaggedShape {
+const fn primitive_shape(primitive: &Primitive) -> UntaggedShape {
     match primitive {
-        Primitive::bool => UntaggedShape::Boolean,
-        Primitive::str | Primitive::char => UntaggedShape::String,
-        Primitive::i8
-        | Primitive::i16
-        | Primitive::i32
-        | Primitive::i64
-        | Primitive::i128
-        | Primitive::isize
-        | Primitive::u8
-        | Primitive::u16
-        | Primitive::u32
-        | Primitive::u64
-        | Primitive::u128
-        | Primitive::usize
-        | Primitive::f16
-        | Primitive::f32
-        | Primitive::f64
-        | Primitive::f128 => UntaggedShape::Number,
+        Primitive::Bool => UntaggedShape::Boolean,
+        Primitive::Str | Primitive::Char => UntaggedShape::String,
+        Primitive::I8
+        | Primitive::I16
+        | Primitive::I32
+        | Primitive::I64
+        | Primitive::I128
+        | Primitive::Isize
+        | Primitive::U8
+        | Primitive::U16
+        | Primitive::U32
+        | Primitive::U64
+        | Primitive::U128
+        | Primitive::Usize
+        | Primitive::F16
+        | Primitive::F32
+        | Primitive::F64
+        | Primitive::F128 => UntaggedShape::Number,
     }
 }
 

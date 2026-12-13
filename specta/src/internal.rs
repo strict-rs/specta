@@ -5,9 +5,6 @@
 //! DO NOT USE THEM! You have been warned!
 
 #[cfg(feature = "function")]
-pub use paste::paste;
-
-#[cfg(feature = "function")]
 mod functions {
     use std::borrow::Cow;
 

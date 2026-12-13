@@ -1,16 +1,17 @@
 [package]
 name = "specta"
 description = "Easily export your Rust types to other languages"
-version = "2.0.0-rc.27"
+version = "3.0.0-rc.1"
+publish = ["strict"]
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
-include = ["/src", "/examples", "/build.rs", "/LICENCE", "/README.md"]
+include = ["/src", "/build.rs", "/README.md"]
 repository = { workspace = true }
 documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
+readme.workspace = true
 rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
@@ -33,7 +34,7 @@ collect = ["dep:small_ctor", "specta-macros/DO_NOT_USE_collect"]
 
 #! Features
 ## Support for exporting the types of Rust functions.
-function = ["specta-macros?/DO_NOT_USE_function", "dep:paste"]
+function = ["specta-macros/DO_NOT_USE_function"]
 
 #! Compatibility
 ## Support for [serde-json](https://github.com/serde-rs/json)
@@ -110,11 +111,10 @@ workspace = true
 
 [dependencies]
 specta-macros = { workspace = true, optional = true }
-paste = { workspace = true, optional = true }
 small_ctor = { workspace = true, optional = true }
 
 # TODO: To be deprecated
-serde_json = { version = "1", optional = true, default-features = false, features = ["std"] }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 serde_yaml = { version = "0.9", optional = true, default-features = false, features = [] }
 toml = { version = "1.2", optional = true, default-features = false, features = ["serde"] }
 ulid = { version = "3", optional = true, default-features = false, features = [] }
@@ -153,5 +153,4 @@ geojson = { workspace = true, optional = true, default-features = false }
 rustc_version = { workspace = true }
 
 [dev-dependencies]
-specta-serde = { path = "../specta-serde" , version = "0.0.14" }
-specta-typescript = { path = "../specta-typescript" , version = "0.0.14" }
+strict-test-support.workspace = true

@@ -330,14 +330,15 @@ pub const ENUM_REPR_REWRITTEN_MARKER: &str = "specta_serde:enum_repr_rewritten";
 /// the enum was rewritten. The generated string-literal shape is otherwise
 /// indistinguishable from a genuine unit variant.
 ///
-/// Only read back by `specta-serde` itself; no exporter consults it.
+/// Exporters use this marker to apply closed-object validation across all
+/// spellings of the fields in an intersection.
 pub const HIDDEN_EXTERNAL_PAYLOAD_MARKER: &str = "specta_serde:hidden_external_payload";
 
 /// Marks a rewritten deserialize-only `#[serde(other)]` branch. It lets an
 /// exporter distinguish the widened catch-all from authored variant-level
 /// untagged branches with an equally broad string field.
 ///
-/// Written by `specta-serde`; read by `specta-jsonschema`.
+/// Written by `specta-serde` and read by `specta-jsonschema` and `specta-zod`.
 pub const ENUM_OTHER_VARIANT_MARKER: &str = "specta_serde:variant_other";
 
 /// Marks the synthetic present/absent union produced for optional flattened

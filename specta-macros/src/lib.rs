@@ -223,6 +223,24 @@ pub fn parse_type_from_lit(input: proc_macro::TokenStream) -> proc_macro::TokenS
     }
 }
 
+/// Resolve the wrapper emitted by the function attribute while retaining the
+/// original path and its concrete generic arguments for the function call.
+#[cfg(feature = "DO_NOT_USE_function")]
+#[doc(hidden)]
+#[proc_macro]
+pub fn function_datatype(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let function = parse_macro_input!(input as syn::Path);
+    let mut wrapper = function.clone();
+    let Some(segment) = wrapper.segments.last_mut() else {
+        return Error::new_spanned(function, "expected a function path")
+            .into_compile_error()
+            .into();
+    };
+    segment.ident = utils::format_fn_wrapper(&segment.ident);
+    segment.arguments = syn::PathArguments::None;
+    quote!(#wrapper!(@export_fn; #function)).into()
+}
+
 /// Prepares a function to have its types extracted using `specta::function::fn_datatype!`
 ///
 /// ## Example

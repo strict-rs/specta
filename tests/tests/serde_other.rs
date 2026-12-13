@@ -128,23 +128,23 @@ fn specta_skipped_external_payload_still_requires_phases_format() {
 }
 
 #[test]
-fn skipped_serde_other_does_not_require_phases() {
+fn skipped_serde_other_does_not_require_phases() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<SkippedOther>(),
             specta_serde::Format,
         )
-        .expect("a skipped fallback variant does not widen the wire shape");
+        .map(drop)
 }
 
 #[test]
-fn conversions_hide_serde_other() {
+fn conversions_hide_serde_other() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<ConvertedOther>(),
             specta_serde::Format,
         )
-        .expect("container conversions replace the declared enum tags");
+        .map(drop)
 }
 
 #[test]

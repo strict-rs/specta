@@ -111,6 +111,7 @@ impl Default for Swift {
 }
 
 impl Swift {
+    #[must_use]
     /// Create a new Swift exporter with default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -152,26 +153,30 @@ impl Swift {
         self
     }
 
+    #[must_use]
     /// Set the indentation style.
-    pub fn indent(mut self, style: IndentStyle) -> Self {
+    pub const fn indent(mut self, style: IndentStyle) -> Self {
         self.indent = style;
         self
     }
 
+    #[must_use]
     /// Set the naming convention.
-    pub fn naming(mut self, convention: NamingConvention) -> Self {
+    pub const fn naming(mut self, convention: NamingConvention) -> Self {
         self.naming = convention;
         self
     }
 
+    #[must_use]
     /// Set the generic type style.
-    pub fn generics(mut self, style: GenericStyle) -> Self {
+    pub const fn generics(mut self, style: GenericStyle) -> Self {
         self.generics = style;
         self
     }
 
+    #[must_use]
     /// Set the optional type style.
-    pub fn optionals(mut self, style: OptionalStyle) -> Self {
+    pub const fn optionals(mut self, style: OptionalStyle) -> Self {
         self.optionals = style;
         self
     }
@@ -202,6 +207,7 @@ impl Swift {
         self
     }
 
+    #[must_use]
     /// Generate a catch-all `unknown` case for tagged enums.
     ///
     /// A tagged enum's generated `Codable` normally throws when it meets a tag
@@ -210,7 +216,7 @@ impl Swift {
     /// keep decoding against a newer producer (and re-encode what it read
     /// unchanged). The `JSONValue` type the case refers to is emitted alongside
     /// the types when it is needed.
-    pub fn unknown_variants(mut self, enabled: bool) -> Self {
+    pub const fn unknown_variants(mut self, enabled: bool) -> Self {
         self.unknown_variants = enabled;
         self
     }
@@ -286,6 +292,7 @@ fn format_types<'a>(types: &'a Types, format: &'a dyn Format) -> Result<Cow<'a, 
 }
 
 impl NamingConvention {
+    #[must_use]
     /// Convert a string to the appropriate naming convention.
     pub fn convert(&self, name: &str) -> String {
         match self {
@@ -295,11 +302,13 @@ impl NamingConvention {
         }
     }
 
+    #[must_use]
     /// Convert a string to camelCase (for field names).
     pub fn convert_to_camel_case(&self, name: &str) -> String {
         self.to_camel_case(name)
     }
 
+    #[must_use]
     /// Convert a string to the appropriate naming convention for fields.
     pub fn convert_field(&self, name: &str) -> String {
         let converted = match self {
@@ -311,6 +320,7 @@ impl NamingConvention {
         escape_swift_keyword(&converted)
     }
 
+    #[must_use]
     /// Convert a string to the appropriate naming convention for enum cases.
     pub fn convert_enum_case(&self, name: &str) -> String {
         let converted = match self {

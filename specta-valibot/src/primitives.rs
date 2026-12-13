@@ -248,7 +248,7 @@ fn export_single_internal(
             let mut fn_group = Vec::new();
             let mut overload_group = vec![format!("{name}: {name}")];
             if let Some(default) = &generic.default {
-                first_default.get_or_insert(index);
+                first_default = first_default.or(Some(index));
                 let mut default_schema = String::new();
                 datatype(
                     &mut default_schema,
@@ -390,7 +390,7 @@ fn export_single_internal(
         Ok(())
     })();
 
-    type_render_stack.pop();
+    drop(type_render_stack.pop());
     result
 }
 
@@ -452,7 +452,7 @@ fn resolved_typescript_map_key_alias(
 
         Some(resolved)
     })();
-    visiting.remove(reference);
+    drop(visiting.take(reference));
     result
 }
 
@@ -597,7 +597,7 @@ fn contains_valibot_define(
                 };
                 stack.push(reference.clone());
                 let contains = contains_valibot_define(ty, types, &reference_generics, stack);
-                stack.pop();
+                drop(stack.pop());
                 contains
             }
             NamedReferenceType::Recursive(_) => false,
@@ -650,7 +650,7 @@ fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
                 {
                     collect(replacement, types, map_key, generics, stack, result);
                 } else if map_key {
-                    result.insert(generic.name().to_string());
+                    result.extend([generic.name().to_string()]);
                 }
             }
             DataType::List(list) => collect(&list.ty, types, map_key, generics, stack, result),
@@ -689,7 +689,7 @@ fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
                     };
                     stack.push(reference.clone());
                     collect(ty, types, map_key, &reference_generics, stack, result);
-                    stack.pop();
+                    drop(stack.pop());
                 }
                 NamedReferenceType::Recursive(_) => {}
             },
@@ -706,7 +706,7 @@ fn named_map_key_parameters(ndt: &NamedDataType, types: &Types) -> HashSet<Strin
         match dt {
             DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => {}
             DataType::Generic(generic) => {
-                result.insert(generic.name().to_string());
+                result.extend([generic.name().to_string()]);
             }
             DataType::List(list) => collect_generic_references(&list.ty, result),
             DataType::Map(map) => {
@@ -1326,27 +1326,37 @@ fn flattened_datatype(
 }
 
 fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
-    use Primitive::*;
-
     Ok(match p {
-        i8 => "v.pipe(v.number(), v.integer(), v.minValue(-128), v.maxValue(127))",
-        i16 => "v.pipe(v.number(), v.integer(), v.minValue(-32768), v.maxValue(32767))",
-        i32 => "v.pipe(v.number(), v.integer(), v.minValue(-2147483648), v.maxValue(2147483647))",
-        u8 => "v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(255))",
-        u16 => "v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(65535))",
-        u32 => "v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(4294967295))",
+        Primitive::I8 => "v.pipe(v.number(), v.integer(), v.minValue(-128), v.maxValue(127))",
+        Primitive::I16 => "v.pipe(v.number(), v.integer(), v.minValue(-32768), v.maxValue(32767))",
+        Primitive::I32 => {
+            "v.pipe(v.number(), v.integer(), v.minValue(-2147483648), v.maxValue(2147483647))"
+        }
+        Primitive::U8 => "v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(255))",
+        Primitive::U16 => "v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(65535))",
+        Primitive::U32 => "v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(4294967295))",
         // JSON serializers encode non-finite floats as `null`.
-        f16 => "v.nullable(v.pipe(v.number(), v.finite(), v.minValue(-65504), v.maxValue(65504)))",
-        f32 => {
+        Primitive::F16 => {
+            "v.nullable(v.pipe(v.number(), v.finite(), v.minValue(-65504), v.maxValue(65504)))"
+        }
+        Primitive::F32 => {
             "v.nullable(v.pipe(v.number(), v.finite(), v.minValue(-3.4028235e38), v.maxValue(3.4028235e38)))"
         }
-        f64 => "v.nullable(v.pipe(v.number(), v.finite()))",
-        usize | isize | i64 | u64 | i128 | u128 | f128 => {
+        Primitive::F64 => "v.nullable(v.pipe(v.number(), v.finite()))",
+        Primitive::Usize
+        | Primitive::Isize
+        | Primitive::I64
+        | Primitive::U64
+        | Primitive::I128
+        | Primitive::U128
+        | Primitive::F128 => {
             return Err(Error::bigint_forbidden(location.join(".")));
         }
-        Primitive::bool => "v.boolean()",
-        str => "v.pipe(v.string(), v.check((value) => !/[\\uD800-\\uDFFF]/u.test(value)))",
-        char => {
+        Primitive::Bool => "v.boolean()",
+        Primitive::Str => {
+            "v.pipe(v.string(), v.check((value) => !/[\\uD800-\\uDFFF]/u.test(value)))"
+        }
+        Primitive::Char => {
             "v.pipe(v.string(), v.check((value) => [...value].length === 1 && (value.length !== 1 || value.charCodeAt(0) < 0xd800 || value.charCodeAt(0) > 0xdfff)))"
         }
     })
@@ -1442,43 +1452,43 @@ fn map_key_datatype(
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(Primitive::str) => s.push_str(
+        DataType::Primitive(Primitive::Str) => s.push_str(
             "v.pipe(v.string(), v.check((value) => !/[\\uD800-\\uDFFF]/u.test(value)))",
         ),
-        DataType::Primitive(Primitive::char) => {
+        DataType::Primitive(Primitive::Char) => {
             s.push_str(
                 "v.pipe(v.string(), v.check((value) => [...value].length === 1 && (value.length !== 1 || value.charCodeAt(0) < 0xd800 || value.charCodeAt(0) > 0xdfff)))",
             )
         }
-        DataType::Primitive(Primitive::bool) => s.push_str(r#"v.picklist(["true", "false"])"#),
-        DataType::Primitive(Primitive::i8) => s.push_str(
+        DataType::Primitive(Primitive::Bool) => s.push_str(r#"v.picklist(["true", "false"])"#),
+        DataType::Primitive(Primitive::I8) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^-?\d+$/), v.check((value) => Number(value) >= -128 && Number(value) <= 127))",
         ),
-        DataType::Primitive(Primitive::i16) => s.push_str(
+        DataType::Primitive(Primitive::I16) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^-?\d+$/), v.check((value) => Number(value) >= -32768 && Number(value) <= 32767))",
         ),
-        DataType::Primitive(Primitive::i32) => s.push_str(
+        DataType::Primitive(Primitive::I32) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^-?\d+$/), v.check((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647))",
         ),
-        DataType::Primitive(Primitive::isize | Primitive::usize) => {
+        DataType::Primitive(Primitive::Isize | Primitive::Usize) => {
             return Err(Error::bigint_forbidden(location.join(".")));
         }
-        DataType::Primitive(Primitive::u8) => s.push_str(
+        DataType::Primitive(Primitive::U8) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^\d+$/), v.check((value) => Number(value) <= 255))",
         ),
-        DataType::Primitive(Primitive::u16) => s.push_str(
+        DataType::Primitive(Primitive::U16) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^\d+$/), v.check((value) => Number(value) <= 65535))",
         ),
-        DataType::Primitive(Primitive::u32) => s.push_str(
+        DataType::Primitive(Primitive::U32) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^\d+$/), v.check((value) => Number(value) <= 4294967295))",
         ),
-        DataType::Primitive(Primitive::f16) => s.push_str(
+        DataType::Primitive(Primitive::F16) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/), v.check((value) => Number.isFinite(Number(value)) && Math.abs(Number(value)) <= 65504))",
         ),
-        DataType::Primitive(Primitive::f32) => s.push_str(
+        DataType::Primitive(Primitive::F32) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/), v.check((value) => Number.isFinite(Number(value)) && Math.abs(Number(value)) <= 3.4028235e38))",
         ),
-        DataType::Primitive(Primitive::f64) => s.push_str(
+        DataType::Primitive(Primitive::F64) => s.push_str(
             r"v.pipe(v.string(), v.regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/), v.check((value) => Number.isFinite(Number(value))))",
         ),
         DataType::Struct(strct) => {
@@ -1901,7 +1911,7 @@ fn object_field_keys(
                 let reference_generics = resolved_reference_generics(reference, generics).ok()?;
                 object_field_keys(ty, types, &reference_generics, visiting)
             })();
-            visiting.remove(reference);
+            drop(visiting.take(reference));
             result
         }
         DataType::Generic(generic) => generics
@@ -1959,7 +1969,7 @@ fn flattened_input_requires_context(
                 ))
             })()
             .unwrap_or(false);
-            visiting.remove(reference);
+            drop(visiting.take(reference));
             result
         }
         DataType::Generic(generic) => generics
@@ -2031,7 +2041,7 @@ fn flattened_input_validates_unknown_keys(
                 ))
             })()
             .unwrap_or(false);
-            visiting.remove(reference);
+            drop(visiting.take(reference));
             result
         }
         DataType::Generic(generic) => generics

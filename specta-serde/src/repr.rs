@@ -7,7 +7,7 @@ use crate::{Error, parser::SerdeContainerAttrs};
 /// Serde representation of an enum.
 /// Refer to the [Serde documentation](https://serde.rs/enum-representations.html) for more information.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum EnumRepr {
+pub(crate) enum EnumRepr {
     /// Untagged enum representation.
     Untagged,
     /// Externally tagged enum representation.

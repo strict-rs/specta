@@ -10,9 +10,10 @@ pub struct Error {
     kind: ErrorKind,
 }
 
+/// Retain the original error supplied by the format or framework.
 type FrameworkSource = Box<dyn error::Error + Send + Sync + 'static>;
 
-#[allow(dead_code)]
+/// Record the failing stage and any available path, definition, or source.
 enum ErrorKind {
     InvalidMapKey {
         path: String,
@@ -71,7 +72,7 @@ impl Error {
     /// Construct an error for framework-specific logic.
     pub fn framework(
         message: impl Into<Cow<'static, str>>,
-        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+        source: impl Into<Box<dyn error::Error + Send + Sync>>,
     ) -> Self {
         Self {
             kind: ErrorKind::Framework {
@@ -81,7 +82,7 @@ impl Error {
         }
     }
 
-    pub(crate) fn bigint_forbidden(path: String) -> Self {
+    pub(crate) const fn bigint_forbidden(path: String) -> Self {
         Self {
             kind: ErrorKind::BigIntForbidden { path },
         }
@@ -131,61 +132,61 @@ impl Error {
         }
     }
 
-    pub(crate) fn duplicate_export_name(name: String) -> Self {
+    pub(crate) const fn duplicate_export_name(name: String) -> Self {
         Self {
             kind: ErrorKind::DuplicateExportName(name),
         }
     }
 
-    pub(crate) fn duplicate_file_binding(name: String) -> Self {
+    pub(crate) const fn duplicate_file_binding(name: String) -> Self {
         Self {
             kind: ErrorKind::DuplicateFileBinding(name),
         }
     }
 
-    pub(crate) fn read_dir(path: PathBuf, source: io::Error) -> Self {
+    pub(crate) const fn read_dir(path: PathBuf, source: io::Error) -> Self {
         Self {
             kind: ErrorKind::ReadDir { path, source },
         }
     }
 
-    pub(crate) fn metadata(path: PathBuf, source: io::Error) -> Self {
+    pub(crate) const fn metadata(path: PathBuf, source: io::Error) -> Self {
         Self {
             kind: ErrorKind::Metadata { path, source },
         }
     }
 
-    pub(crate) fn remove_file(path: PathBuf, source: io::Error) -> Self {
+    pub(crate) const fn remove_file(path: PathBuf, source: io::Error) -> Self {
         Self {
             kind: ErrorKind::RemoveFile { path, source },
         }
     }
 
-    pub(crate) fn remove_dir(path: PathBuf, source: io::Error) -> Self {
+    pub(crate) const fn remove_dir(path: PathBuf, source: io::Error) -> Self {
         Self {
             kind: ErrorKind::RemoveDir { path, source },
         }
     }
 
-    pub(crate) fn unsupported_opaque_reference(reference: OpaqueReference) -> Self {
+    pub(crate) const fn unsupported_opaque_reference(reference: OpaqueReference) -> Self {
         Self {
             kind: ErrorKind::UnsupportedOpaqueReference(reference),
         }
     }
 
-    pub(crate) fn dangling_named_reference(reference: String) -> Self {
+    pub(crate) const fn dangling_named_reference(reference: String) -> Self {
         Self {
             kind: ErrorKind::DanglingNamedReference { reference },
         }
     }
 
-    pub(crate) fn unrepresentable_flattened_generic(path: String) -> Self {
+    pub(crate) const fn unrepresentable_flattened_generic(path: String) -> Self {
         Self {
             kind: ErrorKind::UnrepresentableFlattenedGeneric { path },
         }
     }
 
-    pub(crate) fn unable_to_export(layout: Layout) -> Self {
+    pub(crate) const fn unable_to_export(layout: Layout) -> Self {
         Self {
             kind: ErrorKind::UnableToExport(layout),
         }
@@ -212,8 +213,8 @@ impl From<io::Error> for Error {
     }
 }
 
-impl From<std::fmt::Error> for Error {
-    fn from(source: std::fmt::Error) -> Self {
+impl From<fmt::Error> for Error {
+    fn from(source: fmt::Error) -> Self {
         Self {
             kind: ErrorKind::Framework {
                 message: Cow::Borrowed("Formatting error"),

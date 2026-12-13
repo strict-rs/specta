@@ -438,7 +438,7 @@ struct FileCaseB {
 mod foo {
     #[derive(specta::Type)]
     #[specta(collect = false)]
-    pub struct Bar {
+    pub(super) struct Bar {
         value: bool,
     }
 }
@@ -656,7 +656,7 @@ fn generic_parameters_do_not_collide_with_tuple_helpers() {
 }
 
 #[test]
-fn invalid_namespace_and_module_paths_are_rejected_before_writes() {
+fn invalid_namespace_and_module_paths_are_rejected_before_writes() -> std::io::Result<()> {
     let types = Types::default().register::<Status>();
     assert!(matches!(
         CSharp::new()
@@ -667,8 +667,8 @@ fn invalid_namespace_and_module_paths_are_rejected_before_writes() {
 
     let mut types = types;
     types.iter_mut(|datatype| datatype.module_path = "../../escape".into());
-    let root = workspace_scratch("path-traversal");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("path-traversal");
     assert!(matches!(
         CSharp::new()
             .layout(Layout::Files)
@@ -676,10 +676,11 @@ fn invalid_namespace_and_module_paths_are_rejected_before_writes() {
         Err(Error::InvalidName { .. })
     ));
     assert!(!root.exists());
+    Ok(())
 }
 
 #[test]
-fn files_layout_rejects_case_insensitive_path_collisions() {
+fn files_layout_rejects_case_insensitive_path_collisions() -> std::io::Result<()> {
     let mut types = Types::default()
         .register::<FileCaseA>()
         .register::<FileCaseB>();
@@ -691,8 +692,8 @@ fn files_layout_rejects_case_insensitive_path_collisions() {
         };
     });
 
-    let root = workspace_scratch("case-colliding-files");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("case-colliding-files");
     assert!(matches!(
         CSharp::new()
             .layout(Layout::Files)
@@ -700,14 +701,15 @@ fn files_layout_rejects_case_insensitive_path_collisions() {
         Err(Error::DuplicateTypeName { .. })
     ));
     assert!(!root.exists());
+    Ok(())
 }
 
 #[test]
-fn files_layout_handles_case_only_renames() {
+fn files_layout_handles_case_only_renames() -> std::io::Result<()> {
     let mut types = Types::default().register::<FileCaseA>();
     types.iter_mut(|ndt| ndt.name = "Url".into());
-    let root = workspace_scratch("case-only-file-rename");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("case-only-file-rename");
     CSharp::new()
         .layout(Layout::Files)
         .export_to(&root, &types, IdentityFormat)
@@ -727,6 +729,7 @@ fn files_layout_handles_case_only_renames() {
     assert_eq!(generated_files, 1);
     assert!(root.join("Test/Csharp/URL.cs").exists());
     std::fs::remove_dir_all(root).unwrap();
+    Ok(())
 }
 
 #[test]
@@ -814,10 +817,10 @@ fn datatype_format_is_applied_to_the_named_root() {
 }
 
 #[test]
-fn files_are_rendered_before_the_output_directory_is_created() {
+fn files_are_rendered_before_the_output_directory_is_created() -> std::io::Result<()> {
     let types = Types::default().register::<UnsupportedExport>();
-    let root = workspace_scratch("atomic-render-error");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("atomic-render-error");
     assert!(matches!(
         CSharp::new()
             .layout(Layout::Files)
@@ -825,12 +828,15 @@ fn files_are_rendered_before_the_output_directory_is_created() {
         Err(Error::UnsupportedOpaque { .. })
     ));
     assert!(!root.exists());
+    Ok(())
 }
 
 #[test]
-fn export_to_accepts_a_bare_filename() {
+fn export_to_accepts_a_bare_filename() -> std::io::Result<()> {
     let path = PathBuf::from(".specta-csharp-bare-export-test.cs");
-    let _ = std::fs::remove_file(&path);
+    if path.try_exists()? {
+        std::fs::remove_file(&path)?;
+    }
 
     CSharp::new()
         .export_to(
@@ -846,6 +852,7 @@ fn export_to_accepts_a_bare_filename() {
             .contains("record KeywordFields")
     );
     std::fs::remove_file(path).unwrap();
+    Ok(())
 }
 
 #[test]
@@ -885,7 +892,7 @@ fn anonymous_structural_types_are_supported() {
 }
 
 #[test]
-fn serde_non_object_structs_render_as_their_wire_shapes() {
+fn serde_non_object_structs_render_as_their_wire_shapes() -> std::io::Result<()> {
     let mut definition_types = Types::default();
     let skipped_tuple = WireSkippedTuple::definition(&mut definition_types);
     assert_eq!(
@@ -927,8 +934,8 @@ fn serde_non_object_structs_render_as_their_wire_shapes() {
     assert!(!output.contains("record WireNewtype"));
     assert!(!output.contains("record WireTuple"));
 
-    let root = workspace_scratch("non-object-files");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("non-object-files");
     CSharp::new()
         .layout(Layout::Files)
         .export_to(
@@ -942,6 +949,7 @@ fn serde_non_object_structs_render_as_their_wire_shapes() {
     assert!(!root.join("Test/Csharp/WireNewtype.cs").exists());
     assert!(!root.join("Test/Csharp/WireTuple.cs").exists());
     std::fs::remove_dir_all(root).unwrap();
+    Ok(())
 }
 
 #[test]
@@ -956,15 +964,15 @@ fn recursive_skipped_tuple_structs_return_an_error() {
 }
 
 #[test]
-fn directly_registered_non_object_roots_are_rejected() {
+fn directly_registered_non_object_roots_are_rejected() -> std::io::Result<()> {
     let types = Types::default().register::<WireNewtype>();
     assert!(matches!(
         CSharp::new().export(&types, specta_serde::Format),
         Err(Error::UnsupportedRoot { .. })
     ));
 
-    let root = workspace_scratch("non-object-root-files");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("non-object-root-files");
     assert!(matches!(
         CSharp::new()
             .layout(Layout::Files)
@@ -982,8 +990,8 @@ fn directly_registered_non_object_roots_are_rejected() {
         Err(Error::UnsupportedRoot { .. })
     ));
 
-    let root = workspace_scratch("anonymous-root-files");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("anonymous-root-files");
     assert!(matches!(
         CSharp::new().layout(Layout::Files).export_to(
             &root,
@@ -993,6 +1001,7 @@ fn directly_registered_non_object_roots_are_rejected() {
         Err(Error::UnsupportedRoot { .. })
     ));
     assert!(!root.exists());
+    Ok(())
 }
 
 #[test]
@@ -1140,8 +1149,8 @@ fn low_level_datatype_api_covers_composites() {
     use specta::datatype::{DataType, List, Map, Primitive};
 
     let datatype = DataType::Map(Map::new(
-        Primitive::str.into(),
-        DataType::Nullable(Box::new(DataType::List(List::new(Primitive::i32.into())))),
+        Primitive::Str.into(),
+        DataType::Nullable(Box::new(DataType::List(List::new(Primitive::I32.into())))),
     ));
     let output =
         specta_csharp::primitives::datatype(&CSharp::new(), &Types::default(), &datatype).unwrap();
@@ -1217,9 +1226,9 @@ fn opaque_types_require_an_explicit_or_builtin_mapping() {
 }
 
 #[test]
-fn files_layout_writes_and_cleans_generated_files() {
-    let root = workspace_scratch("files");
-    let _ = std::fs::remove_dir_all(&root);
+fn files_layout_writes_and_cleans_generated_files() -> std::io::Result<()> {
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("files");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("stale.cs"),
@@ -1251,17 +1260,17 @@ fn files_layout_writes_and_cleans_generated_files() {
     let files = crate::fs_to_string(&root).unwrap();
     insta::assert_snapshot!("csharp-files", files);
     std::fs::remove_dir_all(root).unwrap();
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn files_cleanup_does_not_follow_directory_symlinks() {
+fn files_cleanup_does_not_follow_directory_symlinks() -> std::io::Result<()> {
     use std::os::unix::fs::symlink;
 
-    let root = workspace_scratch("symlink-root");
-    let outside = workspace_scratch("symlink-outside");
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&outside);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("symlink-root");
+    let outside = workspace.path().join("symlink-outside");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     let outside_file = outside.join("outside.cs");
@@ -1284,17 +1293,17 @@ fn files_cleanup_does_not_follow_directory_symlinks() {
     assert!(outside_file.exists());
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn files_layout_rejects_symlinked_expected_paths() {
+fn files_layout_rejects_symlinked_expected_paths() -> std::io::Result<()> {
     use std::os::unix::fs::symlink;
 
-    let root = workspace_scratch("symlink-expected-root");
-    let outside = workspace_scratch("symlink-expected-outside");
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&outside);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("symlink-expected-root");
+    let outside = workspace.path().join("symlink-expected-outside");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(outside.join("Csharp")).unwrap();
     let outside_file = outside.join("Csharp/Status.cs");
@@ -1315,8 +1324,8 @@ fn files_layout_rejects_symlinked_expected_paths() {
     );
     std::fs::remove_dir_all(root).unwrap();
 
-    let root = workspace_scratch("symlink-expected-file-root");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("symlink-expected-file-root");
     std::fs::create_dir_all(root.join("Test/Csharp")).unwrap();
     symlink(&outside_file, root.join("Test/Csharp/Status.cs")).unwrap();
     assert!(matches!(
@@ -1333,22 +1342,23 @@ fn files_layout_rejects_symlinked_expected_paths() {
     );
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
+    Ok(())
 }
 
 #[test]
-fn generated_csharp_compiles_when_dotnet_sdk_is_available() {
+fn generated_csharp_compiles_when_dotnet_sdk_is_available() -> std::io::Result<()> {
     let Ok(version) = std::process::Command::new("dotnet")
         .arg("--version")
         .output()
     else {
-        return;
+        return Ok(());
     };
     if !version.status.success() {
-        return;
+        return Ok(());
     }
 
-    let root = workspace_scratch("dotnet-build");
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = crate::utils::export_workspace()?;
+    let root = workspace.path().join("dotnet-build");
     std::fs::create_dir_all(&root).unwrap();
     let types = Types::default()
         .register::<InlineFields>()
@@ -1389,11 +1399,5 @@ fn generated_csharp_compiles_when_dotnet_sdk_is_available() {
         String::from_utf8_lossy(&output.stderr)
     );
     std::fs::remove_dir_all(root).unwrap();
-}
-
-fn workspace_scratch(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join("specta-csharp-tests")
-        .join(name)
+    Ok(())
 }

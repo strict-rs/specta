@@ -40,7 +40,11 @@ struct TypedDictHelper {
 }
 
 impl<'a> RenderContext<'a, 'static> {
-    pub(crate) fn new(exporter: &'a Python, types: &'a Types, current_module: &'a str) -> Self {
+    pub(crate) const fn new(
+        exporter: &'a Python,
+        types: &'a Types,
+        current_module: &'a str,
+    ) -> Self {
         Self {
             exporter,
             types,
@@ -407,15 +411,25 @@ fn datatype_to_python(
     }
 }
 
-fn primitive_to_python(primitive: &Primitive) -> &'static str {
-    use Primitive::*;
+const fn primitive_to_python(primitive: &Primitive) -> &'static str {
     match primitive {
-        i8 | i16 | i32 | i64 | i128 | isize | u8 | u16 | u32 | u64 | u128 | usize => {
-            "_specta_builtins.int"
+        Primitive::I8
+        | Primitive::I16
+        | Primitive::I32
+        | Primitive::I64
+        | Primitive::I128
+        | Primitive::Isize
+        | Primitive::U8
+        | Primitive::U16
+        | Primitive::U32
+        | Primitive::U64
+        | Primitive::U128
+        | Primitive::Usize => "_specta_builtins.int",
+        Primitive::F16 | Primitive::F32 | Primitive::F64 | Primitive::F128 => {
+            "_specta_builtins.float"
         }
-        f16 | f32 | f64 | f128 => "_specta_builtins.float",
-        bool => "_specta_builtins.bool",
-        str | char => "_specta_builtins.str",
+        Primitive::Bool => "_specta_builtins.bool",
+        Primitive::Str | Primitive::Char => "_specta_builtins.str",
     }
 }
 
@@ -529,7 +543,7 @@ fn enum_to_python(
                 generics,
             )?,
         };
-        variants.insert(rendered);
+        variants.extend([rendered]);
     }
     if variants.is_empty() {
         Ok("_specta_typing.Never".to_string())
@@ -791,7 +805,7 @@ fn is_map_like(
                     .is_some_and(|datatype| is_map_like(ctx, datatype, visiting)),
                 NamedReferenceType::Recursive(_) => false,
             };
-            visiting.remove(reference);
+            drop(visiting.take(reference));
             result
         }
         _ => false,
@@ -873,7 +887,7 @@ fn intersection_variants(
                         }
                         existing_field.optional &= value.0.optional;
                     } else {
-                        merged.insert(name.clone(), value.clone());
+                        merged.extend([(name.clone(), value.clone())]);
                     }
                 }
                 if !incompatible {
@@ -992,7 +1006,7 @@ fn object_variants(
                     crate::error::display_path(location),
                 )),
             };
-            visiting.remove(reference);
+            drop(visiting.take(reference));
             result
         }
         _ => Err(Error::unrepresentable_intersection(

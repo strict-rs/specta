@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     Types,
-    datatype::{Deprecated, Function},
+    datatype::{DataType, Deprecated, Function},
 };
 
 use super::{FunctionArg, FunctionResult};
@@ -23,38 +23,17 @@ pub trait SpectaFn<TMarker> {
     ) -> Function;
 }
 
-impl<TResult, TResultMarker> SpectaFn<TResultMarker> for fn() -> TResult
-where
-    TResult: FunctionResult<TResultMarker>,
-{
-    fn to_datatype(
-        asyncness: bool,
-        name: Cow<'static, str>,
-        types: &mut Types,
-        _fields: &[Cow<'static, str>],
-        docs: Cow<'static, str>,
-        deprecated: Option<Deprecated>,
-        no_return_type: bool,
-    ) -> Function {
-        Function {
-            asyncness,
-            name,
-            args: vec![],
-            result: (!no_return_type).then(|| TResult::to_datatype(types)),
-            docs,
-            deprecated,
-        }
-    }
-}
+/// A resolver may omit an injected argument from the exported signature.
+type ArgumentResolver = fn(&mut Types) -> Option<DataType>;
 
+/// Pair argument names with their type resolvers for each supported arity.
 macro_rules! impl_typed_command {
-    ( impl $($i:ident),* ) => {
-       paste::paste! {
+    ( @impl $($arg:ident),* ) => {
             impl<
                 TResult,
                 TResultMarker,
-                $($i: FunctionArg),*
-            > SpectaFn<TResultMarker> for fn($($i),*) -> TResult
+                $($arg: FunctionArg),*
+            > SpectaFn<TResultMarker> for fn($($arg),*) -> TResult
             where
                 TResult: FunctionResult<TResultMarker>,
             {
@@ -67,35 +46,26 @@ macro_rules! impl_typed_command {
                     deprecated: Option<Deprecated>,
                     no_return_type: bool,
                 ) -> Function {
-                    let mut fields = fields.into_iter();
+                    let resolvers: &[ArgumentResolver] = &[$($arg::to_datatype),*];
 
                     Function {
                         asyncness,
                         name,
                         docs,
                         deprecated,
-                        args: [$(
-                            fields
-                                .next()
-                                .map_or_else(
-                                    || None,
-                                    |field| $i::to_datatype(types).map(|ty| (field.clone(), ty))
-                                )
-                        ),*,]
-                            .into_iter()
-                            .filter_map(|v| v)
-                            .collect::<Vec<_>>(),
+                        args: fields.iter().zip(resolvers)
+                            .filter_map(|(field, resolve)| resolve(types).map(|ty| (field.clone(), ty)))
+                            .collect(),
                         result: (!no_return_type).then(|| TResult::to_datatype(types)),
                     }
                 }
             }
-        }
     };
-    ( $i2:ident $(, $i:ident)* ) => {
-        impl_typed_command!(impl $i2 $(, $i)* );
-        impl_typed_command!($($i),*);
+    ( $head:ident $(, $rest:ident)* ) => {
+        impl_typed_command!(@impl $head $(, $rest)*);
+        impl_typed_command!($($rest),*);
     };
-    () => {};
+    () => { impl_typed_command!(@impl); };
 }
 
 impl_typed_command!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);

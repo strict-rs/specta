@@ -62,6 +62,7 @@ impl Default for Java {
 }
 
 impl Java {
+    #[must_use]
     /// Construct an exporter using the default configuration.
     pub fn new() -> Self {
         Self::default()
@@ -85,14 +86,16 @@ impl Java {
         self
     }
 
+    #[must_use]
     /// Configure the generated source layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
+    #[must_use]
     /// Configure how nullable datatypes are represented.
-    pub fn optionals(mut self, style: OptionalStyle) -> Self {
+    pub const fn optionals(mut self, style: OptionalStyle) -> Self {
         self.optionals = style;
         self
     }
@@ -185,11 +188,7 @@ fn map_datatypes(types: Cow<'_, Types>, format: &dyn Format) -> Result<Types, Er
     error.map_or_else(|| Ok(mapped), Err)
 }
 
-fn map_datatype(
-    types: &Types,
-    format: &dyn Format,
-    dt: &specta::datatype::DataType,
-) -> Result<specta::datatype::DataType, Error> {
+fn map_datatype(types: &Types, format: &dyn Format, dt: &DataType) -> Result<DataType, Error> {
     use specta::datatype::{DataType, Fields, NamedReferenceType, Reference};
 
     let mut dt = format

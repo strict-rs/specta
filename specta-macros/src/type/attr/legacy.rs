@@ -1,12 +1,12 @@
 #[derive(Clone, Copy)]
-pub enum Scope {
+pub(crate) enum Scope {
     Container,
     Field,
     Variant,
 }
 
 impl Scope {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Scope::Container => "container",
             Scope::Field => "field",
@@ -15,7 +15,7 @@ impl Scope {
     }
 }
 
-pub fn migration_hint(scope: Scope, key: &str) -> Option<String> {
+pub(crate) fn migration_hint(scope: Scope, key: &str) -> Option<String> {
     let replacement = match (scope, key) {
         (Scope::Container, "rename") | (Scope::Field, "rename") | (Scope::Variant, "rename") => {
             Some("#[serde(rename = \"...\")]")

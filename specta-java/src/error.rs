@@ -180,7 +180,7 @@ impl Error {
         Self::new(ErrorKind::RemoveFile { path, source })
     }
 
-    fn new(kind: ErrorKind) -> Self {
+    const fn new(kind: ErrorKind) -> Self {
         Self {
             kind,
             named_datatype: None,
@@ -189,8 +189,9 @@ impl Error {
     }
 
     pub(crate) fn with_named_datatype(mut self, ndt: &NamedDataType) -> Self {
-        self.named_datatype
-            .get_or_insert_with(|| Box::new(ndt.clone()));
+        if self.named_datatype.is_none() {
+            self.named_datatype = Some(Box::new(ndt.clone()));
+        }
         self
     }
 
@@ -199,11 +200,13 @@ impl Error {
         self
     }
 
+    #[must_use]
     /// The named Rust type being exported when this error occurred, if known.
     pub fn named_datatype(&self) -> Option<&NamedDataType> {
         self.named_datatype.as_deref()
     }
 
+    #[must_use]
     /// Exporter traversal context, from the innermost frame outwards.
     pub fn trace(&self) -> &[ErrorTraceFrame] {
         &self.trace

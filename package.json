@@ -1,0 +1,11 @@
+{
+  "name": "specta-runtime-tests",
+  "private": true,
+  "scripts": {
+    "test:runtime": "cargo run -p specta-tests --example runtime-fixture && bunx --bun tsc --noEmit -p tsconfig.runtime.json && bun test tests/runtime"
+  },
+  "devDependencies": {
+    "zod": "4",
+    "typescript": "7"
+  }
+}

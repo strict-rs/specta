@@ -1,3 +1,5 @@
+//! Preserve Rust documentation in generated ReScript declarations.
+
 use specta::{Type, Types};
 
 /// A response returned by API commands.
@@ -5,7 +7,7 @@ use specta::{Type, Types};
 /// This enum demonstrates multi-line doc comments on both the type
 /// and its individual variants. specta-rescript emits these as `//`
 /// line comments immediately before each definition.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum ApiResponse<T> {
     /// Successful response containing the requested data.
     ///
@@ -40,7 +42,7 @@ enum ApiResponse<T> {
 ///
 /// # Security Notes
 /// The `api_key` field is sensitive — do not log it.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 struct User {
     /// Unique identifier, assigned at registration and never changed.
     id: u32,
@@ -67,7 +69,7 @@ struct User {
 /// Severity levels for application events.
 ///
 /// Used in log entries and alert thresholds.
-#[derive(Type)]
+#[derive(Type, serde::Serialize, serde::Deserialize)]
 enum Severity {
     /// Verbose diagnostic information.
     Debug,
@@ -79,35 +81,40 @@ enum Severity {
     Error,
 }
 
-pub fn types() -> Types {
+/// Build the named declarations shared by the executable and its export test.
+fn types() -> Types {
     Types::default()
         .register::<ApiResponse<String>>()
         .register::<User>()
         .register::<Severity>()
 }
 
-#[cfg(not(test))]
-fn main() {
-    use specta_rescript::ReScript;
+#[cfg(test)]
+mod tests;
 
+/// The generated declarations checked by the ReScript compiler.
+const OUTPUT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/generated/CommentsExample.res"
+);
+
+/// Use the same exporter for generation and comparison.
+fn exporter() -> specta_rescript::ReScript {
+    specta_rescript::ReScript::default()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<(), specta_rescript::Error> {
     println!("Comments Example - Doc comment emission in ReScript");
     println!("{}", "=".repeat(60));
 
     let types = types();
 
-    let output = ReScript::default().export(&types).unwrap();
+    let output = exporter().export(&types)?;
 
     println!("Generated ReScript code:\n\n{}", output);
 
-    ReScript::default()
-        .export_to(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/generated/CommentsExample.res"
-            ),
-            &types,
-        )
-        .unwrap();
+    exporter().export_to(OUTPUT, &types)?;
     println!("Comments example exported to CommentsExample.res");
 
     println!("\nKey Features Demonstrated:");
@@ -115,4 +122,5 @@ fn main() {
     println!("• Field-level doc comments on struct fields");
     println!("• Variant-level doc comments on enum variants");
     println!("• Doc comments on named-field variant auxiliary record fields");
+    Ok(())
 }

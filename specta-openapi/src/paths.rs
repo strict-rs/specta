@@ -29,13 +29,13 @@ pub(crate) fn paths(operations: &[Operation], resolved: &Resolved) -> Result<Val
                 path: operation.path.to_string(),
             });
         }
-        item.insert(method.to_string(), lowered);
+        item.extend([(method.to_string(), lowered)]);
     }
 
     Ok(Value::Object(paths))
 }
 
-fn method_key(method: Method) -> &'static str {
+const fn method_key(method: Method) -> &'static str {
     match method {
         Method::Get => "get",
         Method::Post => "post",
@@ -58,32 +58,32 @@ fn lower(operation: &Operation, resolved: &Resolved) -> Result<Value, Error> {
     let mut responses = Map::new();
     for response in &operation.responses {
         let mut object = Map::new();
-        object.insert("description".to_string(), json!(response.description));
+        object.extend([("description".to_string(), json!(response.description))]);
         if let Some(body) = &response.body {
             let content_type = response.content_type.as_deref().unwrap_or(JSON);
-            object.insert(
+            object.extend([(
                 "content".to_string(),
                 json!({ content_type: { "schema": response_schema_of(body, resolved)? } }),
-            );
+            )]);
         }
-        responses.insert(response.status.to_string(), Value::Object(object));
+        responses.extend([(response.status.to_string(), Value::Object(object))]);
     }
 
     let mut object = Map::new();
     if !operation.tags.is_empty() {
-        object.insert("tags".to_string(), json!(operation.tags));
+        object.extend([("tags".to_string(), json!(operation.tags))]);
     }
     if let Some(summary) = &operation.summary {
-        object.insert("summary".to_string(), json!(summary));
+        object.extend([("summary".to_string(), json!(summary))]);
     }
     if let Some(description) = &operation.description {
-        object.insert("description".to_string(), json!(description));
+        object.extend([("description".to_string(), json!(description))]);
     }
     if let Some(operation_id) = &operation.operation_id {
-        object.insert("operationId".to_string(), json!(operation_id));
+        object.extend([("operationId".to_string(), json!(operation_id))]);
     }
     if !operation.parameters.is_empty() {
-        object.insert(
+        object.extend([(
             "parameters".to_string(),
             Value::Array(
                 operation
@@ -92,11 +92,11 @@ fn lower(operation: &Operation, resolved: &Resolved) -> Result<Value, Error> {
                     .map(|parameter| self::parameter(parameter, resolved))
                     .collect::<Result<_, _>>()?,
             ),
-        );
+        )]);
     }
     if let Some(body) = &operation.request_body {
         let mut media = Map::new();
-        media.insert("schema".to_string(), request_schema_of(body, resolved)?);
+        media.extend([("schema".to_string(), request_schema_of(body, resolved)?)]);
         if let Some(example) = &operation.request_body_example {
             let example = example
                 .clone()
@@ -104,19 +104,19 @@ fn lower(operation: &Operation, resolved: &Resolved) -> Result<Value, Error> {
                     path: operation.path.to_string(),
                     message,
                 })?;
-            media.insert("example".to_string(), example);
+            media.extend([("example".to_string(), example)]);
         }
-        object.insert(
+        object.extend([(
             "requestBody".to_string(),
             json!({
                 "content": { JSON: media },
                 "required": true,
             }),
-        );
+        )]);
     }
-    object.insert("responses".to_string(), Value::Object(responses));
+    object.extend([("responses".to_string(), Value::Object(responses))]);
     if !operation.security.is_empty() {
-        object.insert(
+        object.extend([(
             "security".to_string(),
             Value::Array(
                 operation
@@ -132,7 +132,7 @@ fn lower(operation: &Operation, resolved: &Resolved) -> Result<Value, Error> {
                     })
                     .collect(),
             ),
-        );
+        )]);
     }
 
     Ok(Value::Object(object))
@@ -141,28 +141,28 @@ fn lower(operation: &Operation, resolved: &Resolved) -> Result<Value, Error> {
 /// Lowers a parameter, carrying the schema of whatever the extractor parses it into.
 fn parameter(parameter: &crate::operation::Parameter, resolved: &Resolved) -> Result<Value, Error> {
     let mut object = Map::new();
-    object.insert("name".to_string(), json!(parameter.name));
-    object.insert(
+    object.extend([("name".to_string(), json!(parameter.name))]);
+    object.extend([(
         "in".to_string(),
         json!(match parameter.location {
             ParameterLocation::Path => "path",
             ParameterLocation::Query => "query",
             ParameterLocation::Header => "header",
         }),
-    );
+    )]);
     if let Some(description) = &parameter.description {
-        object.insert("description".to_string(), json!(description));
+        object.extend([("description".to_string(), json!(description))]);
     }
     if parameter.required {
-        object.insert("required".to_string(), json!(true));
+        object.extend([("required".to_string(), json!(true))]);
     }
     if let Some(example) = &parameter.example {
-        object.insert("example".to_string(), example.clone());
+        object.extend([("example".to_string(), example.clone())]);
     }
-    object.insert(
+    object.extend([(
         "schema".to_string(),
         request_schema_of(&parameter.ty, resolved)?,
-    );
+    )]);
     Ok(Value::Object(object))
 }
 

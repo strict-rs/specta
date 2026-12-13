@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleResolution": "Bundler"
+  },
+  "include": [".runtime-fixtures/*.ts", "tests/runtime/type-contracts.ts"]
+}

@@ -34,7 +34,7 @@ pub(crate) fn components(
                 second: name.clone(),
             });
         }
-        references.insert(definition_ref(name), component_name);
+        references.extend([(definition_ref(name), component_name)]);
     }
 
     let mut components = BTreeMap::new();
@@ -48,7 +48,7 @@ pub(crate) fn components(
         if version == OasVersion::V3_0 {
             schema = component_schema(schema);
         }
-        components.insert(component_name, schema);
+        components.extend([(component_name, schema)]);
     }
     Ok(components)
 }
@@ -117,7 +117,7 @@ fn component_schema(value: Value) -> Value {
     let Some(reference) = schema.remove("$ref") else {
         return Value::Object(schema);
     };
-    schema.insert("allOf".to_string(), json!([{ "$ref": reference }]));
+    schema.extend([("allOf".to_string(), json!([{ "$ref": reference }]))]);
     Value::Object(schema)
 }
 
@@ -148,8 +148,8 @@ fn transform_object(
     mode: SchemaMode,
     version: OasVersion,
 ) -> Result<Value, Error> {
-    schema.remove("$schema");
-    schema.remove("$comment");
+    drop(schema.remove("$schema"));
+    drop(schema.remove("$comment"));
     if version == OasVersion::V3_0 {
         move_unsupported_keyword(
             &mut schema,
@@ -168,7 +168,7 @@ fn transform_object(
             mode,
         )?;
     }
-    schema.remove("additionalItems");
+    drop(schema.remove("additionalItems"));
 
     if let Some(Value::String(reference)) = schema.get_mut("$ref") {
         *reference = reference
@@ -179,7 +179,7 @@ fn transform_object(
     if version == OasVersion::V3_0
         && let Some(constant) = schema.remove("const")
     {
-        schema.insert("enum".to_string(), Value::Array(vec![constant]));
+        schema.extend([("enum".to_string(), Value::Array(vec![constant]))]);
     }
 
     compact_string_enum(&mut schema);
@@ -191,11 +191,13 @@ fn transform_object(
         if mode == SchemaMode::Strict {
             return Err(unsupported(component, "null-only types"));
         }
-        schema.insert("type".to_string(), Value::String("object".into()));
-        schema.insert("nullable".to_string(), Value::Bool(true));
-        schema.insert("maxProperties".to_string(), Value::Number(0.into()));
-        schema.insert("additionalProperties".to_string(), Value::Bool(false));
-        schema.insert("x-specta-type".to_string(), Value::String("null".into()));
+        schema.extend([
+            ("type".to_string(), Value::String("object".into())),
+            ("nullable".to_string(), Value::Bool(true)),
+            ("maxProperties".to_string(), Value::Number(0.into())),
+            ("additionalProperties".to_string(), Value::Bool(false)),
+            ("x-specta-type".to_string(), Value::String("null".into())),
+        ]);
     }
 
     if version == OasVersion::V3_0 {
@@ -223,10 +225,10 @@ fn transform_object(
                 .map(|value| transform(value, component, mode, version))
                 .collect::<Result<Vec<_>, _>>()?;
             if heterogeneous {
-                schema.insert(
+                schema.extend([(
                     "x-specta-prefix-items".to_string(),
                     Value::Array(items.clone()),
-                );
+                )]);
             }
             let item = match items.len() {
                 0 => json!({}),
@@ -234,14 +236,14 @@ fn transform_object(
                 _ if heterogeneous => json!({ "oneOf": items }),
                 _ => items.pop().unwrap_or_else(|| json!({})),
             };
-            schema.insert("items".to_string(), item);
+            schema.extend([("items".to_string(), item)]);
         }
     } else if schema.get("items").is_some_and(Value::is_array)
         && !schema.contains_key("prefixItems")
         && let Some(items) = schema.remove("items")
     {
         // 2020-12 spells positional items `prefixItems`.
-        schema.insert("prefixItems".to_string(), items);
+        schema.extend([("prefixItems".to_string(), items)]);
     }
 
     for key in ["items", "not"] {
@@ -280,7 +282,7 @@ fn transform_object(
     }
 
     if version == OasVersion::V3_0 {
-        collapse_nullable_any_of(&mut schema);
+        while collapse_nullable_any_of(&mut schema) {}
         wrap_reference_with_siblings(&mut schema);
         if mode == SchemaMode::Strict
             && schema.get("nullable") == Some(&Value::Bool(true))
@@ -309,7 +311,7 @@ fn preserve_wide_integer_bound(schema: &mut Map<String, Value>, keyword: &str) {
         return;
     }
     if let Some(bound) = schema.remove(keyword) {
-        schema.insert(format!("x-specta-{keyword}"), bound);
+        schema.extend([(format!("x-specta-{keyword}"), bound)]);
     }
 }
 
@@ -328,7 +330,7 @@ fn move_unsupported_keyword(
         return Err(unsupported(component, feature));
     }
     rewrite_definition_refs(&mut value);
-    schema.insert(extension.to_string(), value);
+    schema.extend([(extension.to_string(), value)]);
     Ok(())
 }
 
@@ -354,7 +356,7 @@ fn wrap_reference_with_siblings(schema: &mut Map<String, Value>) {
     let Some(reference) = schema.remove("$ref") else {
         return;
     };
-    schema.insert("allOf".to_string(), json!([{ "$ref": reference }]));
+    schema.extend([("allOf".to_string(), json!([{ "$ref": reference }]))]);
 }
 
 fn unsupported(component: &str, feature: &'static str) -> Error {
@@ -373,15 +375,17 @@ fn collapse_nullable_any_of(schema: &mut Map<String, Value>) -> bool {
         .filter(|value| is_nullable_only(value))
         .count();
     if nullable_count != 1 {
-        schema.insert("anyOf".to_string(), Value::Array(any_of));
+        schema.extend([("anyOf".to_string(), Value::Array(any_of))]);
         return false;
     }
 
     any_of.retain(|value| !is_nullable_only(value));
-    schema.insert("nullable".to_string(), Value::Bool(true));
-    schema.insert("x-specta-nullable".to_string(), Value::Bool(true));
+    schema.extend([
+        ("nullable".to_string(), Value::Bool(true)),
+        ("x-specta-nullable".to_string(), Value::Bool(true)),
+    ]);
     if any_of.len() != 1 {
-        schema.insert("anyOf".to_string(), Value::Array(any_of));
+        schema.extend([("anyOf".to_string(), Value::Array(any_of))]);
         return true;
     }
 
@@ -389,7 +393,7 @@ fn collapse_nullable_any_of(schema: &mut Map<String, Value>) -> bool {
     match inner {
         Value::Object(inner) if !inner.contains_key("$ref") => schema.extend(inner),
         inner => {
-            schema.insert("allOf".to_string(), Value::Array(vec![inner]));
+            schema.extend([("allOf".to_string(), Value::Array(vec![inner]))]);
         }
     }
     true
@@ -447,17 +451,19 @@ fn compact_string_enum(schema: &mut Map<String, Value>) {
         }
         if let Some(Value::String(description)) = member.get("description") {
             // Doc comments arrive with their leading space.
-            descriptions.insert(value.clone(), Value::String(description.trim().to_string()));
+            descriptions.extend([(value.clone(), Value::String(description.trim().to_string()))]);
         }
         values.push(Value::String(value.clone()));
     }
-    schema.remove("oneOf");
-    schema.insert("type".to_string(), Value::String("string".into()));
-    schema.insert("enum".to_string(), Value::Array(values));
+    drop(schema.remove("oneOf"));
+    schema.extend([
+        ("type".to_string(), Value::String("string".into())),
+        ("enum".to_string(), Value::Array(values)),
+    ]);
     if !descriptions.is_empty() {
-        schema.insert(
+        schema.extend([(
             "x-specta-enum-descriptions".to_string(),
             Value::Object(descriptions),
-        );
+        )]);
     }
 }

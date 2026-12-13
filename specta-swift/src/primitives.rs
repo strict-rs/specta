@@ -288,7 +288,7 @@ fn is_external_unit_variant(variant_name: &str, variant: &Variant) -> bool {
 }
 
 /// Whether the field's exported datatype is nullable (`Option<T>`).
-fn field_is_nullable_datatype(field: &Field) -> bool {
+const fn field_is_nullable_datatype(field: &Field) -> bool {
     matches!(field.ty.as_ref(), Some(DataType::Nullable(_)))
 }
 
@@ -350,7 +350,7 @@ fn field_may_be_absent_on_decode(field: &Field, container_default: bool) -> bool
 /// The `?` a generated property needs when a field tolerates absence but its
 /// datatype is not already nullable (a `Nullable` renders as `T?` on its own,
 /// so adding the marker would produce `T??`).
-fn optional_suffix(field: &Field, ty: &DataType) -> &'static str {
+const fn optional_suffix(field: &Field, ty: &DataType) -> &'static str {
     if field.optional && !matches!(ty, DataType::Nullable(_)) {
         "?"
     } else {
@@ -516,7 +516,7 @@ fn enum_payload_to_swift_type(
             .elements
             .iter()
             .map(|element| datatype_to_swift(swift, format, types, element, generic_scope.to_vec()))
-            .collect::<std::result::Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, _>>()?
             .join(", "),
         _ => datatype_to_swift(swift, format, types, payload, generic_scope.to_vec())?,
     })
@@ -638,7 +638,7 @@ fn unknown_case_name(swift: &Swift, e: &Enum) -> String {
 
 /// Whether any exported enum will gain an `unknown` case, and so needs the
 /// `JSONValue` helper injected alongside it.
-pub fn needs_json_value(swift: &Swift, format: Option<&dyn Format>, types: &Types) -> bool {
+pub(crate) fn needs_json_value(swift: &Swift, format: Option<&dyn Format>, types: &Types) -> bool {
     swift.unknown_variants
         && types.into_sorted_iter().any(|ndt| {
             matches!(&ndt.ty, Some(DataType::Enum(e)) if enum_needs_custom_codable(format, e))
@@ -646,7 +646,7 @@ pub fn needs_json_value(swift: &Swift, format: Option<&dyn Format>, types: &Type
 }
 
 /// Export a single type to Swift.
-pub fn export_type(
+pub(crate) fn export_type(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
@@ -936,7 +936,7 @@ fn sendable_conditional_conformance(name: &str, generics: &[GenericDefinition]) 
 }
 
 /// Convert a DataType to Swift syntax.
-pub fn datatype_to_swift(
+pub(crate) fn datatype_to_swift(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
@@ -1057,13 +1057,12 @@ fn apply_datatype_format_children(
             }
         }
         DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            specta::datatype::NamedReferenceType::Reference { generics, .. } => {
+            NamedReferenceType::Reference { generics, .. } => {
                 for (_, generic) in generics {
                     *generic = apply_datatype_format(format, types, generic)?;
                 }
             }
-            specta::datatype::NamedReferenceType::Inline { .. }
-            | specta::datatype::NamedReferenceType::Recursive(_) => {}
+            NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => {}
         },
         DataType::Reference(Reference::Opaque(_)) | DataType::Generic(_) => {}
     }
@@ -1180,9 +1179,9 @@ fn fields_contain_recursive_reference(fields: &Fields) -> bool {
 }
 
 /// Check if a struct is a Duration by examining its fields
-pub fn is_duration_struct(s: &specta::datatype::Struct) -> bool {
+pub(crate) fn is_duration_struct(s: &Struct) -> bool {
     match &s.fields {
-        specta::datatype::Fields::Named(fields) => {
+        Fields::Named(fields) => {
             let field_names: Vec<String> = fields
                 .fields
                 .iter()
@@ -1200,32 +1199,32 @@ pub fn is_duration_struct(s: &specta::datatype::Struct) -> bool {
 /// Convert primitive types to Swift.
 fn primitive_to_swift(primitive: &Primitive) -> Result<String, Error> {
     Ok(match primitive {
-        Primitive::i8 => "Int8".to_string(),
-        Primitive::i16 => "Int16".to_string(),
-        Primitive::i32 => "Int32".to_string(),
-        Primitive::i64 => "Int64".to_string(),
-        Primitive::isize => "Int".to_string(),
-        Primitive::u8 => "UInt8".to_string(),
-        Primitive::u16 => "UInt16".to_string(),
-        Primitive::u32 => "UInt32".to_string(),
-        Primitive::u64 => "UInt64".to_string(),
-        Primitive::usize => "UInt".to_string(),
-        Primitive::f32 => "Float".to_string(),
-        Primitive::f64 => "Double".to_string(),
-        Primitive::bool => "Bool".to_string(),
-        Primitive::char => "Character".to_string(),
-        Primitive::str => "String".to_string(),
-        Primitive::i128 | Primitive::u128 => {
+        Primitive::I8 => "Int8".to_string(),
+        Primitive::I16 => "Int16".to_string(),
+        Primitive::I32 => "Int32".to_string(),
+        Primitive::I64 => "Int64".to_string(),
+        Primitive::Isize => "Int".to_string(),
+        Primitive::U8 => "UInt8".to_string(),
+        Primitive::U16 => "UInt16".to_string(),
+        Primitive::U32 => "UInt32".to_string(),
+        Primitive::U64 => "UInt64".to_string(),
+        Primitive::Usize => "UInt".to_string(),
+        Primitive::F32 => "Float".to_string(),
+        Primitive::F64 => "Double".to_string(),
+        Primitive::Bool => "Bool".to_string(),
+        Primitive::Char => "Character".to_string(),
+        Primitive::Str => "String".to_string(),
+        Primitive::I128 | Primitive::U128 => {
             return Err(Error::UnsupportedType(
                 "Swift does not support 128-bit integers".to_string(),
             ));
         }
-        Primitive::f16 => {
+        Primitive::F16 => {
             return Err(Error::UnsupportedType(
                 "Swift does not support f16".to_string(),
             ));
         }
-        Primitive::f128 => {
+        Primitive::F128 => {
             return Err(Error::UnsupportedType(
                 "Swift does not support f128".to_string(),
             ));
@@ -1286,12 +1285,12 @@ fn struct_to_swift(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    s: &specta::datatype::Struct,
+    s: &Struct,
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
     match &s.fields {
-        specta::datatype::Fields::Unit => Ok("Void".to_string()),
-        specta::datatype::Fields::Unnamed(fields) => {
+        Fields::Unit => Ok("Void".to_string()),
+        Fields::Unnamed(fields) => {
             if fields.fields.is_empty() {
                 Ok("Void".to_string())
             } else if fields.fields.len() == 1 {
@@ -1326,7 +1325,7 @@ fn struct_to_swift(
                 Ok(result)
             }
         }
-        specta::datatype::Fields::Named(fields) => {
+        Fields::Named(fields) => {
             let container_default = s.attributes.contains_key(SERDE_CONTAINER_DEFAULT);
             let live = keyed_fields(
                 swift,
@@ -1475,7 +1474,7 @@ impl KeyedField<'_> {
 /// override can hide a declared `Option<T>` behind a non-nullable datatype, but
 /// serde still treats the field as an `Option` (writing `null` and tolerating
 /// an absent key), so the property must be optional to represent that.
-fn keyed_optional_suffix(field: &Field, ty: &DataType, rust_nullable: bool) -> &'static str {
+const fn keyed_optional_suffix(field: &Field, ty: &DataType, rust_nullable: bool) -> &'static str {
     if (field.optional || rust_nullable) && !matches!(ty, DataType::Nullable(_)) {
         "?"
     } else {
@@ -1592,7 +1591,7 @@ impl WireElement<'_> {
     /// omittable on encode: Swift cannot know the Rust default, so a nil value
     /// is only representable by dropping the element. A defaulted `Option<T>`
     /// is *not* omittable — serde writes it as `null`.
-    fn may_be_absent(&self) -> bool {
+    const fn may_be_absent(&self) -> bool {
         self.omittable || (self.field.optional && !self.nullable)
     }
 }
@@ -1878,7 +1877,7 @@ fn enum_to_swift(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    e: &specta::datatype::Enum,
+    e: &Enum,
     generic_scope: Vec<Generic>,
     enum_name: Option<&str>,
 ) -> Result<String, Error> {
@@ -1911,7 +1910,7 @@ fn enum_to_swift(
             .convert_enum_case(original_variant_name.as_ref());
 
         match &variant.fields {
-            specta::datatype::Fields::Unit => {
+            Fields::Unit => {
                 if is_string_enum {
                     let raw_value = enum_string_raw_value(variant)
                         .unwrap_or_else(|| original_variant_name.as_ref());
@@ -1920,7 +1919,7 @@ fn enum_to_swift(
                     result.push_str(&format!("    case {}\n", variant_name));
                 }
             }
-            specta::datatype::Fields::Unnamed(fields) => {
+            Fields::Unnamed(fields) => {
                 if is_string_enum {
                     let raw_value = enum_string_raw_value(variant)
                         .unwrap_or_else(|| original_variant_name.as_ref());
@@ -1947,12 +1946,12 @@ fn enum_to_swift(
                                 generic_scope.clone(),
                             )
                         })
-                        .collect::<std::result::Result<Vec<_>, _>>()?
+                        .collect::<Result<Vec<_>, _>>()?
                         .join(", ");
                     result.push_str(&format!("    case {}({})\n", variant_name, types_str));
                 }
             }
-            specta::datatype::Fields::Named(fields) => {
+            Fields::Named(fields) => {
                 if let Some(tag) = variant_tag(variant) {
                     // Internally and adjacently tagged variants carry their
                     // discriminant in a field; a payload-less variant is a plain
@@ -2011,7 +2010,7 @@ fn generate_enum_structs(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    e: &specta::datatype::Enum,
+    e: &Enum,
     generic_scope: Vec<Generic>,
     generics: &[GenericDefinition],
     enum_name: &str,
@@ -2135,7 +2134,7 @@ fn tuple_to_swift(
             .elements
             .iter()
             .map(|e| datatype_to_swift(swift, format, types, e, generic_scope.clone()))
-            .collect::<std::result::Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, _>>()?
             .join(", ");
         Ok(format!("({})", types_str))
     }
@@ -2146,7 +2145,7 @@ fn reference_to_swift(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    r: &specta::datatype::Reference,
+    r: &Reference,
     generic_scope: &[Generic],
 ) -> Result<String, Error> {
     match r {
@@ -2191,7 +2190,7 @@ fn reference_to_swift(
                     .map(|(_, t)| {
                         datatype_to_swift(swift, format, types, t, generic_scope.to_vec())
                     })
-                    .collect::<std::result::Result<Vec<_>, _>>()?
+                    .collect::<Result<Vec<_>, _>>()?
                     .join(", ");
                 Ok(format!("{}<{}>", name, generics))
             }
@@ -2219,7 +2218,7 @@ fn generate_enum_codable_impl(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    e: &specta::datatype::Enum,
+    e: &Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
 ) -> Result<String, Error> {
@@ -2270,7 +2269,7 @@ fn generate_tagged_enum_codable(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    e: &specta::datatype::Enum,
+    e: &Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
     tag_key: &str,
@@ -2526,7 +2525,7 @@ fn generate_external_enum_codable(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    e: &specta::datatype::Enum,
+    e: &Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
 ) -> Result<String, Error> {
@@ -2675,11 +2674,11 @@ fn generate_external_enum_codable(
         }
 
         match &variant.fields {
-            specta::datatype::Fields::Unit => {
+            Fields::Unit => {
                 result.push_str(&format!("        case .{}:\n", swift_case_name));
                 result.push_str(&format!("            self = .{}\n", swift_case_name));
             }
-            specta::datatype::Fields::Unnamed(fields) => {
+            Fields::Unnamed(fields) => {
                 if fields.fields.is_empty()
                     || fields.fields.len() == 1
                         && fields.fields[0]
@@ -2718,7 +2717,7 @@ fn generate_external_enum_codable(
                     );
                 }
             }
-            specta::datatype::Fields::Named(_) => {
+            Fields::Named(_) => {
                 if should_emit_variant_wrapper(original_variant_name, variant) {
                     let pascal_variant_name = to_pascal_case(original_variant_name.as_ref());
                     let struct_name = format!("{}{}Data", enum_name, pascal_variant_name);
@@ -2801,7 +2800,7 @@ fn generate_external_enum_codable(
         }
 
         match &variant.fields {
-            specta::datatype::Fields::Unit => {
+            Fields::Unit => {
                 result.push_str(&format!("        case .{}:\n", swift_case_name));
                 result.push_str("            var container = encoder.singleValueContainer()\n");
                 result.push_str(&format!(
@@ -2809,7 +2808,7 @@ fn generate_external_enum_codable(
                     swift_string_literal(original_variant_name)
                 ));
             }
-            specta::datatype::Fields::Unnamed(fields) => {
+            Fields::Unnamed(fields) => {
                 if fields.fields.len() == 1
                     && fields.fields[0]
                         .ty
@@ -2845,7 +2844,7 @@ fn generate_external_enum_codable(
                     "            fatalError(\"Tuple variant encoding not implemented\")\n",
                 );
             }
-            specta::datatype::Fields::Named(_) => {
+            Fields::Named(_) => {
                 if should_emit_variant_wrapper(original_variant_name, variant) {
                     result.push_str(&format!("        case .{}(let data):\n", swift_case_name));
                     result.push_str(

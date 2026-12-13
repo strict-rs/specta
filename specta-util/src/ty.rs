@@ -1,10 +1,7 @@
 //! An experimental `ty!` macro that builds a value implementing [`specta::Type`]
 //! from a `serde_json::json!`-style literal.
 //!
-//! Unlike [`serde_json::json!`], the value is not a `serde_json::Value` — it is a
-//! purpose-built value that implements both [`serde::Serialize`] (so it round-trips
-//! to *any* format, not just JSON) and [`specta::Type`] (so Specta can describe its
-//! shape). No dependency on `serde_json`.
+//! The value implements [`serde::Serialize`] for serialization in any supported format and [`specta::Type`] for describing its shape. The macro needs no `serde_json` dependency.
 //!
 //! ```
 //! # use specta_util::ty;
@@ -22,7 +19,7 @@
 //! obvious structural type (`{ code: number; page: number; tags: string[] }`).
 //! Interpolated expressions keep their *real* type: each rides a generic type
 //! parameter inferred at the call site, so `ty!({ "user": some_user })` types `user`
-//! as `some_user`'s own [`Type`](specta::Type). Complex expressions — field access,
+//! as `some_user`'s own [`Type`]. Complex expressions — field access,
 //! method calls — work without parentheses.
 //!
 //! # Arrays
@@ -273,7 +270,7 @@ fn resolved(dt: &DataType) -> &DataType {
 
 /// Build a value that implements [`specta::Type`] from a `json!`-style literal.
 ///
-/// See the [module docs](crate::ty) for the supported subset and the interpolation
+/// See the [module docs](mod@crate::ty) for the supported subset and the interpolation
 /// rules.
 ///
 /// ```
@@ -470,7 +467,7 @@ mod tests {
         assert_eq!(json_of(&crate::ty!("hi")), r#""hi""#);
         assert_eq!(json_of(&crate::ty!(true)), "true");
         assert_eq!(json_of(&crate::ty!(null)), "null");
-        assert_eq!(def_of(&crate::ty!(200)), Primitive::i32.into());
+        assert_eq!(def_of(&crate::ty!(200)), Primitive::I32.into());
         // `null` is the unit type, which is an empty tuple.
         assert_eq!(
             def_of(&crate::ty!(null)),
@@ -503,11 +500,11 @@ mod tests {
         let one = crate::ty!([1]);
         assert_eq!(
             list_element(&def_of(&three)),
-            Some(&DataType::Primitive(Primitive::i32)),
+            Some(&DataType::Primitive(Primitive::I32)),
         );
         assert_eq!(
             list_element(&def_of(&one)),
-            Some(&DataType::Primitive(Primitive::i32)),
+            Some(&DataType::Primitive(Primitive::I32)),
         );
 
         // Two structurally identical literals still share one element type.
@@ -523,7 +520,7 @@ mod tests {
         let aliased = crate::ty!(["lit", owned.clone()]);
         assert_eq!(
             list_element(&def_of(&aliased)),
-            Some(&DataType::Primitive(Primitive::str)),
+            Some(&DataType::Primitive(Primitive::Str)),
         );
         // But genuinely different element types stay a tuple.
         assert!(tuple_elements(&def_of(&crate::ty!([1, "x"]))).is_some());
@@ -537,9 +534,9 @@ mod tests {
             tuple_elements(&def_of(&v)),
             Some(
                 [
-                    DataType::Primitive(Primitive::i32),
-                    DataType::Primitive(Primitive::str),
-                    DataType::Primitive(Primitive::bool),
+                    DataType::Primitive(Primitive::I32),
+                    DataType::Primitive(Primitive::Str),
+                    DataType::Primitive(Primitive::Bool),
                 ]
                 .as_slice()
             ),
@@ -573,17 +570,17 @@ mod tests {
         // Each array became a list of numbers.
         let definition = def_of(&v);
         let fields = named_fields(&definition).expect("object literal should have named fields");
-        let number_list = DataType::List(List::new(Primitive::i32.into()));
+        let number_list = DataType::List(List::new(Primitive::I32.into()));
         let outer = fields
             .fields
             .iter()
             .map(|(name, field)| (&**name, field.ty.clone().expect("field should have a type")))
             .collect::<Vec<_>>();
         assert_eq!(outer[0], ("outer", DataType::List(List::new(number_list))));
-        assert_eq!(outer[1], ("after", Primitive::i32.into()));
+        assert_eq!(outer[1], ("after", Primitive::I32.into()));
         assert_eq!(
             outer[2],
-            ("last", DataType::List(List::new(Primitive::i32.into())))
+            ("last", DataType::List(List::new(Primitive::I32.into())))
         );
     }
 
@@ -723,14 +720,11 @@ mod tests {
         let v = crate::ty!({
             "node": node.value(),
             "field": Field(1).0,
-            "types": std::mem::size_of::<Types>(),
+            "types": size_of::<Types>(),
         });
         assert_eq!(
             json_of(&v),
-            format!(
-                r#"{{"node":7,"field":1,"types":{}}}"#,
-                std::mem::size_of::<Types>()
-            )
+            format!(r#"{{"node":7,"field":1,"types":{}}}"#, size_of::<Types>())
         );
     }
 }

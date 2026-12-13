@@ -85,6 +85,7 @@ impl RecursiveInlineType {
         }
     }
 
+    #[must_use]
     /// Concrete generic arguments for the recursive named reference use site.
     pub fn generics(&self) -> &[(Generic, DataType)] {
         &self.inner.generics
@@ -234,27 +235,27 @@ fn render_recursive_inline_map(types: &Types, map: &Map) -> Cow<'static, str> {
     ))
 }
 
-fn primitive_type_name(primitive: &Primitive) -> &'static str {
+const fn primitive_type_name(primitive: &Primitive) -> &'static str {
     match primitive {
-        Primitive::i8 => "i8",
-        Primitive::i16 => "i16",
-        Primitive::i32 => "i32",
-        Primitive::i64 => "i64",
-        Primitive::i128 => "i128",
-        Primitive::u8 => "u8",
-        Primitive::u16 => "u16",
-        Primitive::u32 => "u32",
-        Primitive::u64 => "u64",
-        Primitive::u128 => "u128",
-        Primitive::isize => "isize",
-        Primitive::usize => "usize",
-        Primitive::f16 => "f16",
-        Primitive::f32 => "f32",
-        Primitive::f64 => "f64",
-        Primitive::f128 => "f128",
-        Primitive::bool => "bool",
-        Primitive::str => "String",
-        Primitive::char => "char",
+        Primitive::I8 => "i8",
+        Primitive::I16 => "i16",
+        Primitive::I32 => "i32",
+        Primitive::I64 => "i64",
+        Primitive::I128 => "i128",
+        Primitive::U8 => "u8",
+        Primitive::U16 => "u16",
+        Primitive::U32 => "u32",
+        Primitive::U64 => "u64",
+        Primitive::U128 => "u128",
+        Primitive::Isize => "isize",
+        Primitive::Usize => "usize",
+        Primitive::F16 => "f16",
+        Primitive::F32 => "f32",
+        Primitive::F64 => "f64",
+        Primitive::F128 => "f128",
+        Primitive::Bool => "bool",
+        Primitive::Str => "String",
+        Primitive::Char => "char",
     }
 }
 
@@ -325,16 +326,19 @@ impl hash::Hash for OpaqueReference {
 }
 
 impl OpaqueReference {
+    #[must_use]
     /// Returns the Rust type name of the stored opaque state.
     pub fn type_name(&self) -> &'static str {
         self.0.type_name()
     }
 
+    #[must_use]
     /// Returns the [`TypeId`] of the stored opaque state.
     pub fn type_id(&self) -> TypeId {
         self.0.as_any().type_id()
     }
 
+    #[must_use]
     /// Attempts to downcast the opaque state to `T`.
     pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
         self.0.as_any().downcast_ref::<T>()
@@ -354,6 +358,7 @@ impl Reference {
         Self::Opaque(OpaqueReference(Arc::new(OpaqueReferenceInner(state))))
     }
 
+    #[must_use]
     /// Returns whether two references point to the same underlying type.
     ///
     /// This differs from [`Eq`], [`PartialEq`], and [`Hash`] because those compare

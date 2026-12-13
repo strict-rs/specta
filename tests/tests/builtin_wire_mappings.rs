@@ -51,7 +51,7 @@ fn assert_byte_list<T: Type + ?Sized>() {
             std::any::type_name::<T>()
         );
     };
-    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::u8));
+    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::U8));
 }
 
 // ---------------------------------------------------------------------------
@@ -126,8 +126,8 @@ fn os_string_matches_unix_serde_shape() {
         serde_json::json!({ "Unix": [104, 105] })
     );
 
-    assert_os_string_shape::<OsString>("Unix", Primitive::u8);
-    assert_os_string_shape::<OsStr>("Unix", Primitive::u8);
+    assert_os_string_shape::<OsString>("Unix", Primitive::U8);
+    assert_os_string_shape::<OsStr>("Unix", Primitive::U8);
 }
 
 #[cfg(windows)]
@@ -156,8 +156,8 @@ fn os_string_matches_windows_serde_shape() {
         );
     }
 
-    assert_os_string_shape::<OsString>("Windows", Primitive::u16);
-    assert_os_string_shape::<OsStr>("Windows", Primitive::u16);
+    assert_os_string_shape::<OsString>("Windows", Primitive::U16);
+    assert_os_string_shape::<OsStr>("Windows", Primitive::U16);
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +190,7 @@ fn yaml_tagged_value_matches_serde_single_entry_map() {
     let DataType::Map(map) = inline_data_type(&data_type) else {
         panic!("TaggedValue should map to a string-keyed map, got {data_type:#?}");
     };
-    assert_eq!(map.key_ty(), &DataType::Primitive(Primitive::str));
+    assert_eq!(map.key_ty(), &DataType::Primitive(Primitive::Str));
 
     let DataType::Enum(value) = inline_data_type(map.value_ty()) else {
         panic!(
@@ -238,7 +238,7 @@ fn nested_yaml_value_tagged_matches_serde() {
     else {
         panic!("Tagged payload should be a map");
     };
-    assert_eq!(map.key_ty(), &DataType::Primitive(Primitive::str));
+    assert_eq!(map.key_ty(), &DataType::Primitive(Primitive::Str));
 }
 
 // ---------------------------------------------------------------------------
@@ -255,8 +255,7 @@ fn toml_datetime_matches_serde_private_struct() {
         serde_json::json!({ "$__toml_private_datetime": "2026-01-01" })
     );
     // Native TOML emits a datetime literal when the value is nested.
-    let mut table = toml::map::Map::new();
-    table.insert("when".into(), toml::Value::Datetime(datetime));
+    let table = toml::Table::from_iter([("when".to_owned(), toml::Value::Datetime(datetime))]);
     assert_eq!(toml::to_string(&table).unwrap(), "when = 2026-01-01\n");
 
     let mut types = Types::default();
@@ -266,7 +265,7 @@ fn toml_datetime_matches_serde_private_struct() {
     assert_eq!(fields.fields[0].0.as_ref(), "$__toml_private_datetime");
     assert_eq!(
         fields.fields[0].1.ty.as_ref(),
-        Some(&DataType::Primitive(Primitive::str))
+        Some(&DataType::Primitive(Primitive::Str))
     );
 }
 
@@ -331,14 +330,14 @@ fn bit_vec_matches_derived_serde_struct() {
     let DataType::List(storage) = fields.fields[0].1.ty.as_ref().expect("storage type") else {
         panic!("storage should be a list, got {:#?}", fields.fields[0].1.ty);
     };
-    assert_eq!(storage.ty.as_ref(), &DataType::Primitive(Primitive::u32));
+    assert_eq!(storage.ty.as_ref(), &DataType::Primitive(Primitive::U32));
     assert_eq!(storage.length, None);
     assert!(!storage.unique);
 
     assert_eq!(fields.fields[1].0.as_ref(), "nbits");
     assert_eq!(
         fields.fields[1].1.ty.as_ref(),
-        Some(&DataType::Primitive(Primitive::usize))
+        Some(&DataType::Primitive(Primitive::Usize))
     );
 }
 

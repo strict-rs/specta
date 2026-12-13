@@ -1,47 +1,56 @@
-use super::DataType;
+use std::fmt;
 
-/// Rust built-in primitive type.
-#[allow(non_camel_case_types)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Primitive {
-    /// [`i8`] primitive.
-    i8,
-    /// [`i16`] primitive.
-    i16,
-    /// [`i32`] primitive.
-    i32,
-    /// [`i64`] primitive.
-    i64,
-    /// [`i128`] primitive.
-    i128,
-    /// [`isize`] primitive.
-    isize,
-    /// [`u8`] primitive.
-    u8,
-    /// [`u16`] primitive.
-    u16,
-    /// [`u32`] primitive.
-    u32,
-    /// [`u64`] primitive.
-    u64,
-    /// [`u128`] primitive.
-    u128,
-    /// [`usize`] primitive.
-    usize,
-    /// [`f16`] primitive (nightly-only).
-    f16,
-    /// [`f32`] primitive.
-    f32,
-    /// [`f64`] primitive.
-    f64,
-    /// [`f128`] primitive (nightly-only).
-    f128,
-    /// [`bool`] primitive.
-    bool,
-    /// [`char`] primitive.
-    char,
-    /// [`str`] primitive.
-    str,
+use super::DataType;
+use crate::{Type, Types};
+
+/// Keep the Rust spelling, reflected value, and feature availability together.
+macro_rules! primitives {
+    ($($(#[$gate:meta])* $rust:ident => $variant:ident),+ $(,)?) => {
+        /// Rust built-in primitive type.
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Primitive {
+            $(
+                #[doc = concat!("The `", stringify!($rust), "` primitive.")]
+                $variant,
+            )+
+        }
+
+        impl fmt::Display for Primitive {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(match *self {
+                    $(Self::$variant => stringify!($rust),)+
+                })
+            }
+        }
+
+        $(
+            $(#[$gate])*
+            impl Type for $rust {
+                fn definition(_: &mut Types) -> DataType {
+                    DataType::Primitive(Primitive::$variant)
+                }
+            }
+        )+
+    };
+}
+
+primitives! {
+    i8 => I8, i16 => I16, i32 => I32, i64 => I64, i128 => I128, isize => Isize,
+    u8 => U8, u16 => U16, u32 => U32, u64 => U64, u128 => U128, usize => Usize,
+    #[cfg(is_nightly)]
+    #[cfg_attr(docsrs, doc(cfg(is_nightly)))]
+    f16 => F16,
+    f32 => F32, f64 => F64,
+    #[cfg(is_nightly)]
+    #[cfg_attr(docsrs, doc(cfg(is_nightly)))]
+    f128 => F128,
+    bool => Bool, char => Char, str => Str,
+}
+
+impl fmt::Debug for Primitive {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
 }
 
 impl From<Primitive> for DataType {

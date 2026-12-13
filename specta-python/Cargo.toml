@@ -1,7 +1,8 @@
 [package]
 name = "specta-python"
 description = "Export your Rust types to Python"
-version = "0.0.3"
+version = "0.0.5"
+publish.workspace = true
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -23,12 +24,12 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta.workspace = true
 serde = { version = "1", default-features = false, optional = true }
 unicode-ident = { workspace = true }
 unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../specta-serde" , version = "0.0.14" }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-serde.workspace = true

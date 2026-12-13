@@ -6,8 +6,22 @@ use specta::{
     markers::{ENUM_REPR_REWRITTEN_MARKER, SERDE_CONTAINER_UNTAGGED, SERDE_VARIANT_UNTAGGED},
 };
 
-use crate::{Error, opaque};
+use crate::{RenderError as Error, opaque};
 
+/// Only a single serializable positional field delegates its wire format.
+pub(super) fn newtype_payload(fields: &Fields) -> Option<&DataType> {
+    let Fields::Unnamed(positional) = fields else {
+        return None;
+    };
+    let mut live = positional
+        .fields
+        .iter()
+        .filter_map(|field| field.ty.as_ref());
+    let first = live.next()?;
+    live.next().is_none().then_some(first)
+}
+
+/// Validate an object key while tracking recursive aliases.
 pub(crate) fn validate_map_key(
     key_ty: &DataType,
     types: &Types,
@@ -94,25 +108,18 @@ fn validate_map_key_inner(
             Ok(())
         }
         DataType::Struct(strct) => {
-            let Fields::Unnamed(fields) = &strct.fields else {
+            if !matches!(strct.fields, Fields::Unnamed(_)) {
                 return Err(Error::invalid_map_key(
                     path,
                     "struct keys must serialize as a newtype struct to be valid serde_json map keys",
                 ));
-            };
-            let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-            let Some(inner) = fields.next() else {
-                return Err(Error::invalid_map_key(
-                    path,
-                    "newtype struct map keys must have exactly one serializable field",
-                ));
-            };
-            if fields.next().is_some() {
-                return Err(Error::invalid_map_key(
-                    path,
-                    "newtype struct map keys must have exactly one serializable field",
-                ));
             }
+            let Some(inner) = newtype_payload(&strct.fields) else {
+                return Err(Error::invalid_map_key(
+                    path,
+                    "newtype struct map keys must have exactly one serializable field",
+                ));
+            };
             validate_map_key_inner(inner, types, path, visiting)
         }
         DataType::Reference(Reference::Named(reference)) => {
@@ -128,7 +135,7 @@ fn validate_map_key_inner(
                 NamedReferenceType::Reference { generics, .. } => types
                     .get(reference)
                     .and_then(|ndt| ndt.ty.as_ref())
-                    .ok_or_else(|| Error::dangling_named_reference(format!("{reference:?}")))
+                    .ok_or_else(|| Error::dangling_named_reference(reference.clone()))
                     .and_then(|ty| {
                         let mut ty = ty.clone();
                         substitute_generics(&mut ty, generics);
@@ -143,7 +150,7 @@ fn validate_map_key_inner(
                 )),
             };
 
-            visiting.remove(&key);
+            drop(visiting.take(&key));
             result
         }
         DataType::Generic(_) => Ok(()),
@@ -225,32 +232,32 @@ fn substitute_field_generics(fields: &mut Fields, generics: &[(Generic, DataType
     }
 }
 
-fn primitive_is_valid_key(primitive: Primitive) -> bool {
+const fn primitive_is_valid_key(primitive: Primitive) -> bool {
     matches!(
         primitive,
-        Primitive::bool
-            | Primitive::i8
-            | Primitive::i16
-            | Primitive::i32
-            | Primitive::i64
-            | Primitive::i128
-            | Primitive::isize
-            | Primitive::u8
-            | Primitive::u16
-            | Primitive::u32
-            | Primitive::u64
-            | Primitive::u128
-            | Primitive::usize
-            | Primitive::f32
-            | Primitive::f64
-            | Primitive::str
-            | Primitive::char
+        Primitive::Bool
+            | Primitive::I8
+            | Primitive::I16
+            | Primitive::I32
+            | Primitive::I64
+            | Primitive::I128
+            | Primitive::Isize
+            | Primitive::U8
+            | Primitive::U16
+            | Primitive::U32
+            | Primitive::U64
+            | Primitive::U128
+            | Primitive::Usize
+            | Primitive::F32
+            | Primitive::F64
+            | Primitive::Str
+            | Primitive::Char
     )
 }
 
-fn invalid_primitive_reason(primitive: Primitive) -> &'static str {
+const fn invalid_primitive_reason(primitive: Primitive) -> &'static str {
     match primitive {
-        Primitive::f16 | Primitive::f128 => {
+        Primitive::F16 | Primitive::F128 => {
             "f16 and f128 keys are not supported by serde_json map key serialization"
         }
         _ => "unsupported primitive key type for serde_json map key serialization",

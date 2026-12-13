@@ -89,7 +89,7 @@ fn generic_type_and_const_args(
         })
 }
 
-pub fn derive(input: proc_macro::TokenStream) -> syn::Result<proc_macro::TokenStream> {
+pub(crate) fn derive(input: proc_macro::TokenStream) -> syn::Result<proc_macro::TokenStream> {
     let DeriveInput {
         ident: raw_ident,
         generics,
@@ -125,29 +125,10 @@ pub fn derive(input: proc_macro::TokenStream) -> syn::Result<proc_macro::TokenSt
     let container_runtime_attrs = build_runtime_attributes(
         &crate_ref,
         AttributeScope::Container,
-        quote!(s.attributes),
+        quote!(e.attributes),
         raw_attrs,
         &container_attrs.skip_attrs,
     )?;
-    let enum_runtime_attrs = build_runtime_attributes(
-        &crate_ref,
-        AttributeScope::Container,
-        quote!(en.attributes),
-        raw_attrs,
-        &container_attrs.skip_attrs,
-    )?;
-    let container_runtime_attrs =
-        if container_runtime_attrs.is_some() || enum_runtime_attrs.is_some() {
-            quote! {
-                match &mut e {
-                    datatype::DataType::Struct(s) => { #container_runtime_attrs }
-                    datatype::DataType::Enum(en) => { #enum_runtime_attrs }
-                    _ => unreachable!("specta derive generated non-container datatype"),
-                }
-            }
-        } else {
-            quote!()
-        };
 
     let used_generic_types = used_type_params(
         generics,
@@ -194,10 +175,14 @@ pub fn derive(input: proc_macro::TokenStream) -> syn::Result<proc_macro::TokenSt
             )),
         }?;
 
-        quote! {
+        if let Some(container_runtime_attrs) = container_runtime_attrs {
+            quote! {
                 let mut e = #dt_expr;
                 #container_runtime_attrs
-                e
+                e.into()
+            }
+        } else {
+            quote! { (#dt_expr).into() }
         }
     };
 
@@ -308,21 +293,20 @@ pub fn derive(input: proc_macro::TokenStream) -> syn::Result<proc_macro::TokenSt
         && !container_attrs.inline
         && container_attrs.collect.unwrap_or(true))
     .then(|| {
-        let export_fn_name = format_ident!("__push_specta_type_{}", raw_ident);
-
         let generic_params = generics
             .params
             .iter()
-            .filter(|param| matches!(param, syn::GenericParam::Type(_)))
+            .filter(|param| matches!(param, GenericParam::Type(_)))
             .map(|_| quote! { () });
 
         quote! {
-            #[doc(hidden)]
-            #[allow(unsafe_code, non_snake_case)]
-            #[#crate_ref::collect::internal::small_ctor::ctor]
-            unsafe fn #export_fn_name() {
-                #crate_ref::collect::internal::register::<#ident<#(#generic_params),*>>();
-            }
+            const _: () = {
+                // The constructor only queues a callback. Type resolution runs in collect().
+                #[#crate_ref::collect::internal::small_ctor::ctor]
+                unsafe fn register_specta_type() {
+                    #crate_ref::collect::internal::register::<#ident<#(#generic_params),*>>();
+                }
+            };
         }
     });
 
@@ -437,8 +421,7 @@ fn placeholder_definitions(crate_ref: &TokenStream, params: &[syn::Ident]) -> To
         let name = ident.to_string();
 
         quote! {
-            #[allow(non_camel_case_types)]
-            pub struct #placeholder;
+            struct #placeholder;
             impl #crate_ref::Type for #placeholder {
                 fn definition(_: &mut #crate_ref::Types) -> datatype::DataType {
                     datatype::Generic::new(Cow::Borrowed(#name)).into()

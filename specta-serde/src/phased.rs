@@ -25,6 +25,7 @@ use specta::{
 ///     value: Vec<String>,
 /// }
 /// ```
+#[derive(Debug)]
 pub struct Phased<Serialize, Deserialize>(PhantomData<(Serialize, Deserialize)>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -33,6 +34,7 @@ pub(crate) struct PhasedTy {
     pub(crate) deserialize: DataType,
 }
 
+#[must_use]
 /// Builds an explicit phased [`DataType`] from precomputed serialize and deserialize shapes.
 pub fn phased(serialize: DataType, deserialize: DataType) -> DataType {
     if serialize == deserialize {

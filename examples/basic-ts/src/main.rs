@@ -1,3 +1,5 @@
+//! Export a small collection of Serde records to TypeScript.
+
 use serde::{Deserialize, Serialize};
 use specta::{Type, Types};
 use specta_typescript::Typescript;
@@ -8,7 +10,7 @@ use specta_typescript::Typescript;
 // common in real applications and allow Specta to understand serde attributes
 // when exporting through `specta_serde::Format` below.
 #[derive(Serialize, Deserialize, Type)]
-pub struct User {
+struct User {
     id: u32,
     name: String,
 
@@ -22,7 +24,7 @@ pub struct User {
 }
 
 #[derive(Serialize, Deserialize, Type)]
-pub struct Post {
+struct Post {
     id: u32,
     title: String,
     author: User,
@@ -32,13 +34,13 @@ pub struct Post {
 
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub enum PostStatus {
+enum PostStatus {
     Draft,
     InReview,
     Published,
 }
 
-fn main() {
+fn main() -> Result<(), specta_typescript::Error> {
     // Register every root type you want to export. Specta automatically follows
     // references, so registering `Post` is enough to include `User` and
     // `PostStatus`, but registering roots explicitly is often clearer in apps.
@@ -52,11 +54,9 @@ fn main() {
     // `specta_serde::Format` tells Specta to apply serde's wire-format rules,
     // such as `rename`, `rename_all`, `tag`, `untagged`, and `flatten`.
     //
-    // You can also use `specta_serde::FormatPhases` to allow types to be
-    // narrowed based on if your serializing or deserializing.
-    let output = Typescript::default()
-        .export(&types, specta_serde::Format)
-        .expect("failed to export TypeScript types");
+    // Use `specta_serde::PhasesFormat` for distinct serialization and deserialization shapes.
+    let output = Typescript::default().export(&types, specta_serde::Format)?;
 
     println!("{output}");
+    Ok(())
 }

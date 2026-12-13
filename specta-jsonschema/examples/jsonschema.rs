@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, missing_docs)]
+//! Export a user and post model as a Draft 7 JSON Schema.
 
 use serde::{Deserialize, Serialize};
 use specta::{Type, Types};
@@ -6,7 +6,7 @@ use specta_jsonschema::{JsonSchema, SchemaVersion};
 
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct User {
+struct User {
     pub id: u32,
     pub name: String,
     pub email: Option<String>,
@@ -14,7 +14,7 @@ pub struct User {
 }
 
 #[derive(Serialize, Deserialize, Type)]
-pub enum Role {
+enum Role {
     Admin,
     User,
     Guest,
@@ -22,7 +22,7 @@ pub enum Role {
 
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct Post {
+struct Post {
     pub id: u32,
     pub title: String,
     pub content: String,
@@ -30,7 +30,7 @@ pub struct Post {
     pub tags: Vec<String>,
 }
 
-fn main() {
+fn main() -> Result<(), specta_jsonschema::Error> {
     // Create a type collection with all the types we want to export
     let types = Types::default()
         .register::<User>()
@@ -42,8 +42,8 @@ fn main() {
         .schema_version(SchemaVersion::Draft7)
         .title("My API Types")
         .description("JSON Schema for my API types")
-        .export(&types, specta_serde::Format)
-        .unwrap();
+        .export(&types, specta_serde::Format)?;
 
-    println!("{}", schema);
+    println!("{schema}");
+    Ok(())
 }

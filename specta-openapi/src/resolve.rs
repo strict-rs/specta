@@ -139,12 +139,12 @@ pub(crate) fn resolve(
         probe = probe.field(field_name(index), Field::new(dt.clone()));
     }
     let body = probe.build();
-    NamedDataType::new(PROBE, &mut probe_types, |_, ndt| {
+    let probe_type = NamedDataType::new(PROBE, &mut probe_types, |_, ndt| {
         ndt.ty = Some(body.clone());
     });
 
     let mut components = components(&probe_types, Premapped(format), mode, version)?;
-    let Some(probe) = components.remove(PROBE) else {
+    let Some(probe) = components.remove(probe_type.name.as_ref()) else {
         return Err(Error::UnresolvedOperationTypes);
     };
 
@@ -166,11 +166,11 @@ pub(crate) fn resolve(
     };
     for (original, selected) in request {
         let schema = schema_for(&selected)?;
-        resolved.request.insert(original, schema);
+        resolved.request.extend([(original, schema)]);
     }
     for (original, selected) in response {
         let schema = schema_for(&selected)?;
-        resolved.response.insert(original, schema);
+        resolved.response.extend([(original, schema)]);
     }
 
     Ok((components, resolved))
@@ -180,7 +180,7 @@ pub(crate) fn resolve(
 ///
 /// `#[specta(inline)]` and recursive-inline references are written out at the use site instead, so
 /// they never become one.
-fn is_component(reference: &NamedReference) -> bool {
+const fn is_component(reference: &NamedReference) -> bool {
     matches!(
         reference.inner,
         specta::datatype::NamedReferenceType::Reference { .. }

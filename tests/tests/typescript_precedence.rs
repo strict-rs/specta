@@ -245,7 +245,7 @@ fn intersection_operands_are_parenthesised_by_rendered_shape() {
         DataType::Reference(specta_typescript::define("Opaque")),
         DataType::Reference(Reference::opaque(Branded::new(
             "B",
-            DataType::Primitive(Primitive::str),
+            DataType::Primitive(Primitive::Str),
         ))),
         DataType::Generic(Generic::new("T".into())),
     ]);

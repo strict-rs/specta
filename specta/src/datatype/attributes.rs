@@ -68,11 +68,13 @@ impl Clone for Attributes {
 }
 
 impl Attributes {
+    #[must_use]
     /// Returns the number of stored attribute entries.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[must_use]
     /// Returns `true` when the collection has no entries.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -88,8 +90,8 @@ impl Attributes {
     where
         T: Any + Clone + Eq + Hash + fmt::Debug + Send + Sync + 'static,
     {
-        self.0
-            .insert(key.into(), Arc::new(NamedAttributeValue(value)));
+        let value: Arc<dyn DynAttributeValue> = Arc::new(NamedAttributeValue(value));
+        self.0.extend([(key.into(), value)]);
     }
 
     /// Extends `self` with entries from `other`.
@@ -108,11 +110,20 @@ impl Attributes {
         self.0.remove(key).is_some()
     }
 
+    /// Clear the specified metadata keys while retaining all other attributes.
+    pub fn remove_all<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
+        for key in keys {
+            drop(self.0.remove(key));
+        }
+    }
+
+    #[must_use]
     /// Returns `true` if an attribute entry is present for `key`.
     pub fn contains_key(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
 
+    #[must_use]
     /// Returns the raw type-erased value for a named attribute.
     ///
     /// This is useful when the expected type is not known until runtime.
@@ -122,6 +133,7 @@ impl Attributes {
         self.0.get(key).map(|value| value.value_any())
     }
 
+    #[must_use]
     /// Returns a typed reference to the named attribute value.
     ///
     /// Returns `None` when the key is missing or when the stored value has a
@@ -173,10 +185,12 @@ impl fmt::Debug for Attributes {
         let mut entries = self.0.iter().collect::<Vec<_>>();
         entries.sort_by_key(|(left, _)| *left);
 
-        let mut map = f.debug_map();
-        for (key, value) in entries {
-            map.entry(key, &fmt::from_fn(|f| value.fmt_dyn(f)));
-        }
-        map.finish()
+        f.debug_map()
+            .entries(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, fmt::from_fn(move |f| value.fmt_dyn(f)))),
+            )
+            .finish()
     }
 }

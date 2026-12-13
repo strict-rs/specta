@@ -1,7 +1,8 @@
 [package]
 name = "specta-serde"
 description = "Serde support for Specta"
-version = "0.0.14"
+version = "0.1.0"
+publish = ["strict"]
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = { workspace = true }
 license = "MIT"
@@ -19,8 +20,10 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta.workspace = true
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+strict-test-support.workspace = true
+specta = { workspace = true, features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

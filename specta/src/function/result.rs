@@ -10,6 +10,7 @@ pub trait FunctionResult<TMarker> {
 }
 
 #[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
 pub enum FunctionValueMarker {}
 impl<T: Type> FunctionResult<FunctionValueMarker> for T {
     fn to_datatype(types: &mut Types) -> DataType {
@@ -18,6 +19,7 @@ impl<T: Type> FunctionResult<FunctionValueMarker> for T {
 }
 
 #[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
 pub enum FunctionFutureMarker {}
 impl<F> FunctionResult<FunctionFutureMarker> for F
 where

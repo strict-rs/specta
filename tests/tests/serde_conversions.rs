@@ -418,14 +418,14 @@ enum FieldIdentifierValid {
 mod codec {
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S>(_value: &str, serializer: S) -> Result<S::Ok, S::Error>
+    pub(super) fn serialize<S>(_value: &str, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         serializer.serialize_str("codec")
     }
 
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<String, D::Error>
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<String, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -436,14 +436,14 @@ mod codec {
 mod codec_variant {
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S>(value: &str, serializer: S) -> Result<S::Ok, S::Error>
+    pub(super) fn serialize<S>(value: &str, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         serializer.serialize_str(value)
     }
 
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<String, D::Error>
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<String, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -536,17 +536,18 @@ fn phases_format_splits_container_and_dependents_for_conversions() {
 }
 
 #[test]
-fn apply_accepts_symmetric_container_conversion() {
+fn apply_accepts_symmetric_container_conversion() -> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default().register::<Symmetric>(),
             specta_serde::Format,
         )
-        .expect("apply should accept symmetric serde conversions");
+        .map(drop)
 }
 
 #[test]
-fn phases_format_accepts_generic_try_from_container_conversion() {
+fn phases_format_accepts_generic_try_from_container_conversion()
+-> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<GenericParent<String>>(),
@@ -563,11 +564,12 @@ fn phases_format_accepts_generic_try_from_container_conversion() {
             &Types::default().register::<GenericParent<String>>(),
             specta_serde::PhasesFormat,
         )
-        .expect("PhasesFormat should resolve nested generic references from container conversions");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
-fn custom_codec_requires_explicit_override() {
+fn custom_codec_requires_explicit_override() -> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<CustomCodecNoOverride>(),
@@ -582,11 +584,12 @@ fn custom_codec_requires_explicit_override() {
             &Types::default().register::<CustomCodecWithOverride>(),
             specta_serde::Format,
         )
-        .expect("override should satisfy custom serde codecs");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
-fn custom_codec_variant_requires_explicit_override() {
+fn custom_codec_variant_requires_explicit_override() -> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<VariantCodecNoOverride>(),
@@ -600,11 +603,12 @@ fn custom_codec_variant_requires_explicit_override() {
             &Types::default().register::<VariantCodecWithOverride>(),
             specta_serde::Format,
         )
-        .expect("variant override should satisfy custom serde codecs");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
-fn phased_override_requires_phases_format() {
+fn phased_override_requires_phases_format() -> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<CustomCodecWithPhasedOverride>(),
@@ -618,11 +622,12 @@ fn phased_override_requires_phases_format() {
             &Types::default().register::<CustomCodecWithPhasedOverride>(),
             specta_serde::PhasesFormat,
         )
-        .expect("PhasesFormat should accept phased overrides");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
-fn field_only_phased_override_requires_phases_format() {
+fn field_only_phased_override_requires_phases_format() -> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<FieldOnlyPhasedOverride>(),
@@ -636,7 +641,8 @@ fn field_only_phased_override_requires_phases_format() {
             &Types::default().register::<FieldOnlyPhasedOverride>(),
             specta_serde::PhasesFormat,
         )
-        .expect("phased export should remove phased opaque references");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
@@ -743,10 +749,7 @@ fn newtype_struct_skip_serializing_if_keeps_nullable_payload() {
 
 #[test]
 fn format_rejects_non_trailing_tuple_skip_serializing_if() {
-    for format in [
-        &specta_serde::Format as &dyn specta::Format,
-        &specta_serde::PhasesFormat,
-    ] {
+    for (_, format) in crate::SERDE_FORMATS {
         for types in [
             Types::default().register::<NonTrailingTupleSkipSerializingIf>(),
             Types::default().register::<IndependentlyOmittedTupleSuffix>(),
@@ -761,7 +764,8 @@ fn format_rejects_non_trailing_tuple_skip_serializing_if() {
 }
 
 #[test]
-fn phases_accepts_conditional_omission_before_serialize_skipped_items() {
+fn phases_accepts_conditional_omission_before_serialize_skipped_items()
+-> Result<(), specta_typescript::Error> {
     Typescript::default()
         .export(
             &Types::default()
@@ -769,7 +773,7 @@ fn phases_accepts_conditional_omission_before_serialize_skipped_items() {
                 .register::<SerializeSkippedConditionalVariant>(),
             specta_serde::PhasesFormat,
         )
-        .expect("serialize-skipped items do not occupy tuple positions");
+        .map(drop)
 }
 
 #[test]
@@ -813,25 +817,23 @@ fn skipped_tuple_slots_preserve_conditional_optionality() {
 }
 
 #[test]
-fn conversions_hide_declared_tuple_conditional_omission() {
-    for format in [
-        &specta_serde::Format as &dyn specta::Format,
-        &specta_serde::PhasesFormat,
-    ] {
+fn conversions_hide_declared_tuple_conditional_omission() -> Result<(), specta_typescript::Error> {
+    for (_, format) in crate::SERDE_FORMATS {
         Typescript::default()
             .export(
                 &Types::default().register::<ConvertedConditionalTuple>(),
                 format,
             )
-            .expect("container conversions replace the declared tuple wire shape");
+            .map(drop)?;
 
         Typescript::default()
             .export(
                 &Types::default().register::<ConvertedConditionalEnum>(),
                 format,
             )
-            .expect("container conversions replace the declared enum wire shape");
+            .map(drop)?;
     }
+    Ok(())
 }
 
 #[test]
@@ -885,7 +887,7 @@ fn format_unifies_aliases() {
 }
 
 #[test]
-fn format_rejects_alias_colliding_with_live_key() {
+fn format_rejects_alias_colliding_with_live_key() -> Result<(), specta_typescript::Error> {
     let parsed: alias_collision::FieldAliasCollision = serde_json::from_str(r#"{"b":1}"#).unwrap();
     assert_eq!(parsed.a, 1);
     assert!(parsed.b.is_empty());
@@ -941,7 +943,8 @@ fn format_rejects_alias_colliding_with_live_key() {
                 .register::<alias_collision::ConvertedVariantAliasCollision>(),
             specta_serde::Format,
         )
-        .expect("container conversions replace the colliding declared fields");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
@@ -1041,7 +1044,7 @@ fn phases_format_exports_tagged_variant_aliases() {
 }
 
 #[test]
-fn field_phase_specific_rename_requires_phases() {
+fn field_phase_specific_rename_requires_phases() -> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<FieldPhaseSpecificRename>(),
@@ -1055,11 +1058,12 @@ fn field_phase_specific_rename_requires_phases() {
             &Types::default().register::<FieldPhaseSpecificRename>(),
             specta_serde::PhasesFormat,
         )
-        .expect("PhasesFormat should accept field-level phase-specific renames");
+        .map(drop)?;
+    Ok(())
 }
 
 #[test]
-fn identifier_enums_require_phases() {
+fn identifier_enums_require_phases() -> Result<(), specta_typescript::Error> {
     let err = Typescript::default()
         .export(
             &Types::default().register::<VariantIdentifierValid>(),
@@ -1076,11 +1080,12 @@ fn identifier_enums_require_phases() {
             &Types::default().register::<VariantIdentifierValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect("valid variant_identifier enum should pass in PhasesFormat");
+        .map(drop)?;
     Typescript::default()
         .export(
             &Types::default().register::<FieldIdentifierValid>(),
             specta_serde::PhasesFormat,
         )
-        .expect("valid field_identifier enum should pass in PhasesFormat");
+        .map(drop)?;
+    Ok(())
 }

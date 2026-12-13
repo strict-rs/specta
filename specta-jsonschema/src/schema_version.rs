@@ -13,8 +13,9 @@ pub enum SchemaVersion {
 }
 
 impl SchemaVersion {
+    #[must_use]
     /// Returns the $schema URI for this version
-    pub fn uri(&self) -> &'static str {
+    pub const fn uri(&self) -> &'static str {
         match self {
             Self::Draft7 => "http://json-schema.org/draft-07/schema#",
             Self::Draft201909 => "https://json-schema.org/draft/2019-09/schema",
@@ -22,20 +23,21 @@ impl SchemaVersion {
         }
     }
 
+    #[must_use]
     /// Returns the key used for definitions in this version
     /// Draft 7 uses "definitions", newer versions use "$defs"
-    pub fn definitions_key(&self) -> &'static str {
+    pub const fn definitions_key(&self) -> &'static str {
         match self {
             Self::Draft7 => "definitions",
             Self::Draft201909 | Self::Draft202012 => "$defs",
         }
     }
 
-    pub(crate) fn uses_prefix_items(self) -> bool {
+    pub(crate) const fn uses_prefix_items(self) -> bool {
         matches!(self, Self::Draft202012)
     }
 
-    pub(crate) fn supports_unevaluated_properties(self) -> bool {
+    pub(crate) const fn supports_unevaluated_properties(self) -> bool {
         !matches!(self, Self::Draft7)
     }
 }

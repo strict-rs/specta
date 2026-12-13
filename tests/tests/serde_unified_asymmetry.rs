@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 use specta::{Type, Types};
 use specta_typescript::Typescript;
+use strict_test_support::{ResultFailure, ensure_ok};
 
 // --- One-sided field rename ---
 
@@ -798,7 +799,8 @@ fn variant_rename_all_on_tuple_variant_is_not_direction_dependent() {
 }
 
 #[test]
-fn struct_rename_all_without_live_named_field_keys_is_not_direction_dependent() {
+fn struct_rename_all_without_live_named_field_keys_is_not_direction_dependent()
+-> Result<(), ResultFailure<specta_typescript::Error>> {
     for (name, result) in [
         (
             "TupleStructOneSidedRenameAll",
@@ -822,12 +824,9 @@ fn struct_rename_all_without_live_named_field_keys_is_not_direction_dependent() 
             ),
         ),
     ] {
-        result.unwrap_or_else(|err| {
-            panic!(
-                "{name}: one-sided rename_all without live named field keys should export under Format: {err}"
-            )
-        });
+        ensure_ok(result, name).map(drop)?;
     }
+    Ok(())
 }
 
 #[test]
@@ -848,21 +847,21 @@ fn struct_rename_all_with_a_live_named_field_still_requires_phases_format() {
 }
 
 #[test]
-fn noop_directional_renames_export_fine_under_format() {
-    fn assert_exports<T: Type>(name: &str) {
-        Typescript::default()
-            .export(&Types::default().register::<T>(), specta_serde::Format)
-            .unwrap_or_else(|err| {
-                panic!("{name}: no-op directional rename should export under Format: {err}")
-            });
+fn noop_directional_renames_export_fine_under_format()
+-> Result<(), ResultFailure<specta_typescript::Error>> {
+    fn export<T: Type>() -> Result<String, ResultFailure<specta_typescript::Error>> {
+        ensure_ok(
+            Typescript::default().export(&Types::default().register::<T>(), specta_serde::Format),
+            std::any::type_name::<T>(),
+        )
     }
 
-    assert_exports::<FieldNoopOneSidedRename>("FieldNoopOneSidedRename");
-    assert_exports::<RenameAllNoop>("RenameAllNoop");
-    assert_exports::<RenameAllCoincidence>("RenameAllCoincidence");
-    assert_exports::<VariantNoopOneSidedRename>("VariantNoopOneSidedRename");
-    assert_exports::<EnumRenameAllNoop>("EnumRenameAllNoop");
-    assert_exports::<ContainerRenameNoop>("ContainerRenameNoop");
+    export::<FieldNoopOneSidedRename>().map(drop)?;
+    export::<RenameAllNoop>().map(drop)?;
+    export::<RenameAllCoincidence>().map(drop)?;
+    export::<VariantNoopOneSidedRename>().map(drop)?;
+    export::<EnumRenameAllNoop>().map(drop)?;
+    export::<ContainerRenameNoop>().map(drop)
 }
 
 #[test]

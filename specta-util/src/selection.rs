@@ -39,15 +39,15 @@ macro_rules! selection {
         #[allow(non_camel_case_types)]
         mod selection {
             mod deps {
-                pub use $crate::__private::{serde, specta};
+                pub(super) use $crate::__private::{serde, specta};
             }
 
-            pub mod definition {
+            pub(super) mod definition {
                 #[derive(super::deps::serde::Serialize, super::deps::specta::Type)]
                 #[serde(crate = "super::deps::serde")]
                 #[specta(crate = super::deps::specta, inline)]
-                pub struct $name<$($n,)*> {
-                    $(pub $n: $n),*
+                pub(crate) struct $name<$($n,)+> {
+                    $(pub(crate) $n: $n),+
                 }
             }
         }
@@ -55,14 +55,12 @@ macro_rules! selection {
     };
     ( $s:ident, { $($n:ident),+ $(,)? } as $name:ident ) => {{
         $crate::selection!(@define { $($n),+ } as $name);
-        #[allow(non_camel_case_types)]
-        $name { $($n: $s.$n,)* }
+        $name { $($n: $s.$n,)+ }
     }};
     ( $s:expr, { $($n:ident),+ $(,)? } as $name:ident ) => {{
         $crate::selection!(@define { $($n),+ } as $name);
-        #[allow(non_camel_case_types)]
         let value = $s;
-        $name { $($n: value.$n,)* }
+        $name { $($n: value.$n,)+ }
     }};
     ( $s:ident, { $($n:ident),+ $(,)? } ) => {{
         $crate::selection!($s, { $($n),+ } as Selection)
@@ -73,8 +71,7 @@ macro_rules! selection {
 
     ( $s:expr, [{ $($n:ident),+ $(,)? }] as $name:ident ) => {{
         $crate::selection!(@define { $($n),+ } as $name);
-        #[allow(non_camel_case_types)]
-        $s.into_iter().map(|v| $name { $($n: v.$n,)* }).collect::<Vec<_>>()
+        $s.into_iter().map(|v| $name { $($n: v.$n,)+ }).collect::<Vec<_>>()
     }};
     ( $s:expr, [{ $($n:ident),+ $(,)? }] ) => {{
         $crate::selection!($s, [{ $($n),+ }] as Selection)
