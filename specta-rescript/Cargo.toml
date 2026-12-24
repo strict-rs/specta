@@ -1,16 +1,17 @@
 [package]
 name = "specta-rescript"
+publish.workspace = true
 description = "Export your Rust types to ReScript"
-version = "0.0.2"
+version = "0.0.4"
 authors = ["Rory Finnegan <rory@rofinn.dev>", "Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = { workspace = true }
-license = "MIT"
-repository = { workspace = true }
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-rescript/latest/specta-rescript"
 keywords = ["specta", "rescript", "typesafe"]
 categories = ["web-programming"]
 readme = "README.md"
-rust-version = { workspace = true }
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -20,9 +21,9 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
-thiserror = "2.0"
+specta = { workspace = true, features = ["derive"] }
+specta-serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }

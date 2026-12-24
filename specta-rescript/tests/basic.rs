@@ -1,3 +1,7 @@
+//! Output tests for the core type shapes the ReScript exporter supports.
+
+#![allow(dead_code)] // The types are only exercised through their `Type` impls.
+
 use specta::{
     Type, Types,
     datatype::{DataType, Field, NamedDataType, Primitive, Struct},
@@ -527,12 +531,16 @@ fn test_named_variant_with_only_skipped_fields_is_unit() {
 #[test]
 fn test_duplicate_rescript_type_names_are_rejected() {
     let mut types = Types::default();
-    NamedDataType::new("Duplicate", &mut types, |_, ty| {
+    {
+        let mut ty = NamedDataType::new("Duplicate");
         ty.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Duplicate", &mut types, |_, ty| {
+        types.declare(ty)
+    };
+    {
+        let mut ty = NamedDataType::new("Duplicate");
         ty.ty = Some(Primitive::i32.into());
-    });
+        types.declare(ty)
+    };
 
     assert!(matches!(
         ReScript::default().export(&types),
@@ -543,8 +551,9 @@ fn test_duplicate_rescript_type_names_are_rejected() {
 #[test]
 fn test_hidden_named_references_are_rejected() {
     let mut types = Types::default();
-    let hidden = NamedDataType::new("Hidden", &mut types, |_, _| {});
-    NamedDataType::new("UsesHidden", &mut types, |_, datatype| {
+    let hidden = types.declare(NamedDataType::new("Hidden"));
+    {
+        let mut datatype = NamedDataType::new("UsesHidden");
         datatype.ty = Some(
             Struct::named()
                 .field(
@@ -553,7 +562,8 @@ fn test_hidden_named_references_are_rejected() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     assert!(matches!(
         ReScript::default().without_serde().export(&types),
@@ -746,8 +756,53 @@ fn test_deprecated_type() {
     }
     let types = Types::default().register::<OldType>();
     let out = ReScript::default().without_serde().export(&types).unwrap();
-    assert!(out.contains("/** @deprecated"), "output: {out}");
-    assert!(out.contains("use NewType instead"), "output: {out}");
+    assert!(
+        out.contains("@deprecated use NewType instead"),
+        "output: {out}"
+    );
+    assert_eq!(out.matches("/**").count(), 1, "output: {out}");
+}
+
+/// ReScript rejects two doc comments in a row, so a declaration which has both
+/// docs and a deprecation has to render them as one block.
+#[test]
+#[allow(deprecated)]
+fn test_docs_and_deprecation_share_one_comment_block() {
+    /// A documented type.
+    #[derive(Type)]
+    #[deprecated = "use NewType instead"]
+    struct OldType {
+        value: String,
+    }
+
+    #[derive(Type)]
+    enum OldEnum {
+        /// A documented variant.
+        #[deprecated(note = "use B")]
+        A,
+    }
+
+    let types = Types::default().register::<OldType>().register::<OldEnum>();
+    let out = ReScript::default().without_serde().export(&types).unwrap();
+    assert!(
+        out.contains(
+            " * A documented type.
+ *
+ * @deprecated use NewType instead
+ */"
+        ),
+        "output: {out}"
+    );
+    assert!(
+        out.contains(
+            "   * A documented variant.
+   *
+   * @deprecated use B
+   */"
+        ),
+        "output: {out}"
+    );
+    assert_eq!(out.matches("/**").count(), 2, "output: {out}");
 }
 
 #[test]

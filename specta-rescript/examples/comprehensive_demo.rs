@@ -1,3 +1,7 @@
+//! Exercises the full range of specta-rescript features against a task management model.
+
+#![allow(dead_code)] // The types are only exercised through their `Type` impls.
+
 use specta::{Type, Types};
 
 /// Comprehensive demonstration of all specta-rescript functionality.
@@ -287,6 +291,7 @@ struct SystemHealth {
     memory_usage: f64,
 }
 
+/// Register the example types with a fresh registry.
 pub fn types() -> Types {
     Types::default()
         // Enums
@@ -330,7 +335,7 @@ fn main() {
 
     let output = ReScript::default().export(&types).unwrap();
     let lines = output.lines().count();
-    let types_count = types.len();
+    let types_count = types.named_len();
 
     println!("Generated {lines} lines of ReScript across {types_count} types.\n");
     println!("First 40 lines:\n");

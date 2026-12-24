@@ -13,6 +13,32 @@ pub enum Error {
     #[error("Invalid identifier: {0}")]
     InvalidIdentifier(String),
 
+    /// Multiple Rust types render as the same top-level Swift declaration.
+    #[error("Duplicate Swift type name {name:?}: {first} and {second} both export as {name}")]
+    DuplicateTypeName {
+        /// The colliding Swift declaration name.
+        name: String,
+        /// Rust identity of the first declaration.
+        first: String,
+        /// Rust identity of the second declaration.
+        second: String,
+    },
+
+    /// Multiple members of one Rust type render as the same Swift identifier.
+    #[error(
+        "Duplicate Swift member name {name:?} in {type_name}: {first:?} and {second:?} both export as {name}"
+    )]
+    DuplicateMemberName {
+        /// The Rust type whose members collide.
+        type_name: String,
+        /// The colliding Swift property or case name.
+        name: String,
+        /// Wire name of the first member.
+        first: String,
+        /// Wire name of the second member.
+        second: String,
+    },
+
     /// Circular reference detected in type definitions.
     #[error("Circular reference detected")]
     CircularReference,

@@ -1,22 +1,73 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    hash::{BuildHasherDefault, Hasher},
+};
 
 use specta::{
     Types,
     datatype::{
-        DataType, Enum, Field, Fields, Generic, NamedFields, NamedReference, NamedReferenceType,
-        Reference, Variant,
+        DataType, Enum, Field, Fields, Generic, NamedDataType, NamedFields, NamedReference,
+        NamedReferenceType, Reference, Variant,
     },
 };
 
 use crate::{
-    Error, Phase, PhaseRewrite, container_rename_all_rule, enum_variant_field_rename_rule,
+    Error, Phase, PhaseRewrite, enum_variant_field_rename_rule,
     inflection::RenameRule,
     parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs},
     phase_field_key,
     phased::PhasedTy,
     repr::EnumRepr,
-    serialized_variant_name,
+    select_phase_rule, serialized_variant_name,
 };
+
+/// A fast, non-cryptographic hasher for the walk's memo sets.
+///
+/// Their keys are references into the type graph - developer-authored Rust
+/// types, never attacker-controlled input - so `SipHash`'s DoS resistance buys
+/// nothing while its cost lands on the hottest maps of the pass.
+#[derive(Default, Clone, Copy)]
+struct ValidationHasher(u64);
+
+impl Hasher for ValidationHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        // rustc's FxHash step: multiply-xor over 8-byte words.
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.add(u64::from_ne_bytes(*chunk));
+        }
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_ne_bytes(word));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.add(u64::from(value));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+}
+
+impl ValidationHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type ValidationSet<T> = HashSet<T, BuildHasherDefault<ValidationHasher>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ApplyMode {
@@ -25,21 +76,41 @@ pub enum ApplyMode {
 }
 
 pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
-    for ndt in types.into_unsorted_iter() {
+    // Declarations are roots too, and the first error aborts the walk. Which
+    // invalid declaration reports first must not depend on a build's type
+    // identities, so errors come from the exporter's sorted order (name, module
+    // path, location). Sorting the whole graph is only needed to pick that
+    // error, so a graph is first walked in storage order and walked again
+    // sorted only when it turns out to be invalid.
+    validate_declarations(types, types.iter_unsorted(), mode)
+        .or_else(|_| validate_declarations(types, types.iter_sorted(), mode))
+}
+
+fn validate_declarations<'a>(
+    types: &'a Types,
+    declarations: impl Iterator<Item = &'a NamedDataType>,
+    mode: ApplyMode,
+) -> Result<(), Error> {
+    let mut checked_references = ValidationVisits::batch();
+    // One path buffer serves every root: each walk truncates what it pushed.
+    let mut path = ValidationPath::default();
+    for ndt in declarations {
         let Some(ty) = &ndt.ty else {
             continue;
         };
 
+        path.reset(ndt.name.as_ref());
         inner(
             ty,
             types,
-            &mut HashSet::new(),
-            ndt.name.to_string(),
+            &mut checked_references,
+            &mut path,
             mode,
             true,
             None,
             FlattenDirections::LIVE,
         )?;
+        checked_references.finish_root();
     }
 
     // Generic definitions are necessarily conditional: an internally tagged
@@ -47,21 +118,24 @@ pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
     // Walk registered roots as use sites so their concrete generic arguments
     // are available through `GenericEnv` when following the named reference.
     for root in types.roots() {
+        path.reset("<root>");
         inner(
             root,
             types,
-            &mut HashSet::new(),
-            "<root>".to_string(),
+            &mut checked_references,
+            &mut path,
             mode,
             true,
             None,
             FlattenDirections::LIVE,
         )?;
+        checked_references.finish_root();
     }
 
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn validate_datatype_for_mode(
     dt: &DataType,
     types: &Types,
@@ -70,8 +144,30 @@ pub(crate) fn validate_datatype_for_mode(
     inner(
         dt,
         types,
-        &mut HashSet::new(),
-        "<top-level>".to_string(),
+        &mut ValidationVisits::default(),
+        &mut ValidationPath::new("<top-level>"),
+        mode,
+        true,
+        None,
+        FlattenDirections::LIVE,
+    )
+}
+
+/// Validates `dt` on the assumption that every declaration in `types` already
+/// passed [`validate_for_mode`] in `mode`.
+pub(crate) fn validate_datatype_in_validated_graph(
+    dt: &DataType,
+    types: &Types,
+    mode: ApplyMode,
+) -> Result<(), Error> {
+    inner(
+        dt,
+        types,
+        &mut ValidationVisits {
+            graph_validated: true,
+            ..ValidationVisits::default()
+        },
+        &mut ValidationPath::new("<top-level>"),
         mode,
         true,
         None,
@@ -88,8 +184,8 @@ pub(crate) fn validate_datatype_for_mode_shallow(
     inner(
         dt,
         types,
-        &mut HashSet::new(),
-        "<top-level>".to_string(),
+        &mut ValidationVisits::default(),
+        &mut ValidationPath::new("<top-level>"),
         mode,
         false,
         None,
@@ -97,18 +193,336 @@ pub(crate) fn validate_datatype_for_mode_shallow(
     )
 }
 
+/// A root's cycle guard is not a proof until the whole root succeeds. Keep it
+/// separate from reusable proofs, including when a cycle points back into an
+/// ancestor whose remaining fields have not been checked yet.
+#[derive(Default)]
+struct ValidationVisits {
+    active_root: ValidationSet<(Reference, FlattenDirections)>,
+    candidates: Vec<(Reference, FlattenDirections)>,
+    completed: Option<ValidationSet<(Reference, FlattenDirections)>>,
+    inexact_key: bool,
+    /// Set when every declaration in `types` already passed
+    /// [`validate_for_mode`], which walks each one with both flatten directions
+    /// live, so a closed reference reached live needs no second walk.
+    graph_validated: bool,
+    /// Declaration bodies queued instead of followed recursively, and errors
+    /// whose bodies must be validated first.
+    ///
+    /// Every body was already claimed in `active_root`, so the walk that drains
+    /// it sees the same cycle guard the recursive follow did. Only references
+    /// that add no generic bindings are queued (see `follow_adds_no_bindings`),
+    /// so the body can be walked later without the caller's frames.
+    pending: Vec<Pending>,
+}
+
+impl ValidationVisits {
+    fn batch() -> Self {
+        Self {
+            completed: Some(ValidationSet::default()),
+            ..Self::default()
+        }
+    }
+
+    fn enter(
+        &mut self,
+        reference: &NamedReference,
+        env: Option<&GenericEnv<'_>>,
+        directions: FlattenDirections,
+    ) -> bool {
+        // Only closed, ordinary references have context-independent bodies, so
+        // only their visits are reused across roots. Every other visit is keyed
+        // by `exact_reference_key`, which resolves the generics in scope, so the
+        // cycle guard only skips a visit identical to one already walked in
+        // this root. When that key falls back to its syntactic form, two
+        // different visits can share it, and `finish_root` then reuses none of
+        // the root's visits.
+        let closed = matches!(&reference.inner, NamedReferenceType::Reference { generics, .. } if generics.is_empty())
+            && env.is_none_or(|env| !env.has_bindings);
+        if closed && self.graph_validated && directions == FlattenDirections::LIVE {
+            return false;
+        }
+        let reusable = self.completed.is_some() && closed;
+        let key = match exact_reference_key(reference, env) {
+            Some(key) => (key, directions),
+            None => {
+                self.inexact_key = true;
+                (Reference::Named(reference.clone()), directions)
+            }
+        };
+        if reusable
+            && self
+                .completed
+                .as_ref()
+                .is_some_and(|set| set.contains(&key))
+        {
+            return false;
+        }
+        if !reusable {
+            return self.active_root.insert(key);
+        }
+        if !self.active_root.insert(key.clone()) {
+            return false;
+        }
+        self.candidates.push(key);
+        true
+    }
+
+    fn finish_root(&mut self) {
+        // A syntactic key fallback elsewhere in this root could have let its
+        // cycle guard skip a visit that was never walked. Do not promote any of
+        // that root's visits.
+        if !self.inexact_key
+            && let Some(completed) = &mut self.completed
+        {
+            completed.extend(self.candidates.drain(..));
+        }
+        self.candidates.clear();
+        // Clearing touches every bucket, and the table keeps the capacity of
+        // the largest root it ever held, so a root that visited nothing (or
+        // little) must not pay for the largest one each time.
+        if !self.active_root.is_empty() {
+            if self.active_root.capacity() > 64
+                && self.active_root.len() * 8 < self.active_root.capacity()
+            {
+                self.active_root = ValidationSet::default();
+            } else {
+                self.active_root.clear();
+            }
+        }
+        self.inexact_key = false;
+    }
+}
+
+/// The diagnostic path of the node the walk is currently visiting.
+///
+/// A path is only ever read when validation fails, yet every visited node used
+/// to build its own `String` for one (`format!("{path}.{name}")`), which made
+/// path formatting the single largest cost of the walk. One buffer is instead
+/// pushed and truncated as the walk enters and leaves nodes, and the helpers
+/// that only name the node in an error take the current path as a `&str`.
+#[derive(Default)]
+struct ValidationPath {
+    buf: String,
+}
+
+impl ValidationPath {
+    fn new(root: &str) -> Self {
+        let mut buf = String::with_capacity(root.len() + 16);
+        buf.push_str(root);
+        Self { buf }
+    }
+
+    /// Starts the path over at `root`, keeping the buffer.
+    fn reset(&mut self, root: &str) {
+        self.buf.clear();
+        self.buf.push_str(root);
+    }
+
+    fn as_str(&self) -> &str {
+        &self.buf
+    }
+
+    /// Runs `f` with `segment` appended, removing it again even when `f`
+    /// fails.
+    fn with_segment<R>(
+        &mut self,
+        segment: impl FnOnce(&mut String),
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mark = self.buf.len();
+        segment(&mut self.buf);
+        let result = f(self);
+        self.buf.truncate(mark);
+        result
+    }
+
+    /// Appends `.name`.
+    fn with_field<R>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.with_segment(
+            |buf| {
+                buf.push('.');
+                buf.push_str(name);
+            },
+            f,
+        )
+    }
+
+    /// Appends `::name`.
+    fn with_variant<R>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.with_segment(
+            |buf| {
+                buf.push_str("::");
+                buf.push_str(name);
+            },
+            f,
+        )
+    }
+
+    /// Appends `[index]`.
+    fn with_index<R>(&mut self, index: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.with_segment(
+            |buf| {
+                buf.push('[');
+                buf.push_str(&index.to_string());
+                buf.push(']');
+            },
+            f,
+        )
+    }
+
+    /// Appends a literal suffix, e.g. `.<map_key>`.
+    fn with_suffix<R>(&mut self, suffix: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.with_segment(|buf| buf.push_str(suffix), f)
+    }
+
+    /// Replaces the path with a fresh root, returning the replaced path so the
+    /// caller can put it back with [`Self::restore`].
+    fn swap_root(&mut self, root: &str) -> String {
+        let saved = std::mem::replace(&mut self.buf, String::with_capacity(root.len() + 16));
+        self.buf.push_str(root);
+        saved
+    }
+
+    fn restore(&mut self, saved: String) {
+        self.buf = saved;
+    }
+}
+
+/// Walks `dt`, then walks the declaration bodies that the walk queued instead
+/// of following recursively.
+///
+/// A named reference normally nests one call per link, which overflows the
+/// stack on a long chain of declarations. References that add no generic
+/// bindings are queued in [`ValidationVisits::pending`] and walked here in a
+/// loop, so the recursion depth follows the datatype tree, not the chain.
+/// One item of the pending stack.
+enum Pending {
+    /// A declaration body to validate.
+    Body(NamedReference, FlattenDirections),
+    /// An error found after the bodies below it were queued.
+    ///
+    /// The bodies are validated first, because the recursion reached them
+    /// before the walk that found this error reached its own failing node.
+    Error(Error),
+}
+
 fn inner(
     dt: &DataType,
     types: &Types,
-    checked_references: &mut HashSet<(Reference, FlattenDirections)>,
-    path: String,
+    checked_references: &mut ValidationVisits,
+    path: &mut ValidationPath,
+    mode: ApplyMode,
+    follow_named_references: bool,
+    env: Option<&GenericEnv<'_>>,
+    root_directions: FlattenDirections,
+) -> Result<(), Error> {
+    let start = checked_references.pending.len();
+    let walked = walk_datatype(
+        dt,
+        types,
+        checked_references,
+        path,
+        mode,
+        follow_named_references,
+        env,
+        root_directions,
+    );
+
+    // The pending list is a stack, so the bodies this walk queued are visited
+    // in source order once the batch is reversed: that is the order the
+    // recursion reached them in.
+    checked_references.pending[start..].reverse();
+    if let Err(err) = walked {
+        // Every body above this point was reached before the failing node, so
+        // each of their errors is reported first. Keep the walk's error below
+        // them.
+        checked_references
+            .pending
+            .insert(start, Pending::Error(err));
+    }
+
+    drain_pending(checked_references, types, mode, follow_named_references)
+}
+
+/// Validates the queued declaration bodies, in the order the recursion reached
+/// them.
+///
+/// A body is walked at the point its reference was found, so an error it
+/// reports wins over the error of the walk that queued it: every error item is
+/// pushed below the bodies queued before it.
+fn drain_pending(
+    checked_references: &mut ValidationVisits,
+    types: &Types,
+    mode: ApplyMode,
+    follow_named_references: bool,
+) -> Result<(), Error> {
+    while let Some(item) = checked_references.pending.pop() {
+        match item {
+            Pending::Error(err) => return Err(err),
+            Pending::Body(reference, directions) => {
+                let Some(ndt) = types.get(&reference) else {
+                    continue;
+                };
+                let Some(ty) = ndt.ty.as_ref() else {
+                    continue;
+                };
+                // The recursive follow reset the path to the declaration's own
+                // name so an error names that declaration; do the same from the
+                // queue.
+                let mut path = ValidationPath::new(ndt.name.as_ref());
+                let start = checked_references.pending.len();
+                let walked = walk_datatype(
+                    ty,
+                    types,
+                    checked_references,
+                    &mut path,
+                    mode,
+                    follow_named_references,
+                    None,
+                    directions,
+                );
+                checked_references.pending[start..].reverse();
+                if let Err(err) = walked {
+                    checked_references
+                        .pending
+                        .insert(start, Pending::Error(err));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether following `reference` binds no concrete type to a generic parameter.
+///
+/// A plain reference adds an empty frame, and a reference whose arguments are
+/// all placeholders only renames placeholders; neither makes a lookup resolve to
+/// a concrete datatype, so the body can be validated later in the enclosing
+/// (unbound) environment. A reference that binds a concrete argument must be
+/// walked in the caller's frame.
+fn follow_adds_no_bindings(reference: &NamedReference) -> bool {
+    match &reference.inner {
+        NamedReferenceType::Reference { generics, .. } => generics
+            .iter()
+            .all(|(_, ty)| matches!(ty, DataType::Generic(_))),
+        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => false,
+    }
+}
+
+fn walk_datatype(
+    dt: &DataType,
+    types: &Types,
+    checked_references: &mut ValidationVisits,
+    path: &mut ValidationPath,
     mode: ApplyMode,
     follow_named_references: bool,
     env: Option<&GenericEnv<'_>>,
     root_directions: FlattenDirections,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Nullable(ty) => inner(
+        DataType::Nullable(ty) => walk_datatype(
             ty,
             types,
             checked_references,
@@ -119,38 +533,44 @@ fn inner(
             root_directions,
         )?,
         DataType::Map(map) => {
-            inner(
-                map.key_ty(),
-                types,
-                checked_references,
-                format!("{path}.<map_key>"),
-                mode,
-                follow_named_references,
-                env,
-                root_directions,
-            )?;
-            inner(
-                map.value_ty(),
-                types,
-                checked_references,
-                format!("{path}.<map_value>"),
-                mode,
-                follow_named_references,
-                env,
-                root_directions,
-            )?;
+            path.with_suffix(".<map_key>", |path| {
+                walk_datatype(
+                    map.key_ty(),
+                    types,
+                    checked_references,
+                    path,
+                    mode,
+                    follow_named_references,
+                    env,
+                    root_directions,
+                )
+            })?;
+            path.with_suffix(".<map_value>", |path| {
+                walk_datatype(
+                    map.value_ty(),
+                    types,
+                    checked_references,
+                    path,
+                    mode,
+                    follow_named_references,
+                    env,
+                    root_directions,
+                )
+            })?;
         }
         DataType::List(list) => {
-            inner(
-                &list.ty,
-                types,
-                checked_references,
-                format!("{path}.<list_item>"),
-                mode,
-                follow_named_references,
-                env,
-                root_directions,
-            )?;
+            path.with_suffix(".<list_item>", |path| {
+                walk_datatype(
+                    &list.ty,
+                    types,
+                    checked_references,
+                    path,
+                    mode,
+                    follow_named_references,
+                    env,
+                    root_directions,
+                )
+            })?;
         }
         DataType::Struct(strct) => {
             let container_attrs = SerdeContainerAttrs::from_attributes(&strct.attributes)?;
@@ -159,10 +579,10 @@ fn inner(
                     attrs.resolved_from.is_some() || attrs.resolved_try_from.is_some()
                 });
             validate_container_attributes(
-                &strct.attributes,
+                container_attrs.as_ref(),
                 types,
                 checked_references,
-                &path,
+                path,
                 mode,
                 env,
                 root_directions,
@@ -170,28 +590,28 @@ fn inner(
             if let Some(attrs) = &container_attrs {
                 if attrs.variant_identifier || attrs.field_identifier {
                     return Err(Error::invalid_phased_type_usage(
-                        path,
+                        path.as_str(),
                         "`#[serde(variant_identifier)]` and `#[serde(field_identifier)]` are only valid on enums",
                     ));
                 }
 
                 if attrs.untagged {
                     return Err(Error::invalid_phased_type_usage(
-                        path,
+                        path.as_str(),
                         "`#[serde(untagged)]` is only valid on enums",
                     ));
                 }
 
                 if attrs.content.is_some() {
                     return Err(Error::invalid_phased_type_usage(
-                        path,
+                        path.as_str(),
                         "`#[serde(content = ...)]` is only valid on enums",
                     ));
                 }
 
                 if attrs.tag.is_some() && !matches!(&strct.fields, Fields::Named(_)) {
                     return Err(Error::invalid_phased_type_usage(
-                        path,
+                        path.as_str(),
                         "`#[serde(tag = ...)]` on structs requires named fields",
                     ));
                 }
@@ -204,12 +624,12 @@ fn inner(
                 && let [field] = unnamed.fields.as_slice()
                 && !field
                     .attributes
-                    .contains_key(specta::markers::SERDE_NEWTYPE_SKIP_IGNORED_MARKER)
+                    .contains_key("specta:serde_newtype_skip_ignored")
                 && SerdeFieldAttrs::from_attributes(&field.attributes)?
                     .is_some_and(|attrs| attrs.skip_serializing || attrs.skip_deserializing)
             {
                 return Err(Error::invalid_usage_of_skip(
-                    path,
+                    path.as_str(),
                     "serde ignores `skip` on a newtype struct's only field (the wire format \
                      stays the bare inner value), so the export cannot represent it; remove \
                      the attribute -- it has no effect on the serde wire format",
@@ -224,7 +644,7 @@ fn inner(
                             .as_ref()
                             .is_none_or(|attrs| attrs.resolved_into.is_none())
                     {
-                        validate_unnamed_conditional_omission(unnamed, &path)?;
+                        validate_unnamed_conditional_omission(unnamed, path.as_str())?;
                     }
                     for (idx, (field, _)) in unnamed
                         .fields
@@ -232,7 +652,9 @@ fn inner(
                         .enumerate()
                         .filter_map(|(idx, field)| field.ty.as_ref().map(|ty| (idx, (field, ty))))
                     {
-                        validate_field_attributes(field, format!("{path}[{idx}]"), mode)?;
+                        path.with_index(idx, |path| {
+                            validate_field_attributes(field, path.as_str(), mode)
+                        })?;
                     }
                     for (idx, (field, ty)) in unnamed
                         .fields
@@ -240,23 +662,26 @@ fn inner(
                         .enumerate()
                         .filter_map(|(idx, field)| field.ty.as_ref().map(|ty| (idx, (field, ty))))
                     {
-                        inner(
-                            ty,
-                            types,
-                            checked_references,
-                            format!("{path}[{idx}]"),
-                            mode,
-                            follow_named_references,
-                            env,
-                            root_directions.and(FlattenDirections::for_field(field)?),
-                        )?;
+                        let directions = root_directions.and(FlattenDirections::for_field(field)?);
+                        path.with_index(idx, |path| {
+                            walk_datatype(
+                                ty,
+                                types,
+                                checked_references,
+                                path,
+                                mode,
+                                follow_named_references,
+                                env,
+                                directions,
+                            )
+                        })?;
                     }
                 }
                 Fields::Named(named) => {
                     validate_named_field_keys(
                         named,
-                        struct_field_key_rules(&strct.attributes, &path)?,
-                        &path,
+                        struct_field_key_rules(container_attrs.as_ref(), path.as_str())?,
+                        path.as_str(),
                         declared_deserialize_live,
                         mode,
                     )?;
@@ -265,32 +690,37 @@ fn inner(
                         .iter()
                         .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, (field, ty))))
                     {
-                        validate_field_attributes(field, format!("{path}.{name}"), mode)?;
-                        validate_flatten_field(
-                            field,
-                            ty,
-                            types,
-                            &format!("{path}.{name}"),
-                            mode,
-                            root_directions,
-                            env,
-                        )?;
+                        path.with_field(name, |path| {
+                            validate_field_attributes(field, path.as_str(), mode)?;
+                            validate_flatten_field(
+                                field,
+                                ty,
+                                types,
+                                path.as_str(),
+                                mode,
+                                root_directions,
+                                env,
+                            )
+                        })?;
                     }
                     for (name, (field, ty)) in named
                         .fields
                         .iter()
                         .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, (field, ty))))
                     {
-                        inner(
-                            ty,
-                            types,
-                            checked_references,
-                            format!("{path}.{name}"),
-                            mode,
-                            follow_named_references,
-                            env,
-                            root_directions.and(FlattenDirections::for_field(field)?),
-                        )?;
+                        let directions = root_directions.and(FlattenDirections::for_field(field)?);
+                        path.with_field(name, |path| {
+                            walk_datatype(
+                                ty,
+                                types,
+                                checked_references,
+                                path,
+                                mode,
+                                follow_named_references,
+                                env,
+                                directions,
+                            )
+                        })?;
                     }
                 }
             }
@@ -309,30 +739,38 @@ fn inner(
             };
             // Untagged enums never emit variant names, so attrs that only
             // rename variant labels are not part of the wire shape for them.
-            let variant_names_emitted =
-                !matches!(EnumRepr::from_attrs(&enm.attributes)?, EnumRepr::Untagged);
+            let repr = EnumRepr::from_attrs(&enm.attributes)?;
+            let variant_names_emitted = !matches!(repr, EnumRepr::Untagged);
             validate_container_attributes(
-                &enm.attributes,
+                container_attrs.as_ref(),
                 types,
                 checked_references,
-                &path,
+                path,
                 mode,
                 env,
                 root_directions,
             )?;
             if container_attrs.as_ref().is_some_and(|attrs| attrs.default) {
                 return Err(Error::invalid_phased_type_usage(
-                    path,
+                    path.as_str(),
                     "`#[serde(default)]` is only valid on structs",
                 ));
             }
-            validate_identifier_enum(enm, &path, mode)?;
-            validate_enum(enm, types, path.clone(), mode, declared_directions, env)?;
+            validate_identifier_enum(enm, path.as_str(), mode)?;
+            validate_enum(
+                enm,
+                types,
+                &repr,
+                path.as_str(),
+                mode,
+                declared_directions,
+                env,
+            )?;
             if variant_names_emitted {
                 validate_variant_aliases(
                     enm,
                     &container_attrs,
-                    &path,
+                    path.as_str(),
                     declared_directions.deserialize,
                     mode,
                 )?;
@@ -340,130 +778,154 @@ fn inner(
 
             for (variant_name, variant) in &enm.variants {
                 let variant_is_rendered = variant_is_rendered(variant)?;
-                validate_variant_attributes(variant, format!("{path}::{variant_name}"), mode)?;
                 let variant_directions =
                     FlattenDirections::for_variant(variant)?.and(root_directions);
-                if variant_names_emitted && variant_is_rendered {
-                    validate_variant_key(variant_name, variant, &container_attrs, &path, mode)?;
-                }
-                match &variant.fields {
-                    Fields::Unit => {}
-                    Fields::Named(named) => {
-                        if variant_is_rendered {
-                            validate_named_field_keys(
-                                named,
-                                variant_field_key_rules(&container_attrs, variant, variant_name)?,
-                                &format!("{path}::{variant_name}"),
-                                declared_directions.deserialize && variant_directions.deserialize,
-                                mode,
-                            )?;
+                path.with_variant(variant_name, |path| {
+                    validate_variant_attributes(variant, path.as_str(), mode)?;
+                    if variant_names_emitted && variant_is_rendered {
+                        validate_variant_key(
+                            variant_name,
+                            variant,
+                            &container_attrs,
+                            path.as_str(),
+                            mode,
+                        )?;
+                    }
+                    match &variant.fields {
+                        Fields::Unit => Ok(()),
+                        Fields::Named(named) => {
+                            if variant_is_rendered {
+                                validate_named_field_keys(
+                                    named,
+                                    variant_field_key_rules(
+                                        &container_attrs,
+                                        variant,
+                                        variant_name,
+                                    )?,
+                                    path.as_str(),
+                                    declared_directions.deserialize
+                                        && variant_directions.deserialize,
+                                    mode,
+                                )?;
+                            }
+                            for (name, (field, ty)) in
+                                named.fields.iter().filter_map(|(name, field)| {
+                                    field.ty.as_ref().map(|ty| (name, (field, ty)))
+                                })
+                            {
+                                path.with_field(name, |path| {
+                                    validate_field_attributes(field, path.as_str(), mode)?;
+                                    validate_flatten_field(
+                                        field,
+                                        ty,
+                                        types,
+                                        path.as_str(),
+                                        mode,
+                                        variant_directions,
+                                        env,
+                                    )
+                                })?;
+                            }
+                            for (name, (field, ty)) in
+                                named.fields.iter().filter_map(|(name, field)| {
+                                    field.ty.as_ref().map(|ty| (name, (field, ty)))
+                                })
+                            {
+                                let directions =
+                                    variant_directions.and(FlattenDirections::for_field(field)?);
+                                path.with_field(name, |path| {
+                                    walk_datatype(
+                                        ty,
+                                        types,
+                                        checked_references,
+                                        path,
+                                        mode,
+                                        follow_named_references,
+                                        env,
+                                        directions,
+                                    )
+                                })?;
+                            }
+                            Ok(())
                         }
-                        for (name, (field, ty)) in
-                            named.fields.iter().filter_map(|(name, field)| {
-                                field.ty.as_ref().map(|ty| (name, (field, ty)))
-                            })
-                        {
-                            let path = format!("{path}::{variant_name}.{name}");
-                            validate_field_attributes(field, path.clone(), mode)?;
-                            validate_flatten_field(
-                                field,
-                                ty,
-                                types,
-                                &path,
-                                mode,
-                                variant_directions,
-                                env,
-                            )?;
-                        }
-                        for (name, (field, ty)) in
-                            named.fields.iter().filter_map(|(name, field)| {
-                                field.ty.as_ref().map(|ty| (name, (field, ty)))
-                            })
-                        {
-                            inner(
-                                ty,
-                                types,
-                                checked_references,
-                                format!("{path}::{variant_name}.{name}"),
-                                mode,
-                                follow_named_references,
-                                env,
-                                variant_directions.and(FlattenDirections::for_field(field)?),
-                            )?;
+                        Fields::Unnamed(unnamed) => {
+                            if declared_directions.serialize && variant_is_serialized(variant)? {
+                                validate_unnamed_conditional_omission(unnamed, path.as_str())?;
+                            }
+                            for (idx, (field, _)) in
+                                unnamed
+                                    .fields
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(idx, field)| {
+                                        field.ty.as_ref().map(|ty| (idx, (field, ty)))
+                                    })
+                            {
+                                path.with_index(idx, |path| {
+                                    validate_field_attributes(field, path.as_str(), mode)
+                                })?;
+                            }
+                            for (idx, (field, ty)) in
+                                unnamed
+                                    .fields
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(idx, field)| {
+                                        field.ty.as_ref().map(|ty| (idx, (field, ty)))
+                                    })
+                            {
+                                let directions =
+                                    variant_directions.and(FlattenDirections::for_field(field)?);
+                                path.with_index(idx, |path| {
+                                    walk_datatype(
+                                        ty,
+                                        types,
+                                        checked_references,
+                                        path,
+                                        mode,
+                                        follow_named_references,
+                                        env,
+                                        directions,
+                                    )
+                                })?;
+                            }
+                            Ok(())
                         }
                     }
-                    Fields::Unnamed(unnamed) => {
-                        if declared_directions.serialize && variant_is_serialized(variant)? {
-                            validate_unnamed_conditional_omission(
-                                unnamed,
-                                &format!("{path}::{variant_name}"),
-                            )?;
-                        }
-                        for (idx, (field, _)) in
-                            unnamed
-                                .fields
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(idx, field)| {
-                                    field.ty.as_ref().map(|ty| (idx, (field, ty)))
-                                })
-                        {
-                            validate_field_attributes(
-                                field,
-                                format!("{path}::{variant_name}[{idx}]"),
-                                mode,
-                            )?;
-                        }
-                        for (idx, (field, ty)) in
-                            unnamed
-                                .fields
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(idx, field)| {
-                                    field.ty.as_ref().map(|ty| (idx, (field, ty)))
-                                })
-                        {
-                            inner(
-                                ty,
-                                types,
-                                checked_references,
-                                format!("{path}::{variant_name}[{idx}]"),
-                                mode,
-                                follow_named_references,
-                                env,
-                                variant_directions.and(FlattenDirections::for_field(field)?),
-                            )?;
-                        }
-                    }
-                }
+                })?;
             }
         }
         DataType::Tuple(tuple) => {
             for (idx, ty) in tuple.elements.iter().enumerate() {
-                inner(
-                    ty,
-                    types,
-                    checked_references,
-                    format!("{path}[{idx}]"),
-                    mode,
-                    follow_named_references,
-                    env,
-                    root_directions,
-                )?;
+                path.with_index(idx, |path| {
+                    walk_datatype(
+                        ty,
+                        types,
+                        checked_references,
+                        path,
+                        mode,
+                        follow_named_references,
+                        env,
+                        root_directions,
+                    )
+                })?;
             }
         }
         DataType::Intersection(types_) => {
             for (idx, ty) in types_.iter().enumerate() {
-                inner(
-                    ty,
-                    types,
-                    checked_references,
-                    format!("{path}.<intersection_{idx}>"),
-                    mode,
-                    follow_named_references,
-                    env,
-                    root_directions,
-                )?;
+                let suffix = format!(".<intersection_{idx}>");
+                path.with_suffix(&suffix, |path| {
+                    walk_datatype(
+                        ty,
+                        types,
+                        checked_references,
+                        path,
+                        mode,
+                        follow_named_references,
+                        env,
+                        root_directions,
+                    )
+                })?;
             }
         }
         DataType::Reference(reference) => match reference {
@@ -474,16 +936,18 @@ fn inner(
                 } = &reference.inner
                 {
                     for (_, dt) in reference_generics {
-                        inner(
-                            dt,
-                            types,
-                            checked_references,
-                            format!("{path}.<generic>"),
-                            mode,
-                            follow_named_references,
-                            env,
-                            root_directions,
-                        )?;
+                        path.with_suffix(".<generic>", |path| {
+                            walk_datatype(
+                                dt,
+                                types,
+                                checked_references,
+                                path,
+                                mode,
+                                follow_named_references,
+                                env,
+                                root_directions,
+                            )
+                        })?;
                     }
                 }
 
@@ -503,14 +967,28 @@ fn inner(
                 // a phase-dead field can't mask a later live visit; liveness
                 // only shrinks along a path and has four values, so the key
                 // space stays finite.
-                let reference_key = (resolved_reference_key(reference, env), root_directions);
-                if follow_named_references && !checked_references.contains(&reference_key) {
-                    checked_references.insert(reference_key);
-                    if let Some(ty) = named_reference_ty(reference, types) {
-                        let name = types
+                if follow_named_references
+                    && checked_references.enter(reference, env, root_directions)
+                    && let Some(ty) = named_reference_ty(reference, types)
+                {
+                    // Following a reference nests one call per link, so a long
+                    // chain of declarations overflowed the stack. When the
+                    // follow binds no concrete generic argument the body can be
+                    // walked later in the same (unbound) environment, so queue
+                    // it instead and let `inner` drain the queue iteratively.
+                    if env.is_none_or(|env| !env.has_bindings) && follow_adds_no_bindings(reference)
+                    {
+                        checked_references
+                            .pending
+                            .push(Pending::Body(reference.clone(), root_directions));
+                    } else {
+                        // The traversal resets the path to the declaration's
+                        // own name, so an error surfaced inside the definition
+                        // names that declaration instead of the whole chain of
+                        // use sites.
+                        let saved = types
                             .get(reference)
-                            .map(|ndt| ndt.name.to_string())
-                            .unwrap_or_else(|| path.clone());
+                            .map(|ndt| path.swap_root(ndt.name.as_ref()));
                         // A resolved definition's `Generic` placeholders are
                         // bound by *this* reference's concrete arguments,
                         // which were written in the current scope - hence a
@@ -518,23 +996,26 @@ fn inner(
                         // written at the use site, so they keep the current
                         // scope.
                         let reference_frame = match &reference.inner {
-                            NamedReferenceType::Reference { generics, .. } => Some(GenericEnv {
-                                map: generics,
-                                parent: env,
-                            }),
+                            NamedReferenceType::Reference { generics, .. } => {
+                                Some(GenericEnv::new(generics, env))
+                            }
                             NamedReferenceType::Inline { .. }
                             | NamedReferenceType::Recursive(_) => None,
                         };
-                        inner(
+                        let result = walk_datatype(
                             ty,
                             types,
                             checked_references,
-                            name,
+                            path,
                             mode,
                             follow_named_references,
                             reference_frame.as_ref().or(env),
                             root_directions,
-                        )?;
+                        );
+                        if let Some(saved) = saved {
+                            path.restore(saved);
+                        }
+                        result?;
                     }
                 }
             }
@@ -542,33 +1023,37 @@ fn inner(
                 if let Some(phased) = reference.downcast_ref::<PhasedTy>() {
                     if mode == ApplyMode::Unified {
                         return Err(Error::invalid_phased_type_usage(
-                            path,
+                            path.as_str(),
                             "`specta_serde::Phased<Serialize, Deserialize>` requires `PhasesFormat`",
                         ));
                     }
 
                     // Each phased side is only ever rendered for its own
                     // phase, so flatten liveness narrows accordingly.
-                    inner(
-                        &phased.serialize,
-                        types,
-                        checked_references,
-                        format!("{path}.<phased_serialize>"),
-                        mode,
-                        follow_named_references,
-                        env,
-                        root_directions.and(FlattenDirections::SERIALIZE_ONLY),
-                    )?;
-                    inner(
-                        &phased.deserialize,
-                        types,
-                        checked_references,
-                        format!("{path}.<phased_deserialize>"),
-                        mode,
-                        follow_named_references,
-                        env,
-                        root_directions.and(FlattenDirections::DESERIALIZE_ONLY),
-                    )?;
+                    path.with_suffix(".<phased_serialize>", |path| {
+                        walk_datatype(
+                            &phased.serialize,
+                            types,
+                            checked_references,
+                            path,
+                            mode,
+                            follow_named_references,
+                            env,
+                            root_directions.and(FlattenDirections::SERIALIZE_ONLY),
+                        )
+                    })?;
+                    path.with_suffix(".<phased_deserialize>", |path| {
+                        walk_datatype(
+                            &phased.deserialize,
+                            types,
+                            checked_references,
+                            path,
+                            mode,
+                            follow_named_references,
+                            env,
+                            root_directions.and(FlattenDirections::DESERIALIZE_ONLY),
+                        )
+                    })?;
                 }
             }
         },
@@ -638,21 +1123,21 @@ fn validate_identifier_enum(enm: &Enum, path: &str, mode: ApplyMode) -> Result<(
 }
 
 fn validate_container_attributes(
-    attrs: &specta::datatype::Attributes,
+    container_attrs: Option<&SerdeContainerAttrs>,
     types: &Types,
-    checked_references: &mut HashSet<(Reference, FlattenDirections)>,
-    path: &str,
+    checked_references: &mut ValidationVisits,
+    path: &mut ValidationPath,
     mode: ApplyMode,
     env: Option<&GenericEnv<'_>>,
     root_directions: FlattenDirections,
 ) -> Result<(), Error> {
-    let Some(container_attrs) = SerdeContainerAttrs::from_attributes(attrs)? else {
+    let Some(container_attrs) = container_attrs else {
         return Ok(());
     };
 
     if container_attrs.from.is_some() && container_attrs.try_from.is_some() {
         return Err(Error::invalid_conversion_usage(
-            path,
+            path.as_str(),
             "`from` and `try_from` cannot be used together",
         ));
     }
@@ -663,32 +1148,34 @@ fn validate_container_attributes(
     // composed with the caller's root liveness.
     for (suffix, target, target_directions) in [
         (
-            "<serde_into>",
+            ".<serde_into>",
             container_attrs.resolved_into.as_ref(),
             FlattenDirections::SERIALIZE_ONLY,
         ),
         (
-            "<serde_from>",
+            ".<serde_from>",
             container_attrs.resolved_from.as_ref(),
             FlattenDirections::DESERIALIZE_ONLY,
         ),
         (
-            "<serde_try_from>",
+            ".<serde_try_from>",
             container_attrs.resolved_try_from.as_ref(),
             FlattenDirections::DESERIALIZE_ONLY,
         ),
     ] {
         if let Some(target) = target {
-            inner(
-                target,
-                types,
-                checked_references,
-                format!("{path}.{suffix}"),
-                mode,
-                true,
-                env,
-                root_directions.and(target_directions),
-            )?;
+            path.with_suffix(suffix, |path| {
+                walk_datatype(
+                    target,
+                    types,
+                    checked_references,
+                    path,
+                    mode,
+                    true,
+                    env,
+                    root_directions.and(target_directions),
+                )
+            })?;
         }
     }
 
@@ -699,15 +1186,18 @@ fn validate_container_attributes(
         // a no-op. `rename_all` / `rename_all_fields` are validated per field
         // and variant key via `validate_named_field_keys` /
         // `validate_variant_key` instead of comparing the raw rules.
-        let rename_serialize = container_attrs.rename_serialize.as_deref().unwrap_or(path);
+        let rename_serialize = container_attrs
+            .rename_serialize
+            .as_deref()
+            .unwrap_or(path.as_str());
         let rename_deserialize = container_attrs
             .rename_deserialize
             .as_deref()
-            .unwrap_or(path);
+            .unwrap_or(path.as_str());
         if rename_serialize != rename_deserialize {
             return Err(Error::incompatible_rename(
                 "container rename",
-                path.to_string(),
+                path.as_str(),
                 Some(rename_serialize.to_string()),
                 Some(rename_deserialize.to_string()),
             ));
@@ -719,33 +1209,33 @@ fn validate_container_attributes(
 
 fn validate_variant_attributes(
     variant: &Variant,
-    path: String,
+    path: &str,
     mode: ApplyMode,
 ) -> Result<(), Error> {
-    let Some(serde_attrs) = SerdeVariantAttrs::from_attributes(&variant.attributes)? else {
+    if variant.attributes.is_empty() {
         return Ok(());
-    };
+    }
 
     let has_type_override = has_type_override(&variant.attributes);
 
-    if serde_attrs.has_serialize_with {
-        ensure_codec_override(has_type_override, &path, "serialize_with")?;
+    let (has_serialize_with, has_deserialize_with, has_with) =
+        SerdeVariantAttrs::codec_flags(&variant.attributes);
+    if has_serialize_with {
+        ensure_codec_override(has_type_override, path, "serialize_with")?;
     }
-    if serde_attrs.has_deserialize_with {
-        ensure_codec_override(has_type_override, &path, "deserialize_with")?;
+    if has_deserialize_with {
+        ensure_codec_override(has_type_override, path, "deserialize_with")?;
     }
-    if serde_attrs.has_with {
-        ensure_codec_override(has_type_override, &path, "with")?;
+    if has_with {
+        ensure_codec_override(has_type_override, path, "with")?;
     }
 
     // Variant renames and rename_all rules are validated by comparing the
     // *effective* per-direction names/keys in `validate_variant_key` and
     // `validate_named_field_keys` (see `inner`'s enum arm), not the raw attrs.
 
-    if mode == ApplyMode::Unified
-        && !variant.skip
-        && serde_attrs.skip_serializing != serde_attrs.skip_deserializing
-    {
+    let (skip_serializing, skip_deserializing) = SerdeVariantAttrs::skip_flags(&variant.attributes);
+    if mode == ApplyMode::Unified && !variant.skip && skip_serializing != skip_deserializing {
         // Applies regardless of `untagged`: a mismatched skip means serde
         // constructs/emits this variant on one side but not the other
         // (`variant_is_skipped_for_mode` would otherwise drop it from the
@@ -755,8 +1245,8 @@ fn validate_variant_attributes(
         return Err(Error::incompatible_skip(
             "variant skip",
             path,
-            serde_attrs.skip_serializing,
-            serde_attrs.skip_deserializing,
+            skip_serializing,
+            skip_deserializing,
         ));
     }
 
@@ -767,12 +1257,22 @@ fn validate_variant_attributes(
 /// (`Serialize`, then `Deserialize`), computed by the same helper the rewrite
 /// path uses.
 fn struct_field_key_rules(
-    attrs: &specta::datatype::Attributes,
+    container_attrs: Option<&SerdeContainerAttrs>,
     path: &str,
 ) -> Result<(Option<RenameRule>, Option<RenameRule>), Error> {
+    let rule = |mode| -> Result<Option<RenameRule>, Error> {
+        select_phase_rule(
+            mode,
+            container_attrs.and_then(|attrs| attrs.rename_all_serialize),
+            container_attrs.and_then(|attrs| attrs.rename_all_deserialize),
+            "struct rename_all",
+            path,
+        )
+    };
+
     Ok((
-        container_rename_all_rule(attrs, PhaseRewrite::Serialize, "struct rename_all", path)?,
-        container_rename_all_rule(attrs, PhaseRewrite::Deserialize, "struct rename_all", path)?,
+        rule(PhaseRewrite::Serialize)?,
+        rule(PhaseRewrite::Deserialize)?,
     ))
 }
 
@@ -818,13 +1318,36 @@ fn validate_named_field_keys(
         return Ok(());
     }
 
-    let mut occupied_deserialize_keys = HashMap::new();
+    // With no key transformations or aliases, both directions use the field's
+    // original name. Avoid allocating two copies and an occupied-key table for
+    // the common case. Fields with any metadata keep the full validation path.
+    if rule_serialize.is_none()
+        && rule_deserialize.is_none()
+        && named
+            .fields
+            .iter()
+            .all(|(_, field)| field.attributes.is_empty())
+    {
+        return Ok(());
+    }
+
+    let mut parsed = Vec::with_capacity(named.fields.len());
     for (name, field) in &named.fields {
         if !field_has_live_key(field)? {
             continue;
         }
 
         let serde_attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
+        // The same rule and the same rename in both directions produce the same
+        // key, so there is nothing to compare.
+        if rule_serialize == rule_deserialize
+            && serde_attrs
+                .as_ref()
+                .is_none_or(|attrs| attrs.rename_serialize == attrs.rename_deserialize)
+        {
+            parsed.push((name.as_ref(), serde_attrs));
+            continue;
+        }
         let serialize_key = phase_field_key(
             name.as_ref(),
             serde_attrs.as_ref(),
@@ -842,25 +1365,41 @@ fn validate_named_field_keys(
             return Err(Error::incompatible_rename(
                 "field key",
                 format!("{path}.{name}"),
-                Some(serialize_key),
-                Some(deserialize_key),
+                Some(serialize_key.into_owned()),
+                Some(deserialize_key.into_owned()),
             ));
         }
 
-        occupied_deserialize_keys.insert(deserialize_key, name.as_ref());
+        parsed.push((name.as_ref(), serde_attrs));
     }
 
-    for (name, field) in &named.fields {
-        if !field_has_live_key(field)? {
-            continue;
-        }
+    // Aliases are the only thing that can collide with another field's key, so
+    // the occupied-key table is only built when a field declares one.
+    if parsed
+        .iter()
+        .all(|(_, attrs)| attrs.as_ref().is_none_or(|attrs| attrs.aliases.is_empty()))
+    {
+        return Ok(());
+    }
 
-        let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
+    let mut occupied_deserialize_keys = HashMap::with_capacity(parsed.len());
+    for (name, serde_attrs) in &parsed {
+        let key = phase_field_key(
+            name,
+            serde_attrs.as_ref(),
+            rule_deserialize,
+            PhaseRewrite::Deserialize,
+        )?;
+        occupied_deserialize_keys.insert(key, *name);
+    }
+
+    for (name, attrs) in &parsed {
+        let Some(attrs) = attrs else {
             continue;
         };
-        for alias in attrs.aliases {
+        for alias in &attrs.aliases {
             if let Some(owner) = occupied_deserialize_keys.get(alias.as_str())
-                && *owner != name.as_ref()
+                && owner != name
             {
                 return Err(Error::invalid_phased_type_usage(
                     format!("{path}.{name}"),
@@ -869,7 +1408,7 @@ fn validate_named_field_keys(
                     ),
                 ));
             }
-            occupied_deserialize_keys.insert(alias, name.as_ref());
+            occupied_deserialize_keys.insert(Cow::Borrowed(alias), name);
         }
     }
 
@@ -893,8 +1432,20 @@ fn validate_variant_key(
         return Ok(());
     }
 
-    if SerdeVariantAttrs::from_attributes(&variant.attributes)?.is_some_and(|attrs| attrs.untagged)
-    {
+    if SerdeVariantAttrs::is_untagged(&variant.attributes) {
+        return Ok(());
+    }
+
+    // Without a per-variant rename and without a container `rename_all` rule in
+    // either direction, both phases emit the variant's own name: no need to
+    // build (and allocate) the two effective names just to compare them.
+    let renamed = SerdeVariantAttrs::from_attributes(&variant.attributes)?.is_some_and(|attrs| {
+        attrs.rename_serialize.is_some() || attrs.rename_deserialize.is_some()
+    });
+    let rule = container_attrs.as_ref().is_some_and(|attrs| {
+        attrs.rename_all_serialize.is_some() || attrs.rename_all_deserialize.is_some()
+    });
+    if !renamed && !rule {
         return Ok(());
     }
 
@@ -931,6 +1482,21 @@ fn validate_variant_aliases(
     mode: ApplyMode,
 ) -> Result<(), Error> {
     if mode != ApplyMode::Unified || !declared_deserialize_live {
+        return Ok(());
+    }
+
+    // Aliases are the only thing this check can reject: without one, the
+    // occupied-name table can't collide with anything. When no variant
+    // declares any serde metadata and the container applies no `rename_all`
+    // rule (so every accepted name is the variant's own), there is nothing to
+    // build or compare.
+    if container_attrs.as_ref().is_none_or(|attrs| {
+        attrs.rename_all_serialize.is_none() && attrs.rename_all_deserialize.is_none()
+    }) && enm
+        .variants
+        .iter()
+        .all(|(_, variant)| variant.attributes.is_empty())
+    {
         return Ok(());
     }
 
@@ -986,8 +1552,8 @@ fn variant_is_rendered(variant: &Variant) -> Result<bool, Error> {
         return Ok(false);
     }
 
-    Ok(!SerdeVariantAttrs::from_attributes(&variant.attributes)?
-        .is_some_and(|attrs| attrs.skip_serializing && attrs.skip_deserializing))
+    let (skip_serializing, skip_deserializing) = SerdeVariantAttrs::skip_flags(&variant.attributes);
+    Ok(!(skip_serializing && skip_deserializing))
 }
 
 fn variant_is_serialized(variant: &Variant) -> Result<bool, Error> {
@@ -995,8 +1561,7 @@ fn variant_is_serialized(variant: &Variant) -> Result<bool, Error> {
         return Ok(false);
     }
 
-    Ok(!SerdeVariantAttrs::from_attributes(&variant.attributes)?
-        .is_some_and(|attrs| attrs.skip_serializing))
+    Ok(!SerdeVariantAttrs::skip_flags(&variant.attributes).0)
 }
 
 /// Whether a named field's *key* is part of the local wire shape: excludes
@@ -1007,27 +1572,33 @@ fn field_has_live_key(field: &Field) -> Result<bool, Error> {
         return Ok(false);
     }
 
-    let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
+    // Only the flatten/skip flags matter, so read them in place rather than
+    // materialising the whole parsed field metadata (which clones every
+    // rename and alias string it finds).
+    if field.attributes.is_empty() {
         return Ok(true);
-    };
+    }
 
-    Ok(!(attrs.flatten || attrs.skip_serializing && attrs.skip_deserializing))
+    let (skip_serializing, skip_deserializing) = SerdeFieldAttrs::skip_flags(&field.attributes);
+    Ok(!(SerdeFieldAttrs::is_flatten(&field.attributes) || skip_serializing && skip_deserializing))
 }
 
-fn validate_field_attributes(field: &Field, path: String, mode: ApplyMode) -> Result<(), Error> {
-    let Some(serde_attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
-        return Ok(());
-    };
-
+fn validate_field_attributes(field: &Field, path: &str, mode: ApplyMode) -> Result<(), Error> {
     // Field renames are validated by comparing the *effective* per-direction
     // keys in `validate_named_field_keys` (unnamed fields have no wire key,
-    // so renames are meaningless for them).
+    // so renames are meaningless for them), so only the skip and codec flags
+    // are read here, in place.
+    if field.attributes.is_empty() {
+        return Ok(());
+    }
+
+    let (skip_serializing, skip_deserializing) = SerdeFieldAttrs::skip_flags(&field.attributes);
 
     if mode == ApplyMode::Unified
         && !field
             .attributes
-            .contains_key(specta::markers::SERDE_NEWTYPE_SKIP_IGNORED_MARKER)
-        && serde_attrs.skip_serializing != serde_attrs.skip_deserializing
+            .contains_key("specta:serde_newtype_skip_ignored")
+        && skip_serializing != skip_deserializing
     {
         // Plain `#[serde(skip)]` sets both flags and never reaches here.
         // A one-sided skip means serde requires/emits the field on one side
@@ -1037,21 +1608,24 @@ fn validate_field_attributes(field: &Field, path: String, mode: ApplyMode) -> Re
         return Err(Error::incompatible_skip(
             "field skip",
             path,
-            serde_attrs.skip_serializing,
-            serde_attrs.skip_deserializing,
+            skip_serializing,
+            skip_deserializing,
         ));
     }
 
     let has_type_override = has_type_override(&field.attributes);
 
-    if serde_attrs.has_serialize_with {
-        ensure_codec_override(has_type_override, &path, "serialize_with")?;
+    let (has_serialize_with, has_deserialize_with, has_with) =
+        SerdeFieldAttrs::codec_flags(&field.attributes);
+
+    if has_serialize_with {
+        ensure_codec_override(has_type_override, path, "serialize_with")?;
     }
-    if serde_attrs.has_deserialize_with {
-        ensure_codec_override(has_type_override, &path, "deserialize_with")?;
+    if has_deserialize_with {
+        ensure_codec_override(has_type_override, path, "deserialize_with")?;
     }
-    if serde_attrs.has_with {
-        ensure_codec_override(has_type_override, &path, "with")?;
+    if has_with {
+        ensure_codec_override(has_type_override, path, "with")?;
     }
 
     Ok(())
@@ -1074,8 +1648,7 @@ fn validate_unnamed_conditional_omission(
             ));
         }
 
-        let has_skip_serializing_if = SerdeFieldAttrs::from_attributes(&field.attributes)?
-            .is_some_and(|attrs| attrs.skip_serializing_if.is_some());
+        let has_skip_serializing_if = SerdeFieldAttrs::has_skip_serializing_if(&field.attributes);
         if has_skip_serializing_if {
             conditional_omission = Some(idx);
         }
@@ -1089,8 +1662,7 @@ fn unnamed_field_is_absent_from_serialization(field: &Field) -> Result<bool, Err
         return Ok(true);
     }
 
-    Ok(SerdeFieldAttrs::from_attributes(&field.attributes)?
-        .is_some_and(|attrs| attrs.skip_serializing))
+    Ok(SerdeFieldAttrs::skip_flags(&field.attributes).0)
 }
 
 /// Validates a `#[serde(flatten)]`-ed field's own type, independent of the
@@ -1107,11 +1679,7 @@ fn validate_flatten_field(
     container: FlattenDirections,
     env: Option<&GenericEnv<'_>>,
 ) -> Result<(), Error> {
-    let Some(serde_attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
-        return Ok(());
-    };
-
-    if !serde_attrs.flatten {
+    if !SerdeFieldAttrs::is_flatten(&field.attributes) {
         return Ok(());
     }
 
@@ -1126,9 +1694,10 @@ fn validate_flatten_field(
     // liveness (an enum variant's own one-sided skips - see
     // `filter_enum_variants_for_phase`) ANDs in: a phase the variant doesn't
     // exist in can't flatten any of its fields.
+    let (skip_serializing, skip_deserializing) = SerdeFieldAttrs::skip_flags(&field.attributes);
     let directions = FlattenDirections {
-        serialize: container.serialize && !serde_attrs.skip_serializing,
-        deserialize: container.deserialize && !serde_attrs.skip_deserializing,
+        serialize: container.serialize && !skip_serializing,
+        deserialize: container.deserialize && !skip_deserializing,
     };
 
     let live = match mode {
@@ -1200,14 +1769,14 @@ impl FlattenDirections {
     fn for_field(field: &Field) -> Result<Self, Error> {
         if field
             .attributes
-            .contains_key(specta::markers::SERDE_NEWTYPE_SKIP_IGNORED_MARKER)
+            .contains_key("specta:serde_newtype_skip_ignored")
         {
             return Ok(Self::LIVE);
         }
-        let attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
+        let (skip_serializing, skip_deserializing) = SerdeFieldAttrs::skip_flags(&field.attributes);
         Ok(Self {
-            serialize: !attrs.as_ref().is_some_and(|attrs| attrs.skip_serializing),
-            deserialize: !attrs.as_ref().is_some_and(|attrs| attrs.skip_deserializing),
+            serialize: !skip_serializing,
+            deserialize: !skip_deserializing,
         })
     }
 
@@ -1222,10 +1791,11 @@ impl FlattenDirections {
             });
         }
 
-        let attrs = SerdeVariantAttrs::from_attributes(&variant.attributes)?;
+        let (skip_serializing, skip_deserializing) =
+            SerdeVariantAttrs::skip_flags(&variant.attributes);
         Ok(Self {
-            serialize: !attrs.as_ref().is_some_and(|attrs| attrs.skip_serializing),
-            deserialize: !attrs.as_ref().is_some_and(|attrs| attrs.skip_deserializing),
+            serialize: !skip_serializing,
+            deserialize: !skip_deserializing,
         })
     }
 }
@@ -1246,6 +1816,19 @@ impl FlattenDirections {
 struct GenericEnv<'a> {
     map: &'a [(Generic, DataType)],
     parent: Option<&'a GenericEnv<'a>>,
+    // Cache the whole scope chain's emptiness; scanning its parents at every
+    // reference would make even a monomorphic chain quadratic again.
+    has_bindings: bool,
+}
+
+impl<'a> GenericEnv<'a> {
+    fn new(map: &'a [(Generic, DataType)], parent: Option<&'a Self>) -> Self {
+        Self {
+            map,
+            parent,
+            has_bindings: !map.is_empty() || parent.is_some_and(|env| env.has_bindings),
+        }
+    }
 }
 
 /// Upper bound on the number of datatype nodes materialized while resolving a
@@ -1260,15 +1843,17 @@ const RESOLVED_KEY_NODE_BUDGET: usize = 256;
 /// Builds the `checked_references` memo key for a named reference: the
 /// reference with its generic arguments resolved through `env`, so the same
 /// syntactic reference reached under different substitutions gets distinct
-/// keys (and identical substitutions still dedupe). Falls back to the
-/// syntactic reference when there is nothing to resolve or the node budget is
-/// exhausted.
+/// keys (and identical substitutions still dedupe). Returns `None` when the
+/// node budget is exhausted, and callers fall back to the syntactic reference.
 ///
 /// Termination: every key is either a syntactic reference occurring in the
 /// finite type graph, or a reference whose resolved arguments are trees of at
 /// most [`RESOLVED_KEY_NODE_BUDGET`] nodes built from clones of graph nodes -
 /// a finite set either way, so a walk deduped on these keys terminates.
-fn resolved_reference_key(reference: &NamedReference, env: Option<&GenericEnv<'_>>) -> Reference {
+fn exact_reference_key(
+    reference: &NamedReference,
+    env: Option<&GenericEnv<'_>>,
+) -> Option<Reference> {
     let mut resolved = reference.clone();
 
     if env.is_some() {
@@ -1283,15 +1868,18 @@ fn resolved_reference_key(reference: &NamedReference, env: Option<&GenericEnv<'_
             // the key must resolve that content too or two instantiations of
             // the same inline reference would collide.
             NamedReferenceType::Inline { dt, .. } => resolve_generics_for_key(dt, env, &mut budget),
+            // A recursive placeholder has no body to walk (see
+            // `named_reference_ty`), so sharing its key with another visit
+            // can't skip any validation.
             NamedReferenceType::Recursive(_) => true,
         };
 
         if !ok {
-            return Reference::Named(reference.clone());
+            return None;
         }
     }
 
-    Reference::Named(resolved)
+    Some(Reference::Named(resolved))
 }
 
 /// Resolves [`DataType::Generic`] placeholders in `dt` (in place) through the
@@ -1568,10 +2156,7 @@ fn validate_flatten_target(
                             types,
                             path,
                             seen,
-                            Some(&GenericEnv {
-                                map: generics,
-                                parent: env,
-                            }),
+                            Some(&GenericEnv::new(generics, env)),
                             directions,
                         )
                     }),
@@ -1734,7 +2319,7 @@ fn ensure_codec_override(
 
 fn has_type_override(attributes: &specta::datatype::Attributes) -> bool {
     attributes
-        .get_named_as::<bool>(specta::markers::TYPE_OVERRIDE_MARKER)
+        .get_as::<bool>("specta:type_override")
         .copied()
         .unwrap_or(false)
 }
@@ -1742,7 +2327,8 @@ fn has_type_override(attributes: &specta::datatype::Attributes) -> bool {
 fn validate_enum(
     enm: &Enum,
     types: &Types,
-    path: String,
+    repr: &EnumRepr,
+    path: &str,
     mode: ApplyMode,
     declared_directions: FlattenDirections,
     env: Option<&GenericEnv<'_>>,
@@ -1759,11 +2345,9 @@ fn validate_enum(
         ));
     }
 
-    let repr = EnumRepr::from_attrs(&enm.attributes)?;
-
-    validate_untagged_variants(enm, &path)?;
-    validate_other_variant(enm, &path, &repr, mode, declared_directions.deserialize)?;
-    validate_adjacent_collapsed_newtype_variants(enm, &path, &repr, mode)?;
+    validate_untagged_variants(enm, path)?;
+    validate_other_variant(enm, path, repr, mode, declared_directions.deserialize)?;
+    validate_adjacent_collapsed_newtype_variants(enm, path, repr, mode)?;
 
     if matches!(repr, EnumRepr::Internal { .. }) {
         validate_internally_tag_enum(
@@ -1805,9 +2389,11 @@ fn validate_adjacent_collapsed_newtype_variants(
         // `#[serde(untagged)]` variants bypass the tag/content representation
         // entirely (they serialize as their bare payload), so there is no
         // `content` key to be asymmetric about.
-        if SerdeVariantAttrs::from_attributes(&variant.attributes)?.is_some_and(|attrs| {
-            attrs.untagged || (attrs.skip_serializing && attrs.skip_deserializing)
-        }) {
+        let (skip_serializing, skip_deserializing) =
+            SerdeVariantAttrs::skip_flags(&variant.attributes);
+        if SerdeVariantAttrs::is_untagged(&variant.attributes)
+            || (skip_serializing && skip_deserializing)
+        {
             continue;
         }
 
@@ -1821,16 +2407,12 @@ fn validate_adjacent_collapsed_newtype_variants(
         // Only serde-level symmetric skips exhibit the asymmetry (one-sided
         // skips are already rejected by the field-level check; specta-only
         // skips are invisible to serde).
-        if !SerdeFieldAttrs::from_attributes(&field.attributes)?
-            .is_some_and(|attrs| attrs.skip_serializing && attrs.skip_deserializing)
-        {
+        let (skip_serializing, skip_deserializing) = SerdeFieldAttrs::skip_flags(&field.attributes);
+        if !(skip_serializing && skip_deserializing) {
             continue;
         }
 
-        if field
-            .attributes
-            .contains_key(specta::markers::NULLABLE_MARKER)
-        {
+        if field.attributes.contains_key("specta:nullable") {
             continue;
         }
 
@@ -1849,8 +2431,7 @@ fn validate_untagged_variants(enm: &Enum, path: &str) -> Result<(), Error> {
     let mut seen_untagged = false;
 
     for (name, variant) in &enm.variants {
-        let is_untagged = SerdeVariantAttrs::from_attributes(&variant.attributes)?
-            .is_some_and(|attrs| attrs.untagged);
+        let is_untagged = SerdeVariantAttrs::is_untagged(&variant.attributes);
 
         if is_untagged {
             seen_untagged = true;
@@ -1879,10 +2460,7 @@ fn validate_other_variant(
 ) -> Result<(), Error> {
     let mut other_variants = Vec::new();
     for (name, variant) in &enm.variants {
-        if variant_is_rendered(variant)?
-            && SerdeVariantAttrs::from_attributes(&variant.attributes)?
-                .is_some_and(|attrs| attrs.other)
-        {
+        if variant_is_rendered(variant)? && SerdeVariantAttrs::is_other(&variant.attributes) {
             other_variants.push((name, variant));
         }
     }
@@ -1935,16 +2513,14 @@ fn externally_tagged_unit_enum(enm: &Enum, repr: &EnumRepr) -> Result<bool, Erro
     }
 
     for (_, variant) in &enm.variants {
-        let attrs = SerdeVariantAttrs::from_attributes(&variant.attributes)?;
-        if attrs
-            .as_ref()
-            .is_some_and(|attrs| attrs.skip_serializing && attrs.skip_deserializing)
-        {
+        let (skip_serializing, skip_deserializing) =
+            SerdeVariantAttrs::skip_flags(&variant.attributes);
+        if skip_serializing && skip_deserializing {
             continue;
         }
 
         if !matches!(variant.fields, Fields::Unit)
-            || attrs.as_ref().is_some_and(|attrs| attrs.untagged)
+            || SerdeVariantAttrs::is_untagged(&variant.attributes)
         {
             return Ok(false);
         }
@@ -1956,7 +2532,7 @@ fn externally_tagged_unit_enum(enm: &Enum, repr: &EnumRepr) -> Result<bool, Erro
 fn validate_internally_tag_enum(
     enm: &Enum,
     types: &Types,
-    path: String,
+    path: &str,
     seen: &mut HashSet<Reference>,
     env: Option<&GenericEnv<'_>>,
     directions: FlattenDirections,
@@ -1967,7 +2543,7 @@ fn validate_internally_tag_enum(
             variant_name,
             variant,
             types,
-            &path,
+            path,
             seen,
             env,
             directions.and(FlattenDirections::for_variant(variant)?),
@@ -1992,8 +2568,7 @@ fn validate_internally_tag_variant(
     }
 
     let _ = enm;
-    if SerdeVariantAttrs::from_attributes(&variant.attributes)?.is_some_and(|attrs| attrs.untagged)
-    {
+    if SerdeVariantAttrs::is_untagged(&variant.attributes) {
         return Ok(());
     }
 
@@ -2197,7 +2772,8 @@ fn validate_internally_tag_enum_datatype(
             )),
         },
         DataType::Reference(Reference::Named(reference)) => {
-            let key = resolved_reference_key(reference, env);
+            let key = exact_reference_key(reference, env)
+                .unwrap_or_else(|| Reference::Named(reference.clone()));
             if !seen.insert(key.clone()) {
                 return Ok(());
             }
@@ -2233,10 +2809,7 @@ fn validate_internally_tag_enum_datatype(
                                 &path,
                                 variant_name,
                                 seen,
-                                Some(&GenericEnv {
-                                    map: generics,
-                                    parent: env,
-                                }),
+                                Some(&GenericEnv::new(generics, env)),
                                 reject_contextual_generic_argument,
                                 directions,
                             )
@@ -2250,7 +2823,7 @@ fn validate_internally_tag_enum_datatype(
         }
         DataType::Enum(enm) => match EnumRepr::from_attrs(&enm.attributes)? {
             EnumRepr::Untagged => {
-                validate_internally_tag_enum(enm, types, path.to_string(), seen, env, directions)
+                validate_internally_tag_enum(enm, types, path, seen, env, directions)
             }
             EnumRepr::External | EnumRepr::Internal { .. } | EnumRepr::Adjacent { .. } => Ok(()),
         },
@@ -2376,5 +2949,109 @@ fn named_reference_ty<'a>(reference: &'a NamedReference, types: &'a Types) -> Op
         NamedReferenceType::Inline { dt, .. } => Some(dt),
         NamedReferenceType::Reference { .. } => types.get(reference)?.ty.as_ref(),
         NamedReferenceType::Recursive(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use specta::{
+        Types,
+        datatype::{
+            DataType, Field, Generic, GenericDefinition, List, NamedDataType, Primitive, Struct,
+        },
+    };
+
+    use super::{ApplyMode, FlattenDirections, ValidationPath, ValidationVisits, inner};
+
+    fn walk_root(
+        dt: &DataType,
+        types: &Types,
+        visits: &mut ValidationVisits,
+    ) -> Result<(), crate::Error> {
+        let result = inner(
+            dt,
+            types,
+            visits,
+            &mut ValidationPath::new("<root>"),
+            ApplyMode::Unified,
+            true,
+            None,
+            FlattenDirections::LIVE,
+        );
+        visits.finish_root();
+        result
+    }
+
+    // A generic argument bigger than `RESOLVED_KEY_NODE_BUDGET` makes every
+    // `Flatten<T>` reached through `Outer<T>` share one syntactic key, so the
+    // first root's cycle guard skips `Flatten<Vec<Big>>` inside `Closed`. That
+    // root must not mark `Closed` as checked, or a later root would skip it
+    // too and accept the sequence flatten.
+    #[test]
+    fn syntactic_key_fallback_does_not_reuse_the_roots_visits() {
+        let t = Generic::new("T".into());
+        let generic = |name: &'static str, types: &mut Types, ty: DataType| {
+            let mut ndt = NamedDataType::new(name);
+            ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+            ndt.ty = Some(ty);
+            types.declare(ndt)
+        };
+
+        let mut types = Types::default();
+        let mut payload = Field::new(t.clone().into());
+        payload.attributes.insert("serde:field:flatten", true);
+        let flatten = generic(
+            "Flatten",
+            &mut types,
+            Struct::named().field("payload", payload).build(),
+        );
+        let outer = generic(
+            "Outer",
+            &mut types,
+            Struct::named()
+                .field(
+                    "inner",
+                    Field::new(
+                        flatten
+                            .reference(vec![(t.clone(), t.clone().into())])
+                            .into(),
+                    ),
+                )
+                .build(),
+        );
+
+        let big = (0..300)
+            .fold(Struct::named(), |strct, i| {
+                strct.field(format!("f{i}"), Field::new(Primitive::str.into()))
+            })
+            .build();
+        let outer_of = |arg| DataType::from(outer.reference(vec![(t.clone(), arg)]));
+
+        let closed = {
+            let mut ndt = NamedDataType::new("Closed");
+            ndt.ty = Some(
+                Struct::named()
+                    .field("bad", Field::new(outer_of(List::new(big.clone()).into())))
+                    .build(),
+            );
+            types.declare(ndt)
+        };
+        let closed: DataType = closed.reference(vec![]).into();
+
+        let first = Struct::named()
+            .field("ok", Field::new(outer_of(big.clone())))
+            .field("closed", Field::new(closed.clone()))
+            .build();
+        let second = Struct::named().field("closed", Field::new(closed)).build();
+
+        let mut visits = ValidationVisits::batch();
+        walk_root(&first, &types, &mut visits)
+            .expect("the shared fallback key skips the invalid instantiation");
+        let err = walk_root(&second, &types, &mut visits)
+            .expect_err("`Closed` flattens a sequence")
+            .to_string();
+        assert!(err.contains("Flatten.payload"), "{err}");
     }
 }

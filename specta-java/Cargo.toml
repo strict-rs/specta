@@ -1,16 +1,17 @@
 [package]
 name = "specta-java"
+publish.workspace = true
 description = "Export your Rust types to Java"
-version = "0.0.3"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = { workspace = true }
-license = "MIT"
-repository = { workspace = true }
+version = "0.0.5"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-java/latest/specta-java"
 keywords = ["specta", "java", "typesafe", "codegen"]
 categories = ["development-tools", "compilers"]
 readme = "README.md"
-rust-version = { workspace = true }
 
 [package.metadata."docs.rs"]
 all-features = true
@@ -19,8 +20,8 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta = { workspace = true }
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive"] }
+specta-serde.workspace = true

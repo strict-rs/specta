@@ -1,0 +1,35 @@
+[package]
+name = "specta-effect"
+publish.workspace = true
+description = "Export your Rust types to Effect Schema for TypeScript"
+version = "0.0.2"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/specta-effect/latest/specta-effect"
+keywords = ["specta", "rspc", "typescript", "typesafe", "effect"]
+categories = ["web-programming", "asynchronous"]
+readme.workspace = true
+
+[package.metadata."docs.rs"]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+# Implement serde::Serialize and serde::Deserialize for Effect-specific wrapper types.
+serde = ["dep:serde"]
+
+[dependencies]
+specta = { workspace = true }
+serde = { version = "1", default-features = false, optional = true }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-serde.workspace = true

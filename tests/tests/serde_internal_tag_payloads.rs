@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use specta::{Format as _, Type, Types, datatype::DataType};
+use specta_typescript::Typescript;
+use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
 #[specta(collect = false)]
@@ -832,7 +834,7 @@ fn generic_conversion_wire_substitutes_concrete_arguments() {
         .expect("a concrete generic conversion wire is a valid map payload")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "GenericConvertedPayloadWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped wrapper definition should exist");
@@ -881,7 +883,7 @@ fn format_inlines_external_enum_tagged_serializer_shape() {
         .expect("external enum payload is supported by TaggedSerializer")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "ExternalPayloadWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped wrapper definition should exist");
@@ -917,7 +919,7 @@ fn contextual_external_enum_shape_substitutes_concrete_generics() {
             .expect("concrete generic external payload should remain concrete")
             .into_owned();
         let wrapper = mapped
-            .into_unsorted_iter()
+            .iter_unsorted()
             .find(|ndt| ndt.name == name)
             .and_then(|ndt| ndt.ty.as_ref())
             .expect("mapped wrapper definition should exist");
@@ -935,7 +937,7 @@ fn contextual_external_enum_shape_substitutes_concrete_generics() {
         .expect("contextual generic substitution should be applied exactly once")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "GenericOptionExternalPayloadWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped generic option wrapper definition should exist");
@@ -965,7 +967,7 @@ fn generic_newtype_wrapper_does_not_hide_external_enum_shape() {
             .expect("generic newtype wrappers delegate into TaggedSerializer")
             .into_owned();
         let wrapper = mapped
-            .into_unsorted_iter()
+            .iter_unsorted()
             .find(|ndt| ndt.name == name)
             .and_then(|ndt| ndt.ty.as_ref())
             .expect("mapped wrapper definition should exist");
@@ -1017,7 +1019,7 @@ fn contextual_external_enum_applies_serde_field_and_variant_semantics() {
         .expect("contextual lowering should apply serde field and variant attributes")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "ExternalWithSerdeAttrsWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped wrapper definition should exist");
@@ -1047,7 +1049,7 @@ fn skipped_variant_does_not_trigger_contextual_flatten_error() {
         .map_types(&types)
         .expect("attributes on skipped variants are not part of the wire shape")
         .into_owned();
-    let mapped = mapped.into_unsorted_iter().collect::<Vec<_>>();
+    let mapped = mapped.iter_unsorted().collect::<Vec<_>>();
     let payload = mapped
         .iter()
         .find(|ndt| ndt.name == "ExternalWithSkippedFlatten")
@@ -1102,7 +1104,7 @@ fn contextual_external_enum_lowers_flattened_and_aliased_fields() {
         .expect("a flattened map variant remains valid beside a contextual unit variant")
         .into_owned();
     let flattened = flattened
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "ExternalWithContextualFlattenWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped flattened wrapper definition should exist");
@@ -1113,7 +1115,7 @@ fn contextual_external_enum_lowers_flattened_and_aliased_fields() {
         .expect("an aliased map variant remains valid beside a contextual unit variant")
         .into_owned();
     let aliased = aliased
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "ExternalWithContextualAliasWrapper_Deserialize")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped aliased deserialize wrapper definition should exist");
@@ -1166,7 +1168,7 @@ fn inline_external_enum_keeps_tagged_serializer_shape() {
         .expect("inline external enums use the same contextual representation")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "InlineExternalPayloadWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped wrapper definition should exist");
@@ -1192,7 +1194,7 @@ fn inline_external_untagged_unit_contributes_an_empty_object() {
         .expect("an untagged unit contributes no fields under TaggedSerializer")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "InlineExternalWithUntaggedUnitWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped wrapper definition should exist");
@@ -1207,7 +1209,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         .expect("nested untagged payloads propagate contextual replacements")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "UntaggedExternalPayloadWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped wrapper definition should exist");
@@ -1222,7 +1224,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         .expect("skipped untagged variants must not participate in contextual replacement")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "UntaggedExternalPayloadWithSkippedScalarWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped skipped-variant wrapper definition should exist");
@@ -1236,7 +1238,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         .expect("filtering a skipped branch must itself produce a contextual replacement")
         .into_owned();
     let wrapper = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "UntaggedMapPayloadWithSkippedScalarWrapper")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped map-only wrapper definition should exist");
@@ -1263,7 +1265,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         .map_types(&Types::default().register::<UntaggedAttributedMapPayloadWrapper>())
         .expect("untagged contextual replacements must lower their surviving map fields")
         .into_owned();
-    let mapped = mapped.into_unsorted_iter().collect::<Vec<_>>();
+    let mapped = mapped.iter_unsorted().collect::<Vec<_>>();
     for (name, alias_expected) in [
         ("UntaggedAttributedMapPayloadWrapper_Serialize", false),
         ("UntaggedAttributedMapPayloadWrapper_Deserialize", true),
@@ -1297,7 +1299,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         .expect("a phase with no live inner variants should map to an impossible payload")
         .into_owned();
     let serialize = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "UntaggedSerializeImpossibleWrapper_Serialize")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped impossible serialize wrapper should exist");
@@ -1306,7 +1308,7 @@ fn nested_untagged_enum_propagates_contextual_external_shape() {
         "the outer serialize variant must be impossible: {serialize:#?}"
     );
     let deserialize = mapped
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "UntaggedSerializeImpossibleWrapper_Deserialize")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("mapped live deserialize wrapper should exist");
@@ -1690,5 +1692,153 @@ fn find_external_reference(ty: &DataType) -> Option<&specta::datatype::NamedRefe
         DataType::Primitive(_)
         | DataType::Reference(specta::datatype::Reference::Opaque(_))
         | DataType::Generic(_) => None,
+    }
+}
+
+// Serde writes the internal tag as a sibling of the payload map's entries:
+// `Variant(HashMap<String, i32>)` serializes to `{"t":"Variant","k1":1}`. The
+// map's value type therefore has to accept the tag literal too, or the
+// exported `{t: "Variant"} & {[key in string]: i32}` is uninhabitable.
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagMapPayload {
+    Variant(HashMap<String, i32>),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentMapPayload(HashMap<String, i32>);
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagTransparentMapPayload {
+    Variant(TransparentMapPayload),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize, Hash, Eq)]
+#[specta(collect = false)]
+enum LiteralMapKey {
+    A,
+    B,
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize, Hash, Eq)]
+#[specta(collect = false)]
+enum MapKeyWithTag {
+    A,
+    #[serde(rename = "t")]
+    T,
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagLiteralKeyMapPayload {
+    Variant(HashMap<LiteralMapKey, i32>),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagRenamedKeyMapPayload {
+    Variant(HashMap<MapKeyWithTag, i32>),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize, Hash, Eq)]
+#[specta(collect = false)]
+#[allow(non_camel_case_types)]
+enum PlainMapKeyWithTag {
+    A,
+    t,
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagPlainKeyMapPayload {
+    Variant(HashMap<PlainMapKeyWithTag, i32>),
+}
+
+fn normalize_internal_tag_ts(rendered: &str) -> String {
+    rendered
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(", }", " }")
+}
+
+fn export_internal_tag_ts<T: Type>() -> String {
+    let rendered = Typescript::default()
+        .export(&Types::default().register::<T>(), specta_serde::Format)
+        .expect("typescript export should succeed");
+    normalize_internal_tag_ts(&rendered)
+}
+
+#[test]
+fn internally_tagged_map_payload_widens_values_to_accept_the_tag() {
+    let value = InternalTagMapPayload::Variant(HashMap::from([("k1".to_string(), 1)]));
+    let json = serde_json::to_value(&value).unwrap();
+    assert_eq!(json, serde_json::json!({ "t": "Variant", "k1": 1 }));
+    assert_eq!(
+        serde_json::from_value::<InternalTagMapPayload>(json).unwrap(),
+        value
+    );
+
+    let rendered = export_internal_tag_ts::<InternalTagMapPayload>();
+    assert!(
+        rendered.contains("t: \"Variant\""),
+        "the internal tag must keep its literal type: {rendered}"
+    );
+    assert!(
+        rendered.contains("{ [key in string]: number | \"Variant\" }"),
+        "the map values must also accept the tag literal: {rendered}"
+    );
+}
+
+#[test]
+fn internally_tagged_map_payload_widens_through_a_transparent_wrapper() {
+    let value =
+        InternalTagTransparentMapPayload::Variant(TransparentMapPayload(HashMap::from([(
+            "k1".to_string(),
+            1,
+        )])));
+    let json = serde_json::to_value(&value).unwrap();
+    assert_eq!(json, serde_json::json!({ "t": "Variant", "k1": 1 }));
+    assert_eq!(
+        serde_json::from_value::<InternalTagTransparentMapPayload>(json).unwrap(),
+        value
+    );
+
+    let rendered = export_internal_tag_ts::<InternalTagTransparentMapPayload>();
+    assert!(
+        rendered.contains("{ [key in string]: number | \"Variant\" }"),
+        "a map reached through a transparent wrapper must be widened at the \
+         variant: {rendered}"
+    );
+    assert!(
+        rendered.contains("export type TransparentMapPayload = { [key in string]: number };"),
+        "the shared wrapper declaration must not be widened for one variant: {rendered}"
+    );
+}
+
+#[test]
+fn internally_tagged_map_payload_only_widens_when_a_key_can_be_the_tag() {
+    let literal = export_internal_tag_ts::<InternalTagLiteralKeyMapPayload>();
+    assert!(
+        !literal.contains("| \"Variant\""),
+        "a literal key set that cannot contain `t` needs no widening: {literal}"
+    );
+
+    for rendered in [
+        export_internal_tag_ts::<InternalTagRenamedKeyMapPayload>(),
+        export_internal_tag_ts::<InternalTagPlainKeyMapPayload>(),
+    ] {
+        assert!(
+            rendered.contains("number | \"Variant\""),
+            "a key named `t` collides with the tag and must be widened: {rendered}"
+        );
     }
 }

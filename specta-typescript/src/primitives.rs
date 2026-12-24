@@ -11,15 +11,14 @@ use std::{
 use specta::{
     Format, Types,
     datatype::{
-        DataType, Deprecated, Enum, Field, Fields, GenericDefinition, GenericReference, List, Map,
+        DataType, Deprecated, Enum, Field, Fields, Generic, GenericDefinition, List, Map,
         NamedDataType, NamedReference, NamedReferenceType, OpaqueReference, Primitive, Reference,
         Struct, Tuple, Variant,
     },
-    markers::{ALIAS_EXCLUSION_MARKER, DEFERRED_ALIAS_UNION_MARKER, FINITE_NUMBER_MARKER},
 };
 
 use crate::{
-    Branded, BrandedTypeExporter, Error, Exporter, Layout, map_keys, opaque,
+    Branded, BrandedTypeExporter, Error, Exporter, Layout, branded, map_keys, opaque,
     reserved_names::RESERVED_TYPE_NAMES,
 };
 
@@ -27,8 +26,71 @@ const STRING: &str = "string";
 const NULL: &str = "null";
 const NEVER: &str = "never";
 
-fn path_string(location: &[Cow<'static, str>]) -> String {
-    location.join(".")
+/// Where a datatype sits in the export, for error messages.
+///
+/// Rendering only reads it when something fails, so it is a chain of borrowed
+/// segments that lives on the stack, and joining it into a path is deferred to
+/// the error. An owned path would be cloned and extended at every field.
+#[derive(Clone, Copy)]
+enum Location<'a> {
+    Root,
+    Child(&'a Location<'a>, Segment<'a>),
+}
+
+#[derive(Clone, Copy)]
+enum Segment<'a> {
+    Str(&'a str),
+    Index(usize),
+    /// A named type, rendered as its Rust path.
+    Type(&'a NamedDataType),
+}
+
+impl<'a> Location<'a> {
+    /// The location of a named type's body.
+    fn named(ndt: &'a NamedDataType) -> Self {
+        Location::Child(&Location::Root, Segment::Type(ndt))
+    }
+
+    fn child(&'a self, segment: Segment<'a>) -> Self {
+        Location::Child(self, segment)
+    }
+
+    fn field(&'a self, name: &'a str) -> Self {
+        self.child(Segment::Str(name))
+    }
+
+    fn index(&'a self, index: usize) -> Self {
+        self.child(Segment::Index(index))
+    }
+
+    fn is_root(&self) -> bool {
+        matches!(self, Location::Root)
+    }
+
+    /// Whether the innermost segment is `name`.
+    fn ends_with(&self, name: &str) -> bool {
+        match self {
+            Location::Root => false,
+            Location::Child(_, Segment::Str(segment)) => *segment == name,
+            Location::Child(_, Segment::Index(index)) => index.to_string() == name,
+            Location::Child(_, Segment::Type(ndt)) => rust_type_path(ndt) == name,
+        }
+    }
+}
+
+fn path_string(location: Location<'_>) -> String {
+    let mut segments = Vec::new();
+    let mut current = location;
+    while let Location::Child(parent, segment) = current {
+        segments.push(match segment {
+            Segment::Str(segment) => Cow::Borrowed(segment),
+            Segment::Index(index) => Cow::Owned(index.to_string()),
+            Segment::Type(ndt) => rust_type_path(ndt),
+        });
+        current = *parent;
+    }
+    segments.reverse();
+    segments.join(".")
 }
 
 fn rust_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
@@ -40,7 +102,12 @@ fn rust_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
 }
 
 fn module_prefixed_type_name(ndt: &NamedDataType) -> String {
-    let mut name = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
+    let mut name = ndt
+        .module_path
+        .split("::")
+        .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+        .collect::<Vec<_>>()
+        .join("_");
     if !name.is_empty() {
         name.push('_');
     }
@@ -51,7 +118,9 @@ fn module_prefixed_type_name(ndt: &NamedDataType) -> String {
 fn exported_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<'a, str> {
     match exporter.layout {
         Layout::ModulePrefixedName => Cow::Owned(module_prefixed_type_name(ndt)),
-        _ => ndt.name.clone(),
+        // Borrow the name: it lives as long as the graph, so cloning it here
+        // copies a `String` that the caller only reads.
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 
@@ -60,13 +129,13 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
         Layout::ModulePrefixedName => Cow::Owned(module_prefixed_type_name(ndt)),
         Layout::Namespaces => {
             if ndt.module_path.is_empty() {
-                ndt.name.clone()
+                Cow::Borrowed(ndt.name.as_ref())
             } else {
                 let mut path =
                     ndt.module_path
                         .split("::")
                         .fold("$s$.".to_string(), |mut s, segment| {
-                            s.push_str(segment);
+                            s.push_str(&crate::exporter::namespace_segment(segment));
                             s.push('.');
                             s
                         });
@@ -78,7 +147,7 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
             let current_module_path = crate::references::current_module_path().unwrap_or_default();
 
             if ndt.module_path == current_module_path {
-                ndt.name.clone()
+                Cow::Borrowed(ndt.name.as_ref())
             } else {
                 let mut path = crate::exporter::module_alias(&ndt.module_path);
                 path.push('.');
@@ -86,17 +155,25 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
                 Cow::Owned(path)
             }
         }
-        _ => ndt.name.clone(),
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 
 fn inner_comments(
+    exporter: &Exporter,
     deprecated: Option<&Deprecated>,
     docs: &str,
     other: String,
     start_with_newline: bool,
     prefix: &str,
 ) -> String {
+    // JSDoc renders the whole file inside a single block comment, so a comment
+    // here would close it early. The same docs reach the output through the
+    // `@property` description anyway.
+    if exporter.jsdoc {
+        return other;
+    }
+
     let mut comments = String::new();
     js_doc(&mut comments, docs, deprecated);
     if comments.is_empty() {
@@ -116,6 +193,40 @@ fn inner_comments(
 
     out.push_str(&other);
     out
+}
+
+/// Write `docs` and `deprecated` as comment lines prefixed with `prefix`.
+///
+/// Matches what [`inner_comments`] produces, without materialising the
+/// combined text first.
+fn push_comments(
+    s: &mut String,
+    exporter: &Exporter,
+    deprecated: Option<&Deprecated>,
+    docs: &str,
+    start_with_newline: bool,
+    prefix: &str,
+) {
+    // See `inner_comments`: a nested block comment would terminate the JSDoc
+    // typedef comment that contains every declaration.
+    if exporter.jsdoc || (docs.is_empty() && deprecated.is_none()) {
+        return;
+    }
+
+    let mut comments = String::new();
+    js_doc(&mut comments, docs, deprecated);
+    if comments.is_empty() {
+        return;
+    }
+
+    if start_with_newline {
+        s.push('\n');
+    }
+    for line in comments.lines() {
+        s.push_str(prefix);
+        s.push_str(line);
+        s.push('\n');
+    }
 }
 
 pub(crate) fn is_identifier(name: &str) -> bool {
@@ -164,40 +275,42 @@ fn push_unicode_escape(s: &mut String, ch: char) {
     s.push(HEX[(value & 0xF) as usize] as char);
 }
 
-fn sanitise_key<'a>(field_name: Cow<'static, str>, force_string: bool) -> Cow<'a, str> {
-    if force_string || !is_identifier(&field_name) {
-        format!(r#""{}""#, escape_typescript_string_literal(&field_name)).into()
+fn sanitise_key<'a>(field_name: &'a str, force_string: bool) -> Cow<'a, str> {
+    if force_string || !is_identifier(field_name) {
+        format!(r#""{}""#, escape_typescript_string_literal(field_name)).into()
     } else {
-        field_name
+        field_name.into()
     }
 }
 
-fn sanitise_type_name(location: &[Cow<'static, str>], ident: &str) -> Result<String, Error> {
-    let path = path_string(location);
+fn sanitise_type_name<'a>(ndt: &NamedDataType, ident: &'a str) -> Result<&'a str, Error> {
+    // The Rust path is only needed to describe a failure, so it is rendered
+    // from the name rather than built for every exported type.
+    let path = || rust_type_path(ndt);
 
     if ident.is_empty() {
-        return Err(Error::empty_name(path));
+        return Err(Error::empty_name(path().into_owned()));
     }
 
     if let Some(name) = RESERVED_TYPE_NAMES.iter().find(|v| **v == ident) {
-        return Err(Error::forbidden_name(path, name));
+        return Err(Error::forbidden_name(path().into_owned(), name));
     }
 
     if let Some(first_char) = ident.chars().next()
         && !first_char.is_alphabetic()
         && first_char != '_'
     {
-        return Err(Error::invalid_name(path, ident.to_string()));
+        return Err(Error::invalid_name(path().into_owned(), ident.to_string()));
     }
 
     if ident
         .find(|c: char| !c.is_alphanumeric() && c != '_')
         .is_some()
     {
-        return Err(Error::invalid_name(path, ident.to_string()));
+        return Err(Error::invalid_name(path().into_owned(), ident.to_string()));
     }
 
-    Ok(ident.to_string())
+    Ok(ident)
 }
 
 pub(crate) fn js_doc(s: &mut String, docs: &str, deprecated: Option<&Deprecated>) {
@@ -259,7 +372,9 @@ pub(crate) fn deprecated_details(typ: &Deprecated) -> Option<String> {
 ///  - Handling multiple type with overlapping names
 ///  - Transforming the type for your serialization format (Eg. Serde)
 ///
-/// We recommend passing in your types in bulk instead of doing individual calls as it leaves formatting to us and also allows us to merge the JSDoc types into a single large comment.
+/// We recommend passing in your types in bulk instead of doing individual calls as it leaves
+/// formatting to us. JSDoc exports group non-generic typedefs into as few comments as possible;
+/// each generic typedef gets its own comment.
 ///
 /// If you are using a custom format such as `serde::format` with the high-level exporter,
 /// these primitive helpers do not apply that mapping automatically. Standalone primitive usage
@@ -273,7 +388,25 @@ pub fn export<'a>(
     indent: &str,
 ) -> Result<String, Error> {
     let mut s = String::new();
-    export_internal(&mut s, exporter.as_ref(), None, types, ndts, indent)?;
+    let brands = branded::collect_brands(types);
+    if brands.is_empty() {
+        export_internal(&mut s, exporter.as_ref(), None, types, ndts, indent)?;
+    } else {
+        // Borrow declarations that contain nothing left to lower, so an
+        // already-lowered graph keeps the declaration addresses `AliasCycles`
+        // uses for pointer identity.
+        let ndts = ndts
+            .map(|ndt| branded::lowered_declaration(&brands, ndt))
+            .collect::<Vec<_>>();
+        export_internal(
+            &mut s,
+            exporter.as_ref(),
+            None,
+            types,
+            ndts.iter().map(|ndt| ndt.as_ref()),
+            indent,
+        )?;
+    }
     Ok(s)
 }
 
@@ -286,27 +419,50 @@ pub(crate) fn export_internal<'a>(
     indent: &str,
 ) -> Result<(), Error> {
     let ndts = ndts.filter(|ndt| ndt.ty.is_some());
+    let mut alias_cycles = AliasCycles::default();
 
     if exporter.jsdoc {
-        let mut ndts = ndts.peekable();
-        if ndts.peek().is_none() {
-            return Ok(());
-        }
+        // A comment's `@template` tags bind to its first `@typedef` only, so a
+        // generic typedef sharing a block would either take a neighbour's
+        // parameters or leave its own unbound. Give every generic typedef its
+        // own block; non-generic typedefs share blocks to keep the output
+        // compact.
+        let mut blocks: Vec<Vec<&NamedDataType>> = Vec::new();
+        let mut pending: Vec<&NamedDataType> = Vec::new();
 
-        s.push_str(indent);
-        s.push_str("/**\n");
-
-        for (index, ndt) in ndts.enumerate() {
-            if index != 0 {
-                s.push_str(indent);
-                s.push_str("\t*\n");
+        for ndt in ndts {
+            if ndt.generics.is_empty() {
+                pending.push(ndt);
+                continue;
             }
 
-            append_typedef_body(s, exporter, format, types, ndt, indent)?;
+            if !pending.is_empty() {
+                blocks.push(std::mem::take(&mut pending));
+            }
+
+            blocks.push(vec![ndt]);
         }
 
-        s.push_str(indent);
-        s.push_str("\t*/\n");
+        if !pending.is_empty() {
+            blocks.push(pending);
+        }
+
+        for (index, block) in blocks.iter().enumerate() {
+            if index != 0 {
+                s.push('\n');
+            }
+
+            write_jsdoc_typedef_block(
+                s,
+                exporter,
+                format,
+                types,
+                block,
+                indent,
+                &mut alias_cycles,
+            )?;
+        }
+
         return Ok(());
     }
 
@@ -315,8 +471,35 @@ pub(crate) fn export_internal<'a>(
             s.push('\n');
         }
 
-        export_single_internal(s, exporter, format, types, ndt, indent)?;
+        export_single_internal(s, exporter, format, types, ndt, indent, &mut alias_cycles)?;
     }
+
+    Ok(())
+}
+
+fn write_jsdoc_typedef_block(
+    s: &mut String,
+    exporter: &Exporter,
+    format: Option<&dyn Format>,
+    types: &Types,
+    ndts: &[&NamedDataType],
+    indent: &str,
+    alias_cycles: &mut AliasCycles,
+) -> Result<(), Error> {
+    s.push_str(indent);
+    s.push_str("/**\n");
+
+    for (index, ndt) in ndts.iter().enumerate() {
+        if index != 0 {
+            s.push_str(indent);
+            s.push_str("\t*\n");
+        }
+
+        append_typedef_body(s, exporter, format, types, ndt, indent, alias_cycles)?;
+    }
+
+    s.push_str(indent);
+    s.push_str("\t*/\n");
 
     Ok(())
 }
@@ -328,6 +511,7 @@ fn export_single_internal(
     types: &Types,
     ndt: &NamedDataType,
     indent: &str,
+    alias_cycles: &mut AliasCycles,
 ) -> Result<(), Error> {
     if exporter.jsdoc {
         let mut typedef = String::new();
@@ -341,8 +525,8 @@ fn export_single_internal(
     }
 
     let raw_name = exported_type_name(exporter, ndt);
-    let name = sanitise_type_name(&[rust_type_path(ndt)], &raw_name)
-        .map_err(|err| err.with_named_datatype(ndt))?;
+    let name =
+        sanitise_type_name(ndt, raw_name.as_ref()).map_err(|err| err.with_named_datatype(ndt))?;
 
     let mut comments = String::new();
     js_doc(&mut comments, &ndt.docs, ndt.deprecated.as_ref());
@@ -356,18 +540,18 @@ fn export_single_internal(
 
     s.push_str(indent);
     s.push_str("export type ");
-    s.push_str(&name);
-    write_generic_parameters(s, exporter, types, &[rust_type_path(ndt)], &ndt.generics)?;
+    s.push_str(name);
+    write_generic_parameters(s, exporter, types, Location::named(ndt), &ndt.generics)?;
     s.push_str(" = ");
 
-    let body = resolve_named_export_body(types, ndt)?;
+    let body = resolve_named_export_body(types, ndt, alias_cycles)?;
     datatype(
         s,
         exporter,
         format,
         types,
         &body,
-        vec![rust_type_path(ndt)],
+        Location::named(ndt),
         Some(ndt.name.as_ref()),
         indent,
         Default::default(),
@@ -393,14 +577,15 @@ pub fn inline(
     types: &Types,
     dt: &DataType,
 ) -> Result<String, Error> {
+    let dt = branded::lowered(types, Cow::Borrowed(dt));
     let mut s = String::new();
     inline_datatype(
         &mut s,
         exporter.as_ref(),
         None,
         types,
-        dt,
-        vec![],
+        &dt,
+        Location::Root,
         None,
         "",
         0,
@@ -419,7 +604,15 @@ pub(crate) fn typedef_internal(
     dt: &NamedDataType,
 ) -> Result<(), Error> {
     s.push_str("/**\n");
-    append_typedef_body(s, exporter, format, types, dt, "")?;
+    append_typedef_body(
+        s,
+        exporter,
+        format,
+        types,
+        dt,
+        "",
+        &mut AliasCycles::default(),
+    )?;
 
     s.push_str("\t*/");
 
@@ -435,6 +628,7 @@ fn append_jsdoc_properties(
     dt: &DataType,
     indent: &str,
 ) -> Result<(), Error> {
+    let datatype_prefix = format!("{indent}\t*\t");
     match dt {
         DataType::Struct(strct) => match &strct.fields {
             Fields::Unit => {}
@@ -445,14 +639,13 @@ fn append_jsdoc_properties(
                     };
 
                     let mut ty_str = String::new();
-                    let datatype_prefix = format!("{indent}\t*\t");
                     datatype(
                         &mut ty_str,
                         exporter,
                         format,
                         types,
                         ty,
-                        vec![Cow::Owned(dt_name.to_owned()), idx.to_string().into()],
+                        Location::Root.field(dt_name).index(idx),
                         Some(dt_name),
                         &datatype_prefix,
                         Default::default(),
@@ -464,7 +657,7 @@ fn append_jsdoc_properties(
                         &idx.to_string(),
                         field.optional,
                         &field.docs,
-                        field.deprecated.as_ref(),
+                        field.deprecated.as_deref(),
                         indent,
                     );
                 }
@@ -476,14 +669,13 @@ fn append_jsdoc_properties(
                     };
 
                     let mut ty_str = String::new();
-                    let datatype_prefix = format!("{indent}\t*\t");
                     datatype(
                         &mut ty_str,
                         exporter,
                         format,
                         types,
                         ty,
-                        vec![Cow::Owned(dt_name.to_owned()), name.clone()],
+                        Location::Root.field(dt_name).field(name),
                         Some(dt_name),
                         &datatype_prefix,
                         Default::default(),
@@ -495,7 +687,7 @@ fn append_jsdoc_properties(
                         name,
                         field.optional,
                         &field.docs,
-                        field.deprecated.as_ref(),
+                        field.deprecated.as_deref(),
                         indent,
                     );
                 }
@@ -503,10 +695,17 @@ fn append_jsdoc_properties(
         },
         DataType::Enum(enm) => {
             for (variant_name, variant) in enm.variants.iter().filter(|(_, v)| !v.skip) {
-                let mut one_variant_enum = enm.clone();
-                one_variant_enum
+                // Copy only the variants rendered here. Cloning the whole enum
+                // and then dropping the rest copies every variant once per
+                // variant.
+                let mut one_variant_enum = Enum::default();
+                one_variant_enum.attributes = enm.attributes.clone();
+                one_variant_enum.variants = enm
                     .variants
-                    .retain(|(name, _)| name == variant_name);
+                    .iter()
+                    .filter(|(name, _)| name == variant_name)
+                    .cloned()
+                    .collect();
 
                 let mut variant_ty = String::new();
                 enum_dt(
@@ -514,7 +713,7 @@ fn append_jsdoc_properties(
                     exporter,
                     types,
                     &one_variant_enum,
-                    vec![Cow::Owned(dt_name.to_owned())],
+                    Location::Root.field(dt_name),
                     "",
                     &[],
                 )?;
@@ -525,7 +724,7 @@ fn append_jsdoc_properties(
                     variant_name,
                     false,
                     &variant.docs,
-                    variant.deprecated.as_ref(),
+                    variant.deprecated.as_deref(),
                     indent,
                 );
             }
@@ -603,27 +802,25 @@ fn append_typedef_body(
     types: &Types,
     dt: &NamedDataType,
     indent: &str,
+    alias_cycles: &mut AliasCycles,
 ) -> Result<(), Error> {
-    let name = &dt.name;
-    let mut type_name = String::from(name.as_ref());
-    write_generic_parameters(
-        &mut type_name,
-        exporter,
-        types,
-        &[rust_type_path(dt)],
-        &dt.generics,
-    )?;
+    // JSDoc declarations share the TypeScript exporter's name rules: reject
+    // keywords and invalid characters, and apply the layout's exported name so
+    // `ModulePrefixedName` declarations match the references they are used in.
+    let raw_name = exported_type_name(exporter, dt);
+    let name =
+        sanitise_type_name(dt, raw_name.as_ref()).map_err(|err| err.with_named_datatype(dt))?;
 
     let mut typedef_ty = String::new();
     let datatype_prefix = format!("{indent}\t*\t");
-    let body = resolve_named_export_body(types, dt)?;
+    let body = resolve_named_export_body(types, dt, alias_cycles)?;
     datatype(
         &mut typedef_ty,
         exporter,
         format,
         types,
         &body,
-        vec![rust_type_path(dt)],
+        Location::named(dt),
         Some(dt.name.as_ref()),
         &datatype_prefix,
         Default::default(),
@@ -651,11 +848,36 @@ fn append_typedef_body(
         s.push('\n');
     }
 
+    for generic in dt.generics.iter() {
+        s.push_str(indent);
+        s.push_str("\t* @template ");
+
+        let has_default = generic.default.is_some();
+        if has_default {
+            s.push('[');
+        }
+        s.push_str(generic.name.as_ref());
+
+        if has_default {
+            s.push('=');
+            // A default can render across multiple lines (inline structs do),
+            // so buffer it and let `push_jsdoc_type` prefix the continuation
+            // lines. Writing it straight into the comment would end the
+            // comment at the first unprefixed line.
+            let mut default = String::new();
+            write_generic_default(&mut default, exporter, types, Location::named(dt), generic)?;
+            push_jsdoc_type(s, &default, indent);
+            s.push(']');
+        }
+
+        s.push('\n');
+    }
+
     s.push_str(indent);
     s.push_str("\t* @typedef {");
     push_jsdoc_type(s, &typedef_ty, indent);
     s.push_str("} ");
-    s.push_str(&type_name);
+    s.push_str(name);
     s.push('\n');
 
     if let Some(ty) = &dt.ty {
@@ -670,7 +892,7 @@ fn write_generic_parameters(
     s: &mut String,
     exporter: &Exporter,
     types: &Types,
-    parent_location: &[Cow<'static, str>],
+    parent_location: Location<'_>,
     generics: &[GenericDefinition],
 ) -> Result<(), Error> {
     if generics.is_empty() {
@@ -685,28 +907,40 @@ fn write_generic_parameters(
 
         s.push_str(generic.name.as_ref());
 
-        if let Some(default) = &generic.default {
-            let mut rendered_default = String::new();
-            let mut default_location = parent_location.to_vec();
-            default_location.push(format!("<generic {} default>", generic.name).into());
-            shallow_inline_datatype(
-                &mut rendered_default,
-                exporter,
-                None,
-                types,
-                default,
-                default_location,
-                None,
-                "",
-                Default::default(),
-            )?;
+        if generic.default.is_some() {
             s.push_str(" = ");
-            s.push_str(&rendered_default);
+            write_generic_default(s, exporter, types, parent_location, generic)?;
         }
     }
     s.push('>');
 
     Ok(())
+}
+
+fn write_generic_default(
+    s: &mut String,
+    exporter: &Exporter,
+    types: &Types,
+    parent_location: Location<'_>,
+    generic: &GenericDefinition,
+) -> Result<(), Error> {
+    let Some(default) = &generic.default else {
+        return Ok(());
+    };
+
+    let default_segment = format!("<generic {} default>", generic.name);
+    let default_location = parent_location.field(&default_segment);
+    shallow_inline_datatype(
+        s,
+        exporter,
+        None,
+        types,
+        default,
+        default_location,
+        None,
+        "",
+        Default::default(),
+    )
 }
 
 fn jsdoc_description(docs: &str, deprecated: Option<&Deprecated>) -> Option<String> {
@@ -747,14 +981,15 @@ pub fn reference(
     types: &Types,
     dt: &DataType,
 ) -> Result<String, Error> {
+    let dt = branded::lowered(types, Cow::Borrowed(dt));
     let mut s = String::new();
     datatype(
         &mut s,
         exporter.as_ref(),
         None,
         types,
-        dt,
-        vec![],
+        &dt,
+        Location::Root,
         None,
         "",
         &[],
@@ -762,20 +997,19 @@ pub fn reference(
     Ok(s)
 }
 
-pub(crate) fn datatype_with_inline_attr(
+fn datatype_with_inline_attr(
     s: &mut String,
     exporter: &Exporter,
     format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     shallow_inline: bool,
 ) -> Result<(), Error> {
     if shallow_inline {
-        let inline_path = path_string(&location);
         return shallow_inline_datatype(
             s,
             exporter,
@@ -787,7 +1021,9 @@ pub(crate) fn datatype_with_inline_attr(
             prefix,
             generics,
         )
-        .map_err(|err| err.with_inline_trace(inline_named_datatype(types, dt), inline_path));
+        .map_err(|err| {
+            err.with_inline_trace(inline_named_datatype(types, dt), path_string(location))
+        });
     }
 
     datatype(
@@ -803,14 +1039,14 @@ pub(crate) fn datatype_with_inline_attr(
     )
 }
 
-fn write_generic_reference(s: &mut String, generic: &GenericReference) {
+fn write_generic_reference(s: &mut String, generic: &Generic) {
     s.push_str(generic.name());
 }
 
 fn scoped_reference_generics(
-    parent_generics: &[(GenericReference, DataType)],
-    reference_generics: &[(GenericReference, DataType)],
-) -> Vec<(GenericReference, DataType)> {
+    parent_generics: &[(Generic, DataType)],
+    reference_generics: &[(Generic, DataType)],
+) -> Vec<(Generic, DataType)> {
     parent_generics
         .iter()
         .filter(|(parent_generic, _)| {
@@ -822,7 +1058,7 @@ fn scoped_reference_generics(
         .collect()
 }
 
-fn named_reference_generics(r: &NamedReference) -> Result<&[(GenericReference, DataType)], Error> {
+fn named_reference_generics(r: &NamedReference) -> Result<&[(Generic, DataType)], Error> {
     match &r.inner {
         NamedReferenceType::Reference { generics, .. } => Ok(generics),
         NamedReferenceType::Inline { .. } => Ok(&[]),
@@ -833,17 +1069,17 @@ fn named_reference_generics(r: &NamedReference) -> Result<&[(GenericReference, D
 fn named_reference_ty<'a>(
     types: &'a Types,
     r: &'a NamedReference,
-    location: &[Cow<'static, str>],
+    location: Location<'_>,
 ) -> Result<&'a DataType, Error> {
-    let path = path_string(location);
     match &r.inner {
-        NamedReferenceType::Reference { .. } => types
-            .get(r)
-            .and_then(|ndt| ndt.ty.as_ref())
-            .ok_or_else(|| Error::dangling_named_reference(path, format!("{r:?}"))),
+        NamedReferenceType::Reference { .. } => {
+            types.get(r).and_then(|ndt| ndt.ty.as_ref()).ok_or_else(|| {
+                Error::dangling_named_reference(path_string(location), format!("{r:?}"))
+            })
+        }
         NamedReferenceType::Inline { dt, .. } => Ok(dt),
         NamedReferenceType::Recursive(cycle) => Err(Error::infinite_recursive_inline_type(
-            path,
+            path_string(location),
             format!("{r:?}"),
             cycle.clone(),
         )),
@@ -859,7 +1095,7 @@ fn inline_named_datatype<'a>(types: &'a Types, dt: &DataType) -> Option<&'a Name
 
 fn resolve_scoped_generic_default(
     default: &DataType,
-    scoped_generics: &[(GenericReference, DataType)],
+    scoped_generics: &[(Generic, DataType)],
 ) -> DataType {
     match default {
         DataType::Generic(default) => scoped_generics
@@ -873,8 +1109,8 @@ fn resolve_scoped_generic_default(
 fn resolved_reference_generics(
     ndt: &specta::datatype::NamedDataType,
     r: &NamedReference,
-    parent_generics: &[(GenericReference, DataType)],
-) -> Option<(Vec<DataType>, bool, Vec<(GenericReference, DataType)>)> {
+    parent_generics: &[(Generic, DataType)],
+) -> Option<(Vec<DataType>, bool, Vec<(Generic, DataType)>)> {
     let reference_generics = named_reference_generics(r).ok()?;
     let mut scoped_generics = scoped_reference_generics(parent_generics, reference_generics);
     let mut all_default = true;
@@ -915,7 +1151,7 @@ struct RenderCtx<'a> {
     types: &'a Types,
     parent_name: Option<&'a str>,
     prefix: &'a str,
-    generics: &'a [(GenericReference, DataType)],
+    generics: &'a [(Generic, DataType)],
 }
 
 #[derive(Clone, Copy)]
@@ -930,7 +1166,7 @@ impl RenderMode {
         s: &mut String,
         ctx: RenderCtx<'_>,
         dt: &DataType,
-        location: Vec<Cow<'static, str>>,
+        location: Location<'_>,
     ) -> Result<(), Error> {
         match self {
             Self::Normal => datatype(
@@ -963,7 +1199,7 @@ impl RenderMode {
         s: &mut String,
         ctx: RenderCtx<'_>,
         dt: &DataType,
-        location: Vec<Cow<'static, str>>,
+        location: Location<'_>,
     ) -> Result<(), Error> {
         match (self, dt) {
             (Self::ShallowInline, DataType::Reference(r)) => reference_dt(
@@ -985,7 +1221,7 @@ fn render_datatype(
     s: &mut String,
     ctx: RenderCtx<'_>,
     dt: &DataType,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     mode: RenderMode,
 ) -> Result<(), Error> {
     match (mode, dt) {
@@ -995,9 +1231,9 @@ fn render_datatype(
             list_dt(s, ctx.exporter, ctx.types, list, location, ctx.generics)?;
         }
         (RenderMode::ShallowInline, DataType::List(list)) => {
-            let mut inner = String::new();
-            render_datatype(&mut inner, ctx, &list.ty, location, mode)?;
-            push_list(s, &inner, list.length);
+            let start = s.len();
+            render_datatype(s, ctx, &list.ty, location, mode)?;
+            finish_list(s, start, list.length);
         }
         (RenderMode::Normal, DataType::Map(map)) => {
             map_dt(
@@ -1023,10 +1259,10 @@ fn render_datatype(
             mode,
         )?,
         (_, DataType::Nullable(inner)) => {
-            let mut rendered = String::new();
+            let start = s.len();
             let child_ctx = RenderCtx { prefix: "", ..ctx };
-            render_datatype(&mut rendered, child_ctx, inner, location, mode)?;
-            push_nullable(s, &rendered);
+            render_datatype(s, child_ctx, inner, location, mode)?;
+            finish_nullable(s, start);
         }
         (_, DataType::Struct(st)) => struct_dt(
             s,
@@ -1059,7 +1295,7 @@ fn render_datatype(
                     if idx != 0 {
                         s.push_str(", ");
                     }
-                    render_datatype(s, ctx, dt, location.clone(), mode)?;
+                    render_datatype(s, ctx, dt, location, mode)?;
                 }
                 s.push(']');
             }
@@ -1079,15 +1315,15 @@ fn render_datatype(
         )?,
         (RenderMode::ShallowInline, DataType::Reference(r)) => match r {
             Reference::Named(r) => {
-                let ty = named_reference_ty(ctx.types, r, &location)?;
+                let ty = named_reference_ty(ctx.types, r, location)?;
                 let reference_generics = named_reference_generics(r)?;
                 let child_ctx = RenderCtx {
                     generics: reference_generics,
                     ..ctx
                 };
-                let inline_path = path_string(&location);
-                render_datatype(s, child_ctx, ty, location, mode)
-                    .map_err(|err| err.with_inline_trace(ctx.types.get(r), inline_path))?;
+                render_datatype(s, child_ctx, ty, location, mode).map_err(|err| {
+                    err.with_inline_trace(ctx.types.get(r), path_string(location))
+                })?;
             }
             Reference::Opaque(_) => reference_dt(
                 s,
@@ -1107,6 +1343,26 @@ fn render_datatype(
 
 fn needs_array_parens(ty: &str) -> bool {
     ty.contains(' ') && (!ty.ends_with('}') || ty.contains('&') || ty.contains('|'))
+}
+
+/// Turns the element type rendered at `s[start..]` into a list of it, in
+/// place.
+///
+/// Rendering the element straight into `s` and wrapping it afterwards avoids
+/// an intermediate string per nesting level, which deeply nested containers
+/// otherwise pay for at every level.
+fn finish_list(s: &mut String, start: usize, length: Option<usize>) {
+    if length.is_some() {
+        let ty = s.split_off(start);
+        push_list(s, &ty, length);
+        return;
+    }
+
+    if needs_array_parens(&s[start..]) {
+        s.insert(start, '(');
+        s.push(')');
+    }
+    s.push_str("[]");
 }
 
 fn push_list(s: &mut String, ty: &str, length: Option<usize>) {
@@ -1205,21 +1461,18 @@ fn push_intersection_operand(s: &mut String, ty: &DataType, rendered: &str) {
     }
 }
 
-fn push_nullable(s: &mut String, inner: &str) {
-    s.push_str(inner);
+/// Makes the type rendered at `s[start..]` nullable, in place.
+fn finish_nullable(s: &mut String, start: usize) {
+    let inner = &s[start..];
     if inner != NULL && !inner.ends_with(" | null") {
         s.push_str(" | null");
     }
 }
 
-fn is_exhaustive_map_key(
-    dt: &DataType,
-    types: &Types,
-    generics: &[(GenericReference, DataType)],
-) -> bool {
+fn is_exhaustive_map_key(dt: &DataType, types: &Types, generics: &[(Generic, DataType)]) -> bool {
     match dt {
         DataType::Enum(e) => e.variants.iter().filter(|(_, v)| !v.skip).count() == 0,
-        DataType::Reference(Reference::Named(r)) => named_reference_ty(types, r, &[])
+        DataType::Reference(Reference::Named(r)) => named_reference_ty(types, r, Location::Root)
             .and_then(|ty| {
                 named_reference_generics(r).map(|reference_generics| {
                     let substitution = generics
@@ -1266,14 +1519,18 @@ fn render_map(
     format: Option<&dyn Format>,
     types: &Types,
     map: &Map,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     value_mode: RenderMode,
 ) -> Result<(), Error> {
-    let path = map_key_path(&location);
-    map_keys::validate_map_key(map.key_ty(), types, format!("{path}.<map_key>"))?;
+    // The path only describes a failure, so it is built (and the key validated
+    // again with it) only when the key is invalid.
+    if map_keys::validate_map_key(map.key_ty(), types, String::new()).is_err() {
+        let path = map_key_path(location);
+        map_keys::validate_map_key(map.key_ty(), types, format!("{path}.<map_key>"))?;
+    }
 
     let rendered_key = map_key_render_type(map.key_ty().clone());
     let key_shape = map_keys::map_key_shape(&rendered_key, types, generics);
@@ -1297,7 +1554,7 @@ fn render_map(
         types,
         &rendered_key,
         key_shape,
-        location.clone(),
+        location,
         parent_name,
         prefix,
         generics,
@@ -1331,10 +1588,10 @@ fn shallow_inline_datatype(
     format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     render_datatype(
         s,
@@ -1358,7 +1615,7 @@ fn write_intersection(
     s: &mut String,
     ctx: RenderCtx<'_>,
     parts: &[DataType],
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     mode: RenderMode,
 ) -> Result<(), Error> {
     for (idx, part) in parts.iter().enumerate() {
@@ -1367,7 +1624,7 @@ fn write_intersection(
         }
 
         let mut rendered = String::new();
-        mode.render_intersection_part(&mut rendered, ctx, part, location.clone())?;
+        mode.render_intersection_part(&mut rendered, ctx, part, location)?;
         // A lone operand is the whole expression, so it needs no parentheses
         // here; an enclosing intersection wraps it if it needs wrapping.
         if parts.len() > 1 {
@@ -1387,16 +1644,16 @@ fn inline_datatype(
     format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
     depth: usize,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     // Prevent infinite recursion
     if depth == 25 {
         return Err(Error::inline_recursion_limit_exceeded(path_string(
-            &location,
+            location,
         )));
     }
 
@@ -1404,25 +1661,25 @@ fn inline_datatype(
         DataType::Primitive(p) => s.push_str(primitive_dt(p, location)?),
         DataType::Generic(g) => write_generic_reference(s, g),
         DataType::List(l) => {
-            let mut dt_str = String::new();
+            let start = s.len();
             datatype(
-                &mut dt_str,
+                s,
                 exporter,
                 format,
                 types,
                 &l.ty,
-                location.clone(),
+                location,
                 parent_name,
                 prefix,
                 generics,
             )?;
-            push_list(s, &dt_str, l.length);
+            finish_list(s, start, l.length);
         }
         DataType::Map(m) => map_dt(s, exporter, format, types, m, location, generics)?,
         DataType::Nullable(def) => {
-            let mut inner = String::new();
+            let start = s.len();
             inline_datatype(
-                &mut inner,
+                s,
                 exporter,
                 format,
                 types,
@@ -1434,7 +1691,7 @@ fn inline_datatype(
                 generics,
             )?;
 
-            push_nullable(s, &inner);
+            finish_nullable(s, start);
         }
         DataType::Struct(st) => {
             if !generics.is_empty() {
@@ -1482,10 +1739,9 @@ fn inline_datatype(
         )?,
         DataType::Reference(r) => {
             if let Reference::Named(r) = r
-                && let Ok(ty) = named_reference_ty(types, r, &location)
+                && let Ok(ty) = named_reference_ty(types, r, location)
             {
                 let reference_generics = named_reference_generics(r)?;
-                let inline_path = path_string(&location);
                 inline_datatype(
                     s,
                     exporter,
@@ -1498,7 +1754,7 @@ fn inline_datatype(
                     depth + 1,
                     reference_generics,
                 )
-                .map_err(|err| err.with_inline_trace(types.get(r), inline_path))?;
+                .map_err(|err| err.with_inline_trace(types.get(r), path_string(location)))?;
             } else {
                 reference_dt(s, exporter, format, types, r, location, prefix, generics)?;
             }
@@ -1514,11 +1770,11 @@ fn inline_struct_with_generics(
     format: Option<&dyn Format>,
     types: &Types,
     st: &Struct,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
     depth: usize,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     match &st.fields {
         Fields::Unit => s.push_str(NULL),
@@ -1546,7 +1802,7 @@ fn inline_struct_with_generics(
                 s.push('\n');
                 s.push_str(prefix);
                 s.push('\t');
-                s.push_str(&sanitise_key(key.clone(), false));
+                s.push_str(&sanitise_key(key, false));
                 if field.optional {
                     s.push('?');
                 }
@@ -1557,7 +1813,7 @@ fn inline_struct_with_generics(
                     format,
                     types,
                     field_ty,
-                    location.clone(),
+                    location,
                     parent_name,
                     prefix,
                     depth + 1,
@@ -1578,16 +1834,16 @@ fn inline_struct_with_generics(
     Ok(())
 }
 
-pub(crate) fn datatype(
+fn datatype(
     s: &mut String,
     exporter: &Exporter,
     format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     render_datatype(
         s,
@@ -1605,7 +1861,7 @@ pub(crate) fn datatype(
     )
 }
 
-fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
+fn primitive_dt(p: &Primitive, location: Location<'_>) -> Result<&'static str, Error> {
     use Primitive::*;
 
     Ok(match p {
@@ -1613,7 +1869,7 @@ fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'sta
         // `null` comes from `NaN`, `Infinity` and `-Infinity`. Is done by JS APIs and Serde JSON.
         f16 | f32 | f64 /* this looks wrong but `f64` is the direct equivalent of `number` */ => "number | null",
         usize | isize | i64 | u64 | i128 | u128 | f128 => {
-            return Err(Error::bigint_forbidden(location.join(".")));
+            return Err(Error::bigint_forbidden(path_string(location)));
         }
         Primitive::bool => "boolean",
         str | char => "string",
@@ -1625,14 +1881,14 @@ fn list_dt(
     exporter: &Exporter,
     types: &Types,
     l: &List,
-    location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    location: Location<'_>,
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
-    let mut dt = String::new();
+    let start = s.len();
     datatype(
-        &mut dt, exporter, None, types, &l.ty, location, None, "", generics,
+        s, exporter, None, types, &l.ty, location, None, "", generics,
     )?;
-    push_list(s, &dt, l.length);
+    finish_list(s, start, l.length);
 
     Ok(())
 }
@@ -1650,10 +1906,10 @@ fn map_key_datatype(
     types: &Types,
     key_ty: &DataType,
     shape: map_keys::MapKeyShape,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     match shape {
         // serde_json writes integer map keys as JSON strings, and a lossless
@@ -1702,10 +1958,10 @@ fn map_key_expression(
     format: Option<&dyn Format>,
     types: &Types,
     key_ty: &DataType,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     match key_ty {
         DataType::Reference(r) => {
@@ -1731,8 +1987,8 @@ fn map_dt(
     format: Option<&dyn Format>,
     types: &Types,
     m: &Map,
-    location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    location: Location<'_>,
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     render_map(
         s,
@@ -1748,12 +2004,12 @@ fn map_dt(
     )
 }
 
-fn map_key_path(location: &[Cow<'static, str>]) -> String {
-    if location.is_empty() {
+fn map_key_path(location: Location<'_>) -> String {
+    if location.is_root() {
         return "HashMap".to_string();
     }
 
-    location.join(".")
+    path_string(location)
 }
 
 fn map_key_render_type(dt: DataType) -> DataType {
@@ -1782,10 +2038,10 @@ fn unnamed_fields_datatype(
     types: &Types,
     fields: &[(&Field, &DataType)],
     declared_len: usize,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     force_inline: bool,
 ) -> Result<(), Error> {
     match fields {
@@ -1808,7 +2064,8 @@ fn unnamed_fields_datatype(
                 force_inline,
             )?;
             s.push_str(&inner_comments(
-                field.deprecated.as_ref(),
+                exporter,
+                field.deprecated.as_deref(),
                 &field.docs,
                 v,
                 true,
@@ -1825,8 +2082,7 @@ fn unnamed_fields_datatype(
                 }
 
                 let mut v = String::new();
-                let mut field_location = location.clone();
-                field_location.push(i.to_string().into());
+                let field_location = location.index(i);
                 datatype_with_inline_attr(
                     &mut v,
                     exporter,
@@ -1846,7 +2102,8 @@ fn unnamed_fields_datatype(
                     v.push('?');
                 }
                 s.push_str(&inner_comments(
-                    field.deprecated.as_ref(),
+                    exporter,
+                    field.deprecated.as_deref(),
                     &field.docs,
                     v,
                     true,
@@ -1915,10 +2172,10 @@ fn struct_dt(
     format: Option<&dyn Format>,
     types: &Types,
     st: &Struct,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     match &st.fields {
         Fields::Unit => s.push_str(NULL),
@@ -1940,29 +2197,37 @@ fn struct_dt(
             false,
         )?,
         Fields::Named(named) => {
-            let fields = named
-                .fields
-                .iter()
-                .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, (field, ty))))
-                .collect::<Vec<_>>();
-
-            if fields.is_empty() {
+            if named.fields.iter().all(|(_, field)| field.ty.is_none()) {
                 s.push_str("Record<string, never>");
                 return Ok(());
             }
 
-            let mut unflattened_fields = Vec::with_capacity(fields.len());
-            for (key, (field, ty)) in fields {
-                let field_prefix = format!("{prefix}\t");
-                let mut other = String::new();
-                let mut field_location = location.clone();
-                field_location.push(key.clone());
+            let mut field_prefix = String::with_capacity(prefix.len() + 1);
+            field_prefix.push_str(prefix);
+            field_prefix.push('\t');
+
+            s.push('{');
+            for (key, field) in &named.fields {
+                let Some(ty) = field.ty.as_ref() else {
+                    continue;
+                };
+
+                s.push('\n');
+                push_comments(
+                    s,
+                    exporter,
+                    field.deprecated.as_deref(),
+                    &field.docs,
+                    false,
+                    &field_prefix,
+                );
+                let field_location = location.field(key);
                 object_field_to_ts(
-                    &mut other,
+                    s,
                     exporter,
                     format,
                     types,
-                    key.clone(),
+                    key,
                     (field, ty),
                     field_location,
                     parent_name,
@@ -1971,22 +2236,9 @@ fn struct_dt(
                     false,
                     None,
                 )?;
-
-                unflattened_fields.push(inner_comments(
-                    field.deprecated.as_ref(),
-                    &field.docs,
-                    other,
-                    false,
-                    &field_prefix,
-                ));
-            }
-
-            s.push('{');
-            for field in unflattened_fields {
-                s.push('\n');
-                s.push_str(&field);
                 s.push(',');
             }
+
             s.push('\n');
             s.push_str(prefix);
             s.push('}');
@@ -2001,46 +2253,37 @@ fn object_field_to_ts(
     exporter: &Exporter,
     format: Option<&dyn Format>,
     types: &Types,
-    key: Cow<'static, str>,
+    key: &str,
     (field, ty): (&Field, &DataType),
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     parent_name: Option<&str>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     prefix: &str,
     force_inline: bool,
     ty_override: Option<&str>,
 ) -> Result<(), Error> {
-    let field_name_safe = sanitise_key(key, false);
-    let key = if field.optional {
-        format!("{field_name_safe}?").into()
-    } else {
-        field_name_safe
-    };
-
-    let value = match ty_override {
-        Some(ty_override) => ty_override.to_string(),
-        None => {
-            let mut value = String::new();
-            datatype_with_inline_attr(
-                &mut value,
-                exporter,
-                format,
-                types,
-                ty,
-                location,
-                parent_name,
-                prefix,
-                generics,
-                force_inline,
-            )?;
-            value
-        }
-    };
-
     s.push_str(prefix);
-    s.push_str(&key);
+    s.push_str(&sanitise_key(key, false));
+    if field.optional {
+        s.push('?');
+    }
     s.push_str(": ");
-    s.push_str(&value);
+
+    match ty_override {
+        Some(ty_override) => s.push_str(ty_override),
+        None => datatype_with_inline_attr(
+            s,
+            exporter,
+            format,
+            types,
+            ty,
+            location,
+            parent_name,
+            prefix,
+            generics,
+            force_inline,
+        )?,
+    }
 
     Ok(())
 }
@@ -2051,9 +2294,9 @@ struct EnumVariantOutput {
 }
 
 #[derive(Debug, Clone)]
-struct DiscriminatorAnalysis {
-    key: String,
-    known_literals: Vec<String>,
+struct DiscriminatorAnalysis<'a> {
+    key: &'a str,
+    known_literals: Vec<&'a str>,
     fallback_variant_idx: Option<usize>,
 }
 
@@ -2063,32 +2306,32 @@ struct VariantTypeOverride<'a> {
     ty: &'a str,
 }
 
-#[derive(Debug, Clone)]
-enum DiscriminatorValue {
-    StringLiteral(String),
+#[derive(Debug, Clone, Copy)]
+enum DiscriminatorValue<'a> {
+    StringLiteral(&'a str),
     String,
 }
 
-fn analyze_discriminator(
-    variants: &[&(Cow<'static, str>, Variant)],
-) -> Option<DiscriminatorAnalysis> {
+fn analyze_discriminator<'a>(
+    variants: &[&'a (Cow<'static, str>, Variant)],
+) -> Option<DiscriminatorAnalysis<'a>> {
     if variants.iter().any(|(name, _)| name.is_empty()) {
         return None;
     }
 
-    let mut key = None::<String>;
+    let mut key = None::<&'a str>;
     let mut known_literals = BTreeSet::new();
     let mut fallback_variant_idx = None;
 
     for (idx, (_, variant)) in variants.iter().enumerate() {
         let (variant_key, value) = variant_discriminator(variant)?;
 
-        if let Some(expected) = &key {
-            if expected != &variant_key {
+        if let Some(expected) = key {
+            if expected != variant_key {
                 return None;
             }
         } else {
-            key = Some(variant_key.clone());
+            key = Some(variant_key);
         }
 
         match value {
@@ -2114,7 +2357,7 @@ fn analyze_discriminator(
     })
 }
 
-fn variant_discriminator(variant: &Variant) -> Option<(String, DiscriminatorValue)> {
+fn variant_discriminator<'a>(variant: &'a Variant) -> Option<(&'a str, DiscriminatorValue<'a>)> {
     let Fields::Named(named) = &variant.fields else {
         return None;
     };
@@ -2123,14 +2366,14 @@ fn variant_discriminator(variant: &Variant) -> Option<(String, DiscriminatorValu
     let ty = field.ty.as_ref()?;
 
     if matches!(ty, DataType::Primitive(Primitive::str)) {
-        return Some((name.to_string(), DiscriminatorValue::String));
+        return Some((name.as_ref(), DiscriminatorValue::String));
     }
 
     string_literal_datatype_value(ty)
-        .map(|value| (name.to_string(), DiscriminatorValue::StringLiteral(value)))
+        .map(|value| (name.as_ref(), DiscriminatorValue::StringLiteral(value)))
 }
 
-fn string_literal_datatype_value(ty: &DataType) -> Option<String> {
+fn string_literal_datatype_value(ty: &DataType) -> Option<&str> {
     let DataType::Enum(enm) = ty else {
         return None;
     };
@@ -2141,30 +2384,30 @@ fn string_literal_datatype_value(ty: &DataType) -> Option<String> {
         return None;
     }
 
-    Some(name.to_string())
+    Some(name.as_ref())
 }
 
-fn exclude_known_literals_type(literals: &[String]) -> Option<String> {
+fn exclude_known_literals_type(literals: &[&str]) -> Option<String> {
     if literals.is_empty() {
         return None;
     }
 
     let known = literals
         .iter()
-        .map(|value| format!("\"{}\"", escape_typescript_string_literal(value.as_str())))
+        .map(|value| format!("\"{}\"", escape_typescript_string_literal(value)))
         .collect::<Vec<_>>()
         .join(" | ");
 
     Some(format!("Exclude<string, {known}>"))
 }
 
-fn fallback_discriminator_override(
-    discriminator: Option<&DiscriminatorAnalysis>,
-) -> Option<(usize, &str, String)> {
+fn fallback_discriminator_override<'a>(
+    discriminator: Option<&'a DiscriminatorAnalysis<'a>>,
+) -> Option<(usize, &'a str, String)> {
     let discriminator = discriminator?;
     discriminator.fallback_variant_idx.and_then(|idx| {
         exclude_known_literals_type(&discriminator.known_literals)
-            .map(|ty| (idx, discriminator.key.as_str(), ty))
+            .map(|ty| (idx, discriminator.key, ty))
     })
 }
 
@@ -2177,7 +2420,7 @@ fn untagged_strict_keys(variant: &Variant) -> Option<BTreeSet<String>> {
                     field
                         .ty
                         .as_ref()
-                        .map(|_| sanitise_key(name.clone(), false).to_string())
+                        .map(|_| sanitise_key(name, false).to_string())
                 })
                 .collect(),
         ),
@@ -2225,16 +2468,23 @@ fn strictify_enum_variants(variants: &mut [EnumVariantOutput]) {
 }
 
 fn push_union(s: &mut String, variants: Vec<String>) {
-    let mut seen = BTreeSet::new();
-    let variants = variants
-        .into_iter()
-        .filter(|variant| seen.insert(variant.clone()))
-        .collect::<Vec<_>>();
+    let mut seen = HashSet::with_capacity(variants.len());
+    let mut first = true;
 
-    if variants.is_empty() {
+    for variant in &variants {
+        if !seen.insert(variant.as_str()) {
+            continue;
+        }
+        if !first {
+            s.push_str(" | ");
+        } else {
+            first = false;
+        }
+        s.push_str(variant);
+    }
+
+    if first {
         s.push_str(NEVER);
-    } else {
-        s.push_str(&variants.join(" | "));
     }
 }
 
@@ -2244,9 +2494,9 @@ fn enum_variant_datatype(
     types: &Types,
     name: Cow<'static, str>,
     variant: &Variant,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     ty_override: Option<VariantTypeOverride<'_>>,
 ) -> Result<Option<String>, Error> {
     match &variant.fields {
@@ -2254,9 +2504,9 @@ fn enum_variant_datatype(
         // serializes a unit variant as the empty string, which renders as the
         // `""` literal. The diagnostic is kept for the anonymous named-field
         // shape, which has no tag to render.
-        Fields::Unit => Ok(Some(sanitise_key(name, true).to_string())),
+        Fields::Unit => Ok(Some(sanitise_key(&name, true).to_string())),
         Fields::Named(_) if name.is_empty() => Err(Error::unsupported_anonymous_enum_variant(
-            path_string(&location),
+            path_string(location),
             "named-field",
         )),
         Fields::Named(obj) => {
@@ -2267,23 +2517,21 @@ fn enum_variant_datatype(
                 };
 
                 let mut other = String::new();
-                let mut field_location = location.clone();
-                if field_location
-                    .last()
-                    .is_some_and(|location| location == field_name)
-                {
-                    if !matches!(ty, DataType::Struct(_)) {
-                        field_location.push("0".into());
+                let field_location = if location.ends_with(field_name) {
+                    if matches!(ty, DataType::Struct(_)) {
+                        location
+                    } else {
+                        location.index(0)
                     }
                 } else {
-                    field_location.push(field_name.clone());
-                }
+                    location.field(field_name)
+                };
                 object_field_to_ts(
                     &mut other,
                     exporter,
                     format,
                     types,
-                    field_name.clone(),
+                    field_name,
                     (field, ty),
                     field_location,
                     None,
@@ -2297,7 +2545,8 @@ fn enum_variant_datatype(
                 )?;
 
                 regular_fields.push(inner_comments(
-                    field.deprecated.as_ref(),
+                    exporter,
+                    field.deprecated.as_deref(),
                     &field.docs,
                     other,
                     true,
@@ -2331,8 +2580,7 @@ fn enum_variant_datatype(
                 .enumerate()
                 .map(|(idx, (_, ty))| {
                     let mut out = String::new();
-                    let mut field_location = location.clone();
-                    field_location.push(idx.to_string().into());
+                    let field_location = location.index(idx);
                     datatype_with_inline_attr(
                         &mut out,
                         exporter,
@@ -2498,6 +2746,149 @@ fn transparent_export_hop<'t, 'r>(
     ndt: &'r NamedDataType,
 ) -> Option<TransparentHop<'t, 'r>> {
     transparent_reference(types, transparent_export_position(ndt)?)
+}
+
+/// Batch-local proof that an export cannot participate in an alias cycle.
+///
+/// The collapse walk below must track generic instantiations, clone payloads,
+/// and preserve discovery order. None of that is needed to prove a monomorphic
+/// graph acyclic. Discover that graph using borrowed bodies and dense indices,
+/// then remove sinks in reverse topological order. Each removed node is safe,
+/// including nodes reached by later exports in the same batch.
+///
+/// Generic declarations are barriers: substitution can reveal edges that this
+/// raw graph cannot see. They and their predecessors retain the existing full
+/// analysis, as do cycles. No collapsed bodies or generic substitutions are
+/// cached across roots.
+#[derive(Default)]
+struct AliasCycles {
+    // All declarations remain borrowed/alive throughout `export_internal` (or
+    // the single `typedef_internal` call). Pointer identity avoids conflating
+    // distinct declarations with equal names supplied to primitives::export.
+    // The pointers are never dereferenced and this cache never escapes a batch.
+    outcomes: HashMap<*const NamedDataType, bool>,
+    identities: HashMap<AliasId, *const NamedDataType>,
+}
+
+impl AliasCycles {
+    fn may_cycle<'a>(&mut self, types: &'a Types, root: &'a NamedDataType) -> bool {
+        let Some(enm) = node_enum(root) else {
+            return false;
+        };
+        if let Some(&outcome) = self.outcomes.get(&std::ptr::from_ref(root)) {
+            return outcome;
+        }
+
+        // Under the root's identity substitution a bare generic stays generic.
+        // Without a raw first hop no effective cycle can start, even on a
+        // generic root. This also keeps ordinary tagged enums allocation-free.
+        let Some(hop) = enm
+            .variants
+            .iter()
+            .filter(|(_, variant)| !variant.skip)
+            .find_map(|(_, variant)| transparent_variant_hop(types, variant))
+        else {
+            return false;
+        };
+        // A direct self-cycle needs the full collapse, not another graph walk.
+        if !root.generics.is_empty()
+            || (hop.target.module_path == root.module_path && hop.target.name == root.name)
+        {
+            return true;
+        }
+        // primitives::export can supply a modified clone whose alias identity
+        // matches a declaration inside a previously proved tail. Reusing that
+        // tail would hide a back edge to the clone under the legacy name-based
+        // cycle rules. Only reuse proofs under the same root identity/body.
+        if let Some(&previous) = self.identities.get(&alias_id(root))
+            && previous != std::ptr::from_ref(root)
+        {
+            return true;
+        }
+
+        let mut indices = HashMap::from([((root.module_path.as_ref(), root.name.as_ref()), 0)]);
+        let mut nodes = vec![root];
+        let mut reverse = vec![Vec::new()];
+        let mut pending = vec![0_usize];
+        let mut barriers = vec![false];
+        let mut cursor = 0;
+
+        while cursor < nodes.len() {
+            let ndt = nodes[cursor];
+            let cached = self.outcomes.get(&std::ptr::from_ref(ndt)).copied();
+            if let Some(outcome) = cached {
+                barriers[cursor] |= outcome;
+            } else if !ndt.generics.is_empty() {
+                barriers[cursor] = true;
+            } else {
+                let mut add_edge = |target: &'a NamedDataType| {
+                    let index = *indices
+                        .entry((target.module_path.as_ref(), target.name.as_ref()))
+                        .or_insert_with(|| {
+                            let index = nodes.len();
+                            nodes.push(target);
+                            reverse.push(Vec::new());
+                            pending.push(0);
+                            barriers.push(false);
+                            index
+                        });
+                    // The legacy collapse identifies aliases by module/name.
+                    // If those collide, retain its analysis rather than prove
+                    // anything using a different declaration's body.
+                    if !std::ptr::eq(nodes[index], target) {
+                        barriers[index] = true;
+                    }
+                    reverse[index].push(cursor);
+                    pending[cursor] += 1;
+                };
+
+                if let Some(enm) = node_enum(ndt) {
+                    for (_, variant) in &enm.variants {
+                        if !variant.skip
+                            && let Some(hop) = transparent_variant_hop(types, variant)
+                        {
+                            add_edge(hop.target);
+                        }
+                    }
+                } else if let Some(hop) = transparent_export_hop(types, ndt) {
+                    add_edge(hop.target);
+                }
+            }
+            cursor += 1;
+        }
+
+        let mut sinks = pending
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &count)| (count == 0 && !barriers[i]).then_some(i))
+            .collect::<Vec<_>>();
+        while let Some(index) = sinks.pop() {
+            self.outcomes
+                .insert(std::ptr::from_ref(nodes[index]), false);
+            for &source in &reverse[index] {
+                pending[source] -= 1;
+                if pending[source] == 0 && !barriers[source] {
+                    sinks.push(source);
+                }
+            }
+        }
+        for (index, ndt) in nodes.iter().enumerate() {
+            let pointer = std::ptr::from_ref(*ndt);
+            self.identities
+                .entry(alias_id(ndt))
+                .and_modify(|previous| {
+                    if *previous != pointer {
+                        // Neither declaration may reuse this ambiguous identity.
+                        *previous = std::ptr::null();
+                    }
+                })
+                .or_insert(pointer);
+            if pending[index] != 0 || barriers[index] {
+                self.outcomes.insert(pointer, true);
+            }
+        }
+        self.outcomes[&std::ptr::from_ref(root)]
+    }
 }
 
 /// A named export participating in the alias-transparent reference graph.
@@ -3176,8 +3567,12 @@ fn collapse_untagged_alias_cycle(
 fn resolve_named_export_body<'a>(
     types: &Types,
     ndt: &'a NamedDataType,
+    alias_cycles: &mut AliasCycles,
 ) -> Result<Cow<'a, DataType>, Error> {
     let ty = ndt.ty.as_ref().expect("named datatype must have a body");
+    if !alias_cycles.may_cycle(types, ndt) {
+        return Ok(Cow::Borrowed(ty));
+    }
     match collapse_untagged_alias_cycle(types, ndt) {
         Ok(Some(collapsed)) => Ok(Cow::Owned(DataType::Enum(collapsed))),
         Ok(None) => Ok(Cow::Borrowed(ty)),
@@ -3194,13 +3589,13 @@ fn enum_dt(
     exporter: &Exporter,
     types: &Types,
     e: &Enum,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
-    let is_finite_number = e.attributes.get_named_as(FINITE_NUMBER_MARKER) == Some(&true);
+    let is_finite_number = e.attributes.get_as("specta:finite_number") == Some(&true);
 
-    if e.attributes.get_named_as(DEFERRED_ALIAS_UNION_MARKER) == Some(&true) {
+    if e.attributes.get_as("specta_serde:deferred_alias_union") == Some(&true) {
         return alias_field_union_dt(s, exporter, types, e, location, prefix, generics);
     }
 
@@ -3213,6 +3608,10 @@ fn enum_dt(
 
     let discriminator = analyze_discriminator(&filtered_variants);
     let fallback_override = fallback_discriminator_override(discriminator.as_ref());
+    // Strict key sets are only read by `strictify_enum_variants`, so a
+    // discriminated enum (or one with an anonymous variant) must not pay to
+    // collect them.
+    let strictify = discriminator.is_none() && !has_anonymous_variant(&filtered_variants);
 
     let mut rendered_variants = Vec::with_capacity(filtered_variants.len());
     for (idx, (variant_name, variant)) in filtered_variants.iter().enumerate() {
@@ -3225,8 +3624,7 @@ fn enum_dt(
                 })
             });
 
-        let mut variant_location = location.clone();
-        variant_location.push(variant_name.clone());
+        let variant_location = location.field(variant_name);
         let ts_values = enum_variant_datatype(
             exporter,
             None,
@@ -3241,7 +3639,11 @@ fn enum_dt(
 
         rendered_variants.push(EnumVariantOutput {
             value: ts_values.unwrap_or_else(|| NEVER.to_string()),
-            strict_keys: untagged_strict_keys(variant),
+            strict_keys: if strictify {
+                untagged_strict_keys(variant)
+            } else {
+                None
+            },
         });
     }
 
@@ -3251,7 +3653,7 @@ fn enum_dt(
         return Ok(());
     }
 
-    if discriminator.is_none() && !has_anonymous_variant(&filtered_variants) {
+    if strictify {
         strictify_enum_variants(&mut rendered_variants);
     }
 
@@ -3260,7 +3662,8 @@ fn enum_dt(
         .zip(rendered_variants)
         .map(|((_, variant), rendered)| {
             inner_comments(
-                variant.deprecated.as_ref(),
+                exporter,
+                variant.deprecated.as_deref(),
                 &variant.docs,
                 rendered.value,
                 true,
@@ -3288,9 +3691,9 @@ fn alias_field_union_dt(
     exporter: &Exporter,
     types: &Types,
     e: &Enum,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     let mut fields = Vec::with_capacity(e.variants.len());
     let mut all_optional = true;
@@ -3304,16 +3707,17 @@ fn alias_field_union_dt(
                 .and_then(|field| field.ty.as_mut())
             && let Fields::Named(named) = &mut strct.fields
         {
-            named
-                .fields
-                .retain(|(_, field)| !field.attributes.contains_key(ALIAS_EXCLUSION_MARKER));
+            named.fields.retain(|(_, field)| {
+                !field
+                    .attributes
+                    .contains_key("specta_serde:alias_exclusion")
+            });
             all_optional &= named.fields.iter().all(|(_, field)| field.optional);
         } else {
             all_optional = false;
         }
 
-        let mut variant_location = location.clone();
-        variant_location.push(name.clone());
+        let variant_location = location.field(name);
         let field = enum_variant_datatype(
             exporter,
             None,
@@ -3347,8 +3751,8 @@ fn tuple_dt(
     exporter: &Exporter,
     types: &Types,
     t: &Tuple,
-    location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    location: Location<'_>,
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     match t.elements.as_slice() {
         [] => s.push_str(NULL),
@@ -3358,8 +3762,7 @@ fn tuple_dt(
                 if idx != 0 {
                     s.push_str(", ");
                 }
-                let mut element_location = location.clone();
-                element_location.push(idx.to_string().into());
+                let element_location = location.index(idx);
                 datatype(
                     s,
                     exporter,
@@ -3385,24 +3788,21 @@ fn reference_dt(
     format: Option<&dyn Format>,
     types: &Types,
     r: &Reference,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
     prefix: &str,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
     match r {
         Reference::Named(r) => match &r.inner {
             NamedReferenceType::Reference { .. } => {
                 reference_named_dt(s, exporter, types, r, location, generics)
             }
-            NamedReferenceType::Inline { dt, .. } => {
-                let inline_path = path_string(&location);
-                inline_datatype(
-                    s, exporter, format, types, dt, location, None, prefix, 0, generics,
-                )
-                .map_err(|err| err.with_inline_trace(types.get(r), inline_path))
-            }
+            NamedReferenceType::Inline { dt, .. } => inline_datatype(
+                s, exporter, format, types, dt, location, None, prefix, 0, generics,
+            )
+            .map_err(|err| err.with_inline_trace(types.get(r), path_string(location))),
             NamedReferenceType::Recursive(cycle) => Err(Error::infinite_recursive_inline_type(
-                path_string(&location),
+                path_string(location),
                 format!("{r:?}"),
                 cycle.clone(),
             )),
@@ -3417,7 +3817,7 @@ fn reference_opaque_dt(
     format: Option<&dyn Format>,
     types: &Types,
     r: &OpaqueReference,
-    location: Vec<Cow<'static, str>>,
+    location: Location<'_>,
 ) -> Result<(), Error> {
     if let Some(def) = r.downcast_ref::<opaque::Define>() {
         s.push_str(&def.0);
@@ -3471,23 +3871,16 @@ fn reference_opaque_dt(
 
         let mut payload = String::new();
         match def.ty() {
-            DataType::Reference(r) => reference_dt(
-                &mut payload,
-                exporter,
-                format,
-                types,
-                r,
-                location.clone(),
-                "",
-                &[],
-            )?,
+            DataType::Reference(r) => {
+                reference_dt(&mut payload, exporter, format, types, r, location, "", &[])?
+            }
             ty => inline_datatype(
                 &mut payload,
                 exporter,
                 format,
                 types,
                 ty,
-                location.clone(),
+                location,
                 None,
                 "",
                 0,
@@ -3505,7 +3898,7 @@ fn reference_opaque_dt(
     }
 
     Err(Error::unsupported_opaque_reference(
-        path_string(&location),
+        path_string(location),
         r.clone(),
     ))
 }
@@ -3515,21 +3908,27 @@ fn reference_named_dt(
     exporter: &Exporter,
     types: &Types,
     r: &NamedReference,
-    location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    location: Location<'_>,
+    generics: &[(Generic, DataType)],
 ) -> Result<(), Error> {
-    let path = path_string(&location);
+    // The location is only needed to describe a dangling reference.
     let ndt = types
         .get(r)
-        .ok_or_else(|| Error::dangling_named_reference(path.clone(), format!("{r:?}")))?;
+        .ok_or_else(|| Error::dangling_named_reference(path_string(location), format!("{r:?}")))?;
     // We check it's valid before tracking
     crate::references::track_nr(r);
 
     let name = referenced_type_name(exporter, ndt);
 
-    let (rendered_generics, omit_generics, scoped_generics) =
-        resolved_reference_generics(ndt, r, generics)
-            .ok_or_else(|| Error::dangling_named_reference(path, format!("{r:?}")))?;
+    // References to a type without parameters never render a parameter list, so
+    // the resolution (which clones generic arguments and defaults) is skipped.
+    let (rendered_generics, omit_generics, scoped_generics) = if ndt.generics.is_empty() {
+        (Vec::new(), true, Vec::new())
+    } else {
+        resolved_reference_generics(ndt, r, generics).ok_or_else(|| {
+            Error::dangling_named_reference(path_string(location), format!("{r:?}"))
+        })?
+    };
 
     s.push_str(&name);
     if !omit_generics && !rendered_generics.is_empty() {
@@ -3546,7 +3945,7 @@ fn reference_named_dt(
                 None,
                 types,
                 dt,
-                vec![],
+                Location::Root,
                 None,
                 "",
                 &scoped_generics,

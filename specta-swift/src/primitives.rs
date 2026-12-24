@@ -1,19 +1,18 @@
 //! Primitive type conversion from Rust to Swift.
 
+use std::borrow::Cow;
+
 use specta::{
-    Format, Types,
+    Types,
     datatype::{
-        DataType, Enum, Field, Fields, Generic, GenericDefinition, NamedFields, NamedReferenceType,
-        Primitive, Reference, Struct, Variant,
-    },
-    markers::{
-        ENUM_REPR_REWRITTEN_MARKER, NULLABLE_MARKER, SERDE_CONTAINER_DEFAULT, SERDE_FIELD_DEFAULT,
-        SERDE_FIELD_FLATTEN, SERIALIZE_OMISSION_MARKER,
+        DataType, Deprecated, Enum, Field, Fields, Generic, GenericDefinition, NamedDataType,
+        NamedFields, NamedReferenceType, Primitive, Reference, Struct, UnnamedFields, Variant,
     },
 };
 
 use crate::error::Error;
-use crate::swift::{GenericStyle, Swift};
+use crate::recursion::Recursion;
+use crate::swift::{GenericStyle, Swift, escape_swift_keyword};
 
 fn string_literal_raw_value(dt: &DataType) -> Option<&str> {
     let DataType::Enum(literal_enum) = dt else {
@@ -74,7 +73,26 @@ fn resolved_string_enum(e: &Enum) -> Option<Vec<(&str, &str)>> {
         .collect()
 }
 
-fn serde_variant_payload<'a>(variant_name: &str, variant: &'a Variant) -> Option<&'a DataType> {
+/// The payload of an externally tagged variant, which `specta-serde` wraps in
+/// a single field keyed by the variant's wire name.
+///
+/// Only an enum carrying `specta_serde:enum_repr_rewritten` has that shape.
+/// Elsewhere a lone field that shares the variant's name is a genuine struct
+/// field, and a rewritten struct variant keeps its own fields inside the
+/// wrapper, so neither may be unwrapped by name.
+fn serde_variant_payload<'a>(
+    e: &Enum,
+    variant_name: &str,
+    variant: &'a Variant,
+) -> Option<&'a DataType> {
+    if !e
+        .attributes
+        .contains_key("specta_serde:enum_repr_rewritten")
+        || is_untagged(e)
+    {
+        return None;
+    }
+
     let Fields::Named(fields) = &variant.fields else {
         return None;
     };
@@ -83,41 +101,64 @@ fn serde_variant_payload<'a>(variant_name: &str, variant: &'a Variant) -> Option
         return None;
     };
 
-    payload_name
-        .as_ref()
-        .eq_ignore_ascii_case(variant_name)
+    (payload_name == variant_name)
         .then_some(payload_field.ty.as_ref())
         .flatten()
 }
 
-fn self_named_struct_payload<'a>(variant_name: &str, dt: &'a DataType) -> Option<&'a DataType> {
-    let DataType::Struct(strct) = dt else {
-        return None;
-    };
-
-    let Fields::Named(fields) = &strct.fields else {
-        return None;
-    };
-
-    let [(field_name, field)] = fields.fields.as_slice() else {
-        return None;
-    };
-
-    field_name
-        .as_ref()
-        .eq_ignore_ascii_case(variant_name)
-        .then_some(field.ty.as_ref())
-        .flatten()
+/// Whether the enum is `#[serde(untagged)]`, which `specta-serde` marks but
+/// leaves in place: every variant keeps its own fields and no tag is written.
+fn is_untagged(e: &Enum) -> bool {
+    e.attributes.contains_key("serde:container:untagged")
 }
 
-fn normalized_payload<'a>(variant_name: &str, payload: &'a DataType) -> &'a DataType {
-    let mut current = payload;
+/// How serde writes a variant of an untagged enum: the bare payload.
+enum UntaggedPayload<'a> {
+    /// A unit variant, written as `null`.
+    Null,
+    /// A newtype variant, written as its value.
+    Value(&'a DataType),
+    /// A tuple variant, written as an array of its live elements.
+    Sequence(Vec<&'a DataType>),
+    /// A struct variant, written as the object of its `…Data` wrapper struct.
+    Object,
+}
 
-    while let Some(inner) = self_named_struct_payload(variant_name, current) {
-        current = inner;
+fn untagged_payload<'a>(
+    e: &Enum,
+    variant_name: &str,
+    variant: &'a Variant,
+) -> Result<UntaggedPayload<'a>, Error> {
+    match &variant.fields {
+        Fields::Unit => Ok(UntaggedPayload::Null),
+        Fields::Unnamed(fields) => {
+            let live = fields
+                .fields
+                .iter()
+                .filter_map(|field| field.ty.as_ref())
+                .collect::<Vec<_>>();
+            match (fields.fields.len(), live.as_slice()) {
+                // `specta-serde` lowers a unit variant to an empty tuple.
+                (1, [ty]) if is_untagged_null(ty) => Ok(UntaggedPayload::Null),
+                (1, [ty]) => Ok(UntaggedPayload::Value(ty)),
+                // serde writes a newtype whose field is skipped like a unit.
+                (1, []) => Ok(UntaggedPayload::Null),
+                _ => Ok(UntaggedPayload::Sequence(live)),
+            }
+        }
+        Fields::Named(_) => match wrapper_fields(e, variant_name, variant) {
+            Some(_) => Ok(UntaggedPayload::Object),
+            None => Err(Error::UnsupportedType(format!(
+                "untagged variant `{variant_name}` has no fields, which the Swift exporter \
+                 cannot express"
+            ))),
+        },
     }
+}
 
-    current
+/// Whether an untagged newtype payload serializes as `null`.
+fn is_untagged_null(ty: &DataType) -> bool {
+    matches!(ty, DataType::Tuple(tuple) if tuple.elements.is_empty()) || is_unit_payload(ty)
 }
 
 /// A serde tag that `specta-serde` baked into a rewritten enum variant.
@@ -139,7 +180,10 @@ fn tag_literal_value(dt: &DataType) -> Option<&str> {
         return None;
     };
 
-    if !enm.attributes.contains_key(ENUM_REPR_REWRITTEN_MARKER) {
+    if !enm
+        .attributes
+        .contains_key("specta_serde:enum_repr_rewritten")
+    {
         return None;
     }
 
@@ -225,11 +269,34 @@ fn variant_wrapper_name(enum_name: &str, variant_name: &str) -> String {
     format!("{}{}Data", enum_name, to_pascal_case(variant_name))
 }
 
+/// The wrapper structs `export_type` will declare for a named enum, paired
+/// with the variant that produces each one.
+///
+/// The caller uses these to reserve the generated names when validating the
+/// file's top-level declarations: a wrapper shares the file's namespace and
+/// must not shadow (or be shadowed by) an ordinary exported type.
+pub(crate) fn variant_wrapper_names(
+    exporter: &Swift,
+    ndt: &specta::datatype::NamedDataType,
+) -> Vec<(String, String)> {
+    let Some(DataType::Enum(enm)) = &ndt.ty else {
+        return Vec::new();
+    };
+
+    let enum_name = exporter.naming.convert(&ndt.name);
+    enm.variants
+        .iter()
+        .filter(|(name, variant)| !variant.skip && wrapper_fields(enm, name, variant).is_some())
+        .map(|(name, _)| (variant_wrapper_name(&enum_name, name), name.to_string()))
+        .collect()
+}
+
 /// The named fields a variant's generated wrapper struct holds.
 ///
 /// Returns `None` when the variant is not represented by a wrapper struct (its
 /// case carries the payload type directly, or it is a unit case).
-fn wrapper_fields<'a>(
+pub(crate) fn wrapper_fields<'a>(
+    e: &Enum,
     variant_name: &str,
     variant: &'a Variant,
 ) -> Option<Vec<(&'a str, &'a Field)>> {
@@ -247,9 +314,9 @@ fn wrapper_fields<'a>(
         return None;
     }
 
-    let wrapper = match serde_variant_payload(variant_name, variant) {
+    let wrapper = match serde_variant_payload(e, variant_name, variant) {
         Some(payload) => {
-            let DataType::Struct(strct) = normalized_payload(variant_name, payload) else {
+            let DataType::Struct(strct) = payload else {
                 return None;
             };
             let Fields::Named(named) = &strct.fields else {
@@ -273,18 +340,28 @@ fn wrapper_fields<'a>(
 
 /// Whether a variant serializes as a bare string under external tagging, which
 /// serde does for unit variants.
-fn is_external_unit_variant(variant_name: &str, variant: &Variant) -> bool {
+fn is_external_unit_variant(variant: &Variant) -> bool {
     match &variant.fields {
         Fields::Unit => true,
-        Fields::Unnamed(fields) => {
-            fields.fields.len() == 1
-                && fields.fields[0]
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| is_unit_payload(variant_name, ty))
-        }
+        Fields::Unnamed(fields) => is_unit_like_newtype(fields),
         Fields::Named(_) => false,
     }
+}
+
+/// Whether a tuple variant is a newtype that serde writes like a unit variant:
+/// its payload is a unit, or its only field is skipped.
+fn is_unit_like_newtype(fields: &UnnamedFields) -> bool {
+    matches!(fields.fields.as_slice(), [field] if field.ty.as_ref().is_none_or(is_unit_payload))
+}
+
+/// The types of a tuple variant's fields that reach the wire, without the ones
+/// that are skipped.
+fn live_unnamed(fields: &UnnamedFields) -> Vec<&DataType> {
+    fields
+        .fields
+        .iter()
+        .filter_map(|field| field.ty.as_ref())
+        .collect()
 }
 
 /// Whether the field's exported datatype is nullable (`Option<T>`).
@@ -296,7 +373,7 @@ fn field_is_nullable_datatype(field: &Field) -> bool {
 /// it survives a `#[specta(type = ...)]` override that hides the optionality
 /// from the exported datatype.
 fn field_rust_nullable(field: &Field) -> bool {
-    field.attributes.contains_key(NULLABLE_MARKER)
+    field.attributes.contains_key("specta:nullable")
 }
 
 /// Whether serde treats the field as an `Option`, from either the exported
@@ -308,7 +385,7 @@ fn field_nullable(field: &Field) -> bool {
 /// Whether serde tolerates an absent key for the field on its own: it carries
 /// `#[serde(default)]`, or its container does.
 fn field_defaulted(field: &Field, container_default: bool) -> bool {
-    container_default || field.attributes.contains_key(SERDE_FIELD_DEFAULT)
+    container_default || field.attributes.contains_key("serde:field:default")
 }
 
 /// Whether the generated property is optional, which every codec branch that
@@ -325,7 +402,9 @@ fn field_property_optional(field: &Field) -> bool {
 /// `Option` (including one hidden behind a `#[specta(type = ...)]` override) is
 /// *not* omittable -- serde writes it as `null`.
 fn field_may_be_absent(field: &Field) -> bool {
-    field.attributes.contains_key(SERIALIZE_OMISSION_MARKER)
+    field
+        .attributes
+        .contains_key("specta_serde:serialize_omission")
         || (field.optional && !field_nullable(field))
 }
 
@@ -386,7 +465,11 @@ fn payload_renders_empty(ty: &DataType) -> bool {
 /// element), or an empty payload.
 ///
 /// An inlined reference (`#[specta(inline)]`) splices its target's body into a
-/// type position, so it is checked as the type it renders as.
+/// type position, so it is checked as the type it renders as. Containers are
+/// checked through, because a tuple one level down - inside an `Option`, a
+/// `Vec`, a map value, or a generic argument - still becomes a Swift tuple in
+/// the generated property type, and Swift tuples conform to neither `Codable`
+/// protocol.
 fn unsupported_payload(ty: &DataType) -> bool {
     match ty {
         DataType::Tuple(_) => true,
@@ -395,6 +478,11 @@ fn unsupported_payload(ty: &DataType) -> bool {
             Fields::Unnamed(_) => true,
             Fields::Named(fields) => fields.fields.iter().all(|(_, field)| field.ty.is_none()),
         },
+        DataType::Nullable(inner) => unsupported_payload(inner),
+        DataType::List(list) => unsupported_payload(&list.ty),
+        DataType::Map(map) => {
+            unsupported_payload(map.key_ty()) || unsupported_payload(map.value_ty())
+        }
         // `reference_to_swift` only splices an inline reference when it is not
         // an enum and not recursive; mirror that so a recursive inline
         // reference (rendered as the named type) is not rejected.
@@ -405,7 +493,14 @@ fn unsupported_payload(ty: &DataType) -> bool {
             {
                 unsupported_payload(dt)
             }
-            _ => false,
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, ty)| unsupported_payload(ty))
+            }
+            NamedReferenceType::Recursive(recursive) => recursive
+                .generics()
+                .iter()
+                .any(|(_, ty)| unsupported_payload(ty)),
+            NamedReferenceType::Inline { .. } => false,
         },
         _ => false,
     }
@@ -423,22 +518,13 @@ fn unsupported_payload_field(field: &Field) -> bool {
 /// `specta-serde` lowers a tuple variant to a `Tuple`, or to a preserved-arity
 /// unnamed struct once an element is optional; only the former is supported.
 fn tuple_payload_elements<'a>(
+    e: &Enum,
     variant_name: &str,
     variant: &'a Variant,
 ) -> Option<Vec<&'a DataType>> {
     let payload = match &variant.fields {
-        Fields::Unnamed(fields) if fields.fields.len() > 1 => {
-            return Some(
-                fields
-                    .fields
-                    .iter()
-                    .filter_map(|field| field.ty.as_ref())
-                    .collect(),
-            );
-        }
-        Fields::Named(_) => {
-            normalized_payload(variant_name, serde_variant_payload(variant_name, variant)?)
-        }
+        Fields::Unnamed(fields) if fields.fields.len() > 1 => return Some(live_unnamed(fields)),
+        Fields::Named(_) => serde_variant_payload(e, variant_name, variant)?,
         Fields::Unit | Fields::Unnamed(_) => return None,
     };
 
@@ -468,9 +554,185 @@ fn swift_string_literal(value: &str) -> String {
     out
 }
 
-fn is_unit_payload(variant_name: &str, dt: &DataType) -> bool {
-    let dt = normalized_payload(variant_name, dt);
+/// Render a declaration's docs as `///` lines at `indent`.
+fn push_docs(out: &mut String, indent: &str, docs: &str) {
+    for line in docs.trim().lines().map(str::trim_start) {
+        out.push_str(indent);
+        out.push_str("///");
+        if !line.is_empty() {
+            out.push(' ');
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+}
 
+/// Render a `#[deprecated]` as Swift's `@available(*, deprecated)` at `indent`.
+fn push_deprecated(
+    out: &mut String,
+    indent: &str,
+    deprecated: Option<&Deprecated>,
+    fallback: &str,
+) {
+    let Some(deprecated) = deprecated else {
+        return;
+    };
+    let message = deprecated
+        .note
+        .as_deref()
+        .filter(|note| !note.trim().is_empty())
+        .unwrap_or(fallback);
+    out.push_str(&format!(
+        "{indent}@available(*, deprecated, message: {})\n",
+        swift_string_literal(message)
+    ));
+}
+
+/// Render a field's docs and deprecation ahead of its property declaration.
+///
+/// `names_deprecated` is [`field_names_deprecated`]: the property's type names a
+/// deprecated type, which warns unless the declaration is silenced.
+fn push_field_metadata(out: &mut String, field: &Field, names_deprecated: bool) {
+    push_docs(out, "    ", &field.docs);
+    push_deprecated(
+        out,
+        "    ",
+        field.deprecated.as_deref(),
+        "This field is deprecated",
+    );
+    out.push_str(silence_deprecations(names_deprecated));
+}
+
+/// Whether a type names a deprecated type, directly or in a generic argument.
+fn names_deprecated_type(types: &Types, ty: &DataType) -> bool {
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => false,
+        DataType::List(list) => names_deprecated_type(types, &list.ty),
+        DataType::Map(map) => {
+            names_deprecated_type(types, map.key_ty())
+                || names_deprecated_type(types, map.value_ty())
+        }
+        DataType::Nullable(inner) => names_deprecated_type(types, inner),
+        DataType::Struct(strct) => fields_name_deprecated_type(types, &strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields_name_deprecated_type(types, &variant.fields)),
+        DataType::Tuple(tuple) => tuple
+            .elements
+            .iter()
+            .any(|element| names_deprecated_type(types, element)),
+        DataType::Intersection(elements) => elements
+            .iter()
+            .any(|element| names_deprecated_type(types, element)),
+        DataType::Reference(Reference::Named(reference)) => {
+            types
+                .get(reference)
+                .is_some_and(|ndt| ndt.deprecated.is_some())
+                || match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => names_deprecated_type(types, dt),
+                    NamedReferenceType::Reference { generics, .. } => generics
+                        .iter()
+                        .any(|(_, generic)| names_deprecated_type(types, generic)),
+                    NamedReferenceType::Recursive(_) => false,
+                }
+        }
+    }
+}
+
+fn fields_name_deprecated_type(types: &Types, fields: &Fields) -> bool {
+    fields_iter(fields).any(|field| {
+        field
+            .ty
+            .as_ref()
+            .is_some_and(|ty| names_deprecated_type(types, ty))
+    })
+}
+
+/// Whether a field's declaration warns because its type names a deprecated
+/// type. Nothing warns inside a deprecated declaration, so a deprecated field,
+/// or a field of a deprecated type (`in_deprecated`), never does.
+fn field_names_deprecated(types: &Types, field: &Field, in_deprecated: bool) -> bool {
+    !in_deprecated
+        && field.deprecated.is_none()
+        && field
+            .ty
+            .as_ref()
+            .is_some_and(|ty| names_deprecated_type(types, ty))
+}
+
+/// Whether the generated functions that touch a field must be silenced: the
+/// field is deprecated or names a deprecated type.
+fn field_needs_silence(types: &Types, field: &Field, in_deprecated: bool) -> bool {
+    field.deprecated.is_some() || field_names_deprecated(types, field, in_deprecated)
+}
+
+/// Swift warns wherever a deprecated declaration is used, including inside the
+/// generated codec of the type that declares it. `@diagnose` (SE-0522, Swift
+/// 6.4) silences that inside one function without changing the public API;
+/// older compilers skip the attribute and still warn.
+fn silence_deprecations(enabled: bool) -> &'static str {
+    if enabled {
+        "    #if hasAttribute(diagnose)\n    @diagnose(DeprecatedDeclaration, as: ignored)\n    #endif\n"
+    } else {
+        ""
+    }
+}
+
+fn fields_deprecated(fields: &Fields) -> bool {
+    fields_iter(fields).any(|field| field.deprecated.is_some())
+}
+
+/// Whether an enum's generated codec names a deprecated case, payload field or
+/// type. Nothing warns inside a deprecated enum (`in_deprecated`) but its
+/// deprecated members, which the codec still names.
+fn enum_has_deprecations(types: &Types, e: &Enum, in_deprecated: bool) -> bool {
+    e.variants
+        .iter()
+        .filter(|(_, variant)| !variant.skip)
+        .any(|(_, variant)| {
+            variant.deprecated.is_some()
+                || fields_deprecated(&variant.fields)
+                || !in_deprecated && fields_name_deprecated_type(types, &variant.fields)
+        })
+}
+
+/// A variant's docs, with the docs of its tuple fields folded in as a list:
+/// Swift cannot document an associated value on its own.
+fn variant_docs(variant: &Variant) -> Cow<'_, str> {
+    let Fields::Unnamed(fields) = &variant.fields else {
+        return Cow::Borrowed(&variant.docs);
+    };
+    let items = fields
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.ty.is_some() && !field.docs.trim().is_empty())
+        .map(|(index, field)| {
+            let docs = field
+                .docs
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("- {index}: {docs}")
+        })
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return Cow::Borrowed(&variant.docs);
+    }
+    let mut docs = variant.docs.trim_end().to_string();
+    if !docs.is_empty() {
+        docs.push_str("\n\n");
+    }
+    docs.push_str(&items.join("\n"));
+    Cow::Owned(docs)
+}
+
+fn is_unit_payload(dt: &DataType) -> bool {
     if string_literal_raw_value(dt).is_some() {
         return true;
     }
@@ -492,14 +754,11 @@ fn is_unit_payload(variant_name: &str, dt: &DataType) -> bool {
 
 fn enum_payload_to_swift_type(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     variant_name: &str,
     payload: &DataType,
     generic_scope: &[Generic],
 ) -> Result<String, Error> {
-    let payload = normalized_payload(variant_name, payload);
-
     // An empty payload renders as `Void`/nothing, and a preserved-arity unnamed
     // struct renders as a struct body; neither is a Swift type a `Codable` can
     // carry.
@@ -515,14 +774,14 @@ fn enum_payload_to_swift_type(
         DataType::Tuple(tuple) if tuple.elements.len() > 1 => tuple
             .elements
             .iter()
-            .map(|element| datatype_to_swift(swift, format, types, element, generic_scope.to_vec()))
+            .map(|element| datatype_to_swift(swift, types, element, generic_scope.to_vec()))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .join(", "),
-        _ => datatype_to_swift(swift, format, types, payload, generic_scope.to_vec())?,
+        _ => datatype_to_swift(swift, types, payload, generic_scope.to_vec())?,
     })
 }
 
-fn should_emit_variant_wrapper(variant_name: &str, variant: &Variant) -> bool {
+fn should_emit_variant_wrapper(e: &Enum, variant_name: &str, variant: &Variant) -> bool {
     let Fields::Named(fields) = &variant.fields else {
         return false;
     };
@@ -531,11 +790,9 @@ fn should_emit_variant_wrapper(variant_name: &str, variant: &Variant) -> bool {
         return false;
     }
 
-    let Some(payload) = serde_variant_payload(variant_name, variant) else {
+    let Some(payload) = serde_variant_payload(e, variant_name, variant) else {
         return true;
     };
-
-    let payload = normalized_payload(variant_name, payload);
 
     matches!(
         payload,
@@ -547,21 +804,13 @@ fn should_emit_variant_wrapper(variant_name: &str, variant: &Variant) -> bool {
     )
 }
 
-fn is_unit_like_variant(variant_name: &str, variant: &Variant) -> bool {
+fn is_unit_like_variant(e: &Enum, variant_name: &str, variant: &Variant) -> bool {
     match &variant.fields {
         Fields::Unit => true,
-        Fields::Unnamed(fields) => {
-            fields.fields.is_empty()
-                || (fields.fields.len() == 1
-                    && fields.fields[0]
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| is_unit_payload(variant_name, ty)))
-        }
+        Fields::Unnamed(fields) => fields.fields.is_empty() || is_unit_like_newtype(fields),
         Fields::Named(fields) => {
             fields.fields.is_empty()
-                || serde_variant_payload(variant_name, variant)
-                    .is_some_and(|payload| is_unit_payload(variant_name, payload))
+                || serde_variant_payload(e, variant_name, variant).is_some_and(is_unit_payload)
         }
     }
 }
@@ -572,7 +821,7 @@ fn is_unit_like_variant(variant_name: &str, variant: &Variant) -> bool {
 /// This is also exactly the set of enums an unknown-variant case can be added
 /// to: an enum with a synthesised `Codable` (`String` raw values, or a plain
 /// payload-less enum) has no generated codec to extend and is left alone.
-fn enum_needs_custom_codable(format: Option<&dyn Format>, e: &Enum) -> bool {
+fn enum_needs_custom_codable(e: &Enum) -> bool {
     // Internal and adjacent tagging put the discriminant in a field, so a
     // synthesised `Codable` would read the wrong shape entirely.
     let has_tagged_variants = e
@@ -583,17 +832,22 @@ fn enum_needs_custom_codable(format: Option<&dyn Format>, e: &Enum) -> bool {
     let has_struct_variants = e
         .variants
         .iter()
-        .any(|(variant_name, variant)| should_emit_variant_wrapper(variant_name, variant));
+        .any(|(variant_name, variant)| should_emit_variant_wrapper(e, variant_name, variant));
 
     // Externally tagged tuple/newtype payloads wrap the payload in a field named
     // after the variant, which only `specta-serde` produces.
-    let has_serde_payload_variants = format.is_some()
-        && e.variants.iter().any(|(variant_name, variant)| {
-            serde_variant_payload(variant_name, variant)
-                .is_some_and(|_| !is_unit_like_variant(variant_name, variant))
-        });
+    let has_serde_payload_variants = e.variants.iter().any(|(variant_name, variant)| {
+        serde_variant_payload(e, variant_name, variant)
+            .is_some_and(|_| !is_unit_like_variant(e, variant_name, variant))
+    });
 
-    has_tagged_variants || has_struct_variants || has_serde_payload_variants
+    is_untagged(e) || has_tagged_variants || has_struct_variants || has_serde_payload_variants
+}
+
+/// Whether the enum gains a catch-all case for variants this build does not
+/// know. An untagged enum has no tag to keep, so it never does.
+fn enum_has_unknown_case(swift: &Swift, e: &Enum) -> bool {
+    swift.unknown_variants && !is_untagged(e) && enum_needs_custom_codable(e)
 }
 
 /// The `content` key of an adjacently tagged enum, recovered from the variants
@@ -638,20 +892,20 @@ fn unknown_case_name(swift: &Swift, e: &Enum) -> String {
 
 /// Whether any exported enum will gain an `unknown` case, and so needs the
 /// `JSONValue` helper injected alongside it.
-pub fn needs_json_value(swift: &Swift, format: Option<&dyn Format>, types: &Types) -> bool {
-    swift.unknown_variants
-        && types.into_sorted_iter().any(|ndt| {
-            matches!(&ndt.ty, Some(DataType::Enum(e)) if enum_needs_custom_codable(format, e))
-        })
+pub fn needs_json_value(swift: &Swift, types: &Types) -> bool {
+    types
+        .iter_sorted()
+        .any(|ndt| matches!(&ndt.ty, Some(DataType::Enum(e)) if enum_has_unknown_case(swift, e)))
 }
 
 /// Export a single type to Swift.
-pub fn export_type(
+pub(crate) fn export_type(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     ndt: &specta::datatype::NamedDataType,
+    recursion: &Recursion,
 ) -> Result<String, Error> {
+    let owner = Owner { ndt, recursion };
     // A named tuple definition (e.g. produced by specta-serde when
     // `#[serde(skip)]` reduces a tuple struct to one live field) renders
     // exactly like a tuple struct with the same elements.
@@ -672,31 +926,15 @@ pub fn export_type(
     }
     let mut result = String::new();
 
-    // Add JSDoc-style comments if present
-    if !ndt.docs.is_empty() {
-        let docs = &ndt.docs;
-        // Handle multi-line comments properly
-        for line in docs.lines() {
-            result.push_str("/// ");
-            // Trim leading whitespace from the line to avoid extra spaces
-            result.push_str(line.trim_start());
-            result.push('\n');
-        }
-    }
-
-    // Add deprecated annotation if present
-    if let Some(deprecated) = ndt.deprecated.as_ref() {
-        let message = deprecated
-            .note
-            .as_deref()
-            .filter(|note| !note.trim().is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "This type is deprecated".to_string());
-        result.push_str(&format!(
-            "@available(*, deprecated, message: \"{}\")\n",
-            message
-        ));
-    }
+    let mut deprecation = String::new();
+    push_deprecated(
+        &mut deprecation,
+        "",
+        ndt.deprecated.as_ref(),
+        "This type is deprecated",
+    );
+    push_docs(&mut result, "", &ndt.docs);
+    result.push_str(&deprecation);
 
     let generic_scope = ndt
         .generics
@@ -717,27 +955,22 @@ pub fn export_type(
             let shape = struct_wire_shape(s, tuple_as_struct.is_some());
             let body = match &shape {
                 StructWireShape::Keyed => {
-                    struct_to_swift(swift, format, types, s, generic_scope.clone())?
+                    struct_to_swift(swift, types, s, generic_scope.clone(), Some(owner))?
                 }
                 StructWireShape::Unit => unit_struct_body(&name),
                 StructWireShape::Newtype(field) => {
-                    newtype_struct_body(swift, format, types, &name, field, generic_scope.clone())?
+                    newtype_struct_body(swift, types, owner, &name, field, generic_scope.clone())?
                 }
-                StructWireShape::Sequence(fields) => sequence_struct_body(
-                    swift,
-                    format,
-                    types,
-                    &name,
-                    fields,
-                    generic_scope.clone(),
-                )?,
+                StructWireShape::Sequence(fields) => {
+                    sequence_struct_body(swift, types, owner, &name, fields, generic_scope.clone())?
+                }
             };
 
             let mut protocols = vec!["Codable"];
             protocols.extend(sendable);
             result.push_str(&format!(
                 "public struct {}{}: {}{} {{\n",
-                name,
+                escape_swift_keyword(&name),
                 generics,
                 swift.conformance_list(&protocols),
                 generic_where
@@ -746,15 +979,40 @@ pub fn export_type(
             result.push('}');
         }
         DataType::Enum(e) => {
-            let formatted_enum =
-                match apply_datatype_format(None, types, ndt_ty.expect("checked above"))? {
-                    DataType::Enum(e) => Some(e),
-                    _ => None,
-                };
-            let e = formatted_enum
-                .as_ref()
-                .filter(|e| resolved_string_enum(e).is_some())
-                .unwrap_or(e);
+            // A Rust enum with no variants is uninhabited, and Swift rejects the
+            // shape this used to emit for one: an empty case list cannot declare
+            // a raw type or synthesise `Codable`. An empty enum is still the
+            // faithful shape - it is what makes the compiler treat the type as
+            // uninhabited - so declare it plainly and write the `Codable`
+            // conformance by hand.
+            //
+            // Swift then knows no value can exist, so it reports generated code
+            // that runs after one as "will never be executed". That diagnostic is
+            // correct, and intended: the type genuinely has no values.
+            // See <https://github.com/specta-rs/specta/issues/625>.
+            if e.variants.iter().all(|(_, variant)| variant.skip) {
+                let mut protocols = Vec::new();
+                protocols.extend(sendable);
+                result.push_str(&format!(
+                    "public enum {}{}{}{} {{\n",
+                    escape_swift_keyword(&name),
+                    generics,
+                    if protocols.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", swift.conformance_list(&protocols))
+                    },
+                    generic_where
+                ));
+                result.push('}');
+                result.push_str(&uninhabited_enum_codable(&name, &deprecation));
+                result.push_str(&sendable_conditional_conformance(
+                    &name,
+                    &ndt.generics,
+                    &deprecation,
+                ));
+                return Ok(result);
+            }
 
             // Internal and adjacent tagging put the discriminant in a field, so
             // a synthesised `Codable` would read the wrong shape entirely.
@@ -768,7 +1026,7 @@ pub fn export_type(
             // match the wire tag.
             let is_string_enum_val = !has_tagged_variants && resolved_string_enum(e).is_some();
 
-            let needs_custom_codable = enum_needs_custom_codable(format, e);
+            let needs_custom_codable = enum_needs_custom_codable(e);
 
             // Determine protocols based on whether we'll generate custom Codable
             let mut protocols = Vec::new();
@@ -793,13 +1051,15 @@ pub fn export_type(
 
             result.push_str(&format!(
                 "public enum {}{}{}{} {{\n",
-                name, generics, protocol_part, generic_where
+                escape_swift_keyword(&name),
+                generics,
+                protocol_part,
+                generic_where
             ));
-            let mut enum_body =
-                enum_to_swift(swift, format, types, e, generic_scope.clone(), Some(&name))?;
+            let mut enum_body = enum_to_swift(swift, types, e, generic_scope.clone(), Some(owner))?;
             // The catch-all only makes sense where a custom `Codable` reads the
             // tag; an enum Swift decodes by synthesis has no codec to extend.
-            if needs_custom_codable && swift.unknown_variants {
+            if enum_has_unknown_case(swift, e) {
                 let case = unknown_case_name(swift, e);
                 enum_body.push_str(&format!(
                     "    case {}(tag: String, content: JSONValue?)\n",
@@ -812,12 +1072,12 @@ pub fn export_type(
             // Generate struct definitions for named field variants
             let struct_definitions = generate_enum_structs(
                 swift,
-                format,
                 types,
                 e,
                 generic_scope.clone(),
                 &ndt.generics,
                 &name,
+                &deprecation,
             )?;
             result.push_str(&struct_definitions);
 
@@ -825,11 +1085,18 @@ pub fn export_type(
             if needs_custom_codable {
                 let codable_impl = generate_enum_codable_impl(
                     swift,
-                    format,
                     types,
                     e,
                     generic_scope.clone(),
                     &name,
+                    CodecAttributes {
+                        deprecation: &deprecation,
+                        silence: silence_deprecations(enum_has_deprecations(
+                            types,
+                            e,
+                            ndt.deprecated.is_some(),
+                        )),
+                    },
                 )?;
                 result.push_str(&codable_impl);
             }
@@ -841,9 +1108,36 @@ pub fn export_type(
 
     // A generic type cannot declare `Sendable` directly, because its stored
     // values are the generic parameters, so the conformance is conditional.
-    result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
+    result.push_str(&sendable_conditional_conformance(
+        &name,
+        &ndt.generics,
+        &deprecation,
+    ));
 
     Ok(result)
+}
+
+/// The attributes a type's generated `Codable` extension needs.
+///
+/// Naming a deprecated type warns even in its own extensions, unless the
+/// extension is deprecated too, so every extension of a deprecated type (or of
+/// its variant wrapper structs, which are deprecated along with it) repeats the
+/// type's `@available`.
+#[derive(Clone, Copy)]
+struct CodecAttributes<'a> {
+    /// The type's `@available` line, empty when it is not deprecated.
+    deprecation: &'a str,
+    /// The `@diagnose` block for functions that name deprecated members.
+    silence: &'static str,
+}
+
+/// The opening of an enum's generated `Codable` extension.
+fn codable_extension_header(enum_name: &str, attributes: CodecAttributes<'_>) -> String {
+    let enum_name = escape_swift_keyword(enum_name);
+    format!(
+        "\n// MARK: - {enum_name} Codable Implementation\n{}extension {enum_name}: Codable {{\n",
+        attributes.deprecation
+    )
 }
 
 /// The `Sendable` conformance a generated type declaration should carry.
@@ -921,7 +1215,11 @@ fn generic_arguments(generics: &[Generic]) -> String {
 /// A generic type is only `Sendable` when each of its parameters is, and a
 /// declaration cannot express that, so the conformance goes in an extension:
 /// `extension Response: Sendable where T: Sendable`.
-fn sendable_conditional_conformance(name: &str, generics: &[GenericDefinition]) -> String {
+fn sendable_conditional_conformance(
+    name: &str,
+    generics: &[GenericDefinition],
+    deprecation: &str,
+) -> String {
     if generics.is_empty() {
         return String::new();
     }
@@ -932,26 +1230,24 @@ fn sendable_conditional_conformance(name: &str, generics: &[GenericDefinition]) 
         .collect::<Vec<_>>()
         .join(", ");
 
-    format!("\n\nextension {name}: Sendable where {constraints} {{}}")
+    let name = escape_swift_keyword(name);
+    format!("\n\n{deprecation}extension {name}: Sendable where {constraints} {{}}")
 }
 
 /// Convert a DataType to Swift syntax.
 pub fn datatype_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
-    let dt = apply_datatype_format(format, types, dt)?;
-
-    match &dt {
+    match dt {
         DataType::Primitive(p) => primitive_to_swift(p),
         // DataType::Literal(l) => literal_to_swift(l),
-        DataType::List(l) => list_to_swift(swift, format, types, l, generic_scope.clone()),
-        DataType::Map(m) => map_to_swift(swift, format, types, m, generic_scope.clone()),
+        DataType::List(l) => list_to_swift(swift, types, l, generic_scope.clone()),
+        DataType::Map(m) => map_to_swift(swift, types, m, generic_scope.clone()),
         DataType::Nullable(def) => {
-            let inner = datatype_to_swift(swift, format, types, def, generic_scope)?;
+            let inner = datatype_to_swift(swift, types, def, generic_scope)?;
             Ok(match swift.optionals {
                 crate::swift::OptionalStyle::QuestionMark => format!("{}?", inner),
                 crate::swift::OptionalStyle::Optional => format!("Optional<{}>", inner),
@@ -962,11 +1258,11 @@ pub fn datatype_to_swift(
             if is_duration_struct(s) {
                 return Ok("RustDuration".to_string());
             }
-            struct_to_swift(swift, format, types, s, generic_scope)
+            struct_to_swift(swift, types, s, generic_scope, None)
         }
-        DataType::Enum(e) => enum_to_swift(swift, format, types, e, generic_scope, None),
-        DataType::Tuple(t) => tuple_to_swift(swift, format, types, t, generic_scope.clone()),
-        DataType::Reference(r) => reference_to_swift(swift, format, types, r, &generic_scope),
+        DataType::Enum(e) => enum_to_swift(swift, types, e, generic_scope, None),
+        DataType::Tuple(t) => tuple_to_swift(swift, types, t, generic_scope.clone()),
+        DataType::Reference(r) => reference_to_swift(swift, types, r, &generic_scope),
         DataType::Generic(g) => generic_to_swift(g, &generic_scope),
         DataType::Intersection(_) => Err(Error::UnsupportedType(
             "Intersection types are not supported by the Swift exporter; this usually comes from \
@@ -974,166 +1270,6 @@ pub fn datatype_to_swift(
              `Codable` cannot express"
                 .to_string(),
         )),
-    }
-}
-
-fn apply_datatype_format(
-    format: Option<&dyn Format>,
-    types: &Types,
-    dt: &DataType,
-) -> Result<DataType, Error> {
-    if contains_generic_reference(dt) {
-        let Some(format) = format else {
-            return apply_datatype_format_children(None, types, dt.clone());
-        };
-
-        match format.map_type(types, dt) {
-            Ok(std::borrow::Cow::Borrowed(dt)) => {
-                return apply_datatype_format_children(Some(format), types, dt.clone());
-            }
-            Ok(std::borrow::Cow::Owned(dt)) => {
-                return apply_datatype_format_children(Some(format), types, dt);
-            }
-            Err(err) if err.to_string().contains("Unresolved generic reference") => {
-                return apply_datatype_format_children(Some(format), types, dt.clone());
-            }
-            Err(err) => return Err(Error::format("datatype formatter failed", err)),
-        }
-    }
-
-    if contains_recursive_reference(dt) {
-        return apply_datatype_format_children(format, types, dt.clone());
-    }
-
-    let Some(format) = format else {
-        return apply_datatype_format_children(None, types, dt.clone());
-    };
-
-    let mapped = format
-        .map_type(types, dt)
-        .map_err(|err| Error::format("datatype formatter failed", err))?;
-
-    match mapped {
-        std::borrow::Cow::Borrowed(dt) => {
-            apply_datatype_format_children(Some(format), types, dt.clone())
-        }
-        std::borrow::Cow::Owned(dt) => apply_datatype_format_children(Some(format), types, dt),
-    }
-}
-
-fn apply_datatype_format_children(
-    format: Option<&dyn Format>,
-    types: &Types,
-    mut dt: DataType,
-) -> Result<DataType, Error> {
-    match &mut dt {
-        DataType::Primitive(_) => {}
-        DataType::List(list) => {
-            *list.ty = apply_datatype_format(format, types, &list.ty)?;
-        }
-        DataType::Map(map) => {
-            let key = apply_datatype_format(format, types, map.key_ty())?;
-            let value = apply_datatype_format(format, types, map.value_ty())?;
-            map.set_key_ty(key);
-            map.set_value_ty(value);
-        }
-        DataType::Nullable(inner) => {
-            **inner = apply_datatype_format(format, types, inner)?;
-        }
-        DataType::Struct(strct) => map_fields(format, types, &mut strct.fields)?,
-        DataType::Enum(enm) => {
-            for (_, variant) in &mut enm.variants {
-                map_fields(format, types, &mut variant.fields)?;
-            }
-        }
-        DataType::Tuple(tuple) => {
-            for element in &mut tuple.elements {
-                *element = apply_datatype_format(format, types, element)?;
-            }
-        }
-        DataType::Intersection(intersection) => {
-            for element in intersection {
-                *element = apply_datatype_format(format, types, element)?;
-            }
-        }
-        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            specta::datatype::NamedReferenceType::Reference { generics, .. } => {
-                for (_, generic) in generics {
-                    *generic = apply_datatype_format(format, types, generic)?;
-                }
-            }
-            specta::datatype::NamedReferenceType::Inline { .. }
-            | specta::datatype::NamedReferenceType::Recursive(_) => {}
-        },
-        DataType::Reference(Reference::Opaque(_)) | DataType::Generic(_) => {}
-    }
-
-    Ok(dt)
-}
-
-fn map_fields(
-    format: Option<&dyn Format>,
-    types: &Types,
-    fields: &mut Fields,
-) -> Result<(), Error> {
-    match fields {
-        Fields::Unit => {}
-        Fields::Unnamed(unnamed) => {
-            for field in &mut unnamed.fields {
-                if let Some(ty) = field.ty.as_mut() {
-                    *ty = apply_datatype_format(format, types, ty)?;
-                }
-            }
-        }
-        Fields::Named(named) => {
-            for (_, field) in &mut named.fields {
-                if let Some(ty) = field.ty.as_mut() {
-                    *ty = apply_datatype_format(format, types, ty)?;
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn contains_generic_reference(dt: &DataType) -> bool {
-    match dt {
-        DataType::Primitive(_) => false,
-        DataType::List(list) => contains_generic_reference(&list.ty),
-        DataType::Map(map) => {
-            contains_generic_reference(map.key_ty()) || contains_generic_reference(map.value_ty())
-        }
-        DataType::Nullable(inner) => contains_generic_reference(inner),
-        DataType::Struct(strct) => fields_contain_generic_reference(&strct.fields),
-        DataType::Enum(enm) => enm
-            .variants
-            .iter()
-            .any(|(_, variant)| fields_contain_generic_reference(&variant.fields)),
-        DataType::Tuple(tuple) => tuple.elements.iter().any(contains_generic_reference),
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Reference { generics, .. } => generics
-                .iter()
-                .any(|(_, generic)| contains_generic_reference(generic)),
-            NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => false,
-        },
-        DataType::Reference(Reference::Opaque(_)) => false,
-        DataType::Generic(_) => true,
-        DataType::Intersection(types) => types.iter().any(contains_generic_reference),
-    }
-}
-
-fn fields_contain_generic_reference(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(unnamed) => unnamed
-            .fields
-            .iter()
-            .any(|field| field.ty.as_ref().is_some_and(contains_generic_reference)),
-        Fields::Named(named) => named
-            .fields
-            .iter()
-            .any(|(_, field)| field.ty.as_ref().is_some_and(contains_generic_reference)),
     }
 }
 
@@ -1166,32 +1302,28 @@ fn contains_recursive_reference(dt: &DataType) -> bool {
 }
 
 fn fields_contain_recursive_reference(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(unnamed) => unnamed
-            .fields
-            .iter()
-            .any(|field| field.ty.as_ref().is_some_and(contains_recursive_reference)),
-        Fields::Named(named) => named
-            .fields
-            .iter()
-            .any(|(_, field)| field.ty.as_ref().is_some_and(contains_recursive_reference)),
-    }
+    fields_iter(fields).any(|field| field.ty.as_ref().is_some_and(contains_recursive_reference))
 }
 
-/// Check if a struct is a Duration by examining its fields
+/// Check if a struct is a Duration by examining its fields.
+///
+/// The shape has to match exactly: any user struct which merely happens to have
+/// a field named `secs` and one named `nanos` is a different type, and
+/// rendering it as `RustDuration` would silently change its field types.
 pub fn is_duration_struct(s: &specta::datatype::Struct) -> bool {
     match &s.fields {
         specta::datatype::Fields::Named(fields) => {
-            let field_names: Vec<String> = fields
-                .fields
-                .iter()
-                .map(|(name, _)| name.to_string())
-                .collect();
-            // Duration has exactly two fields: "secs" (u64) and "nanos" (u32)
-            field_names.len() == 2
-                && field_names.contains(&"secs".to_string())
-                && field_names.contains(&"nanos".to_string())
+            // Duration has exactly two fields: "secs" (u64) and "nanos" (u32).
+            // Field order is irrelevant on the wire, so both orders match.
+            fields.fields.len() == 2
+                && fields.fields.iter().all(|(name, field)| {
+                    let primitive = match name.as_ref() {
+                        "secs" => Primitive::u64,
+                        "nanos" => Primitive::u32,
+                        _ => return false,
+                    };
+                    field.ty.as_ref() == Some(&DataType::Primitive(primitive))
+                })
         }
         _ => false,
     }
@@ -1259,35 +1391,33 @@ fn primitive_to_swift(primitive: &Primitive) -> Result<String, Error> {
 /// Convert list types to Swift arrays.
 fn list_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     list: &specta::datatype::List,
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
-    let element_type = datatype_to_swift(swift, format, types, &list.ty, generic_scope)?;
+    let element_type = datatype_to_swift(swift, types, &list.ty, generic_scope)?;
     Ok(format!("[{}]", element_type))
 }
 
 /// Convert map types to Swift dictionaries.
 fn map_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     map: &specta::datatype::Map,
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
-    let key_type = datatype_to_swift(swift, format, types, map.key_ty(), generic_scope.clone())?;
-    let value_type = datatype_to_swift(swift, format, types, map.value_ty(), generic_scope)?;
+    let key_type = datatype_to_swift(swift, types, map.key_ty(), generic_scope.clone())?;
+    let value_type = datatype_to_swift(swift, types, map.value_ty(), generic_scope)?;
     Ok(format!("[{}: {}]", key_type, value_type))
 }
 
 /// Convert struct types to Swift.
 fn struct_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     s: &specta::datatype::Struct,
     generic_scope: Vec<Generic>,
+    owner: Option<Owner<'_>>,
 ) -> Result<String, Error> {
     match &s.fields {
         specta::datatype::Fields::Unit => Ok("Void".to_string()),
@@ -1301,7 +1431,7 @@ fn struct_to_swift(
                     // reaches the wire.
                     return Ok("Void".to_string());
                 };
-                let field_type = datatype_to_swift(swift, format, types, ty, generic_scope)?;
+                let field_type = datatype_to_swift(swift, types, ty, generic_scope)?;
                 Ok(format!("    let value: {}\n", field_type))
             } else {
                 // Multiple field tuple struct - convert to a proper struct with numbered fields
@@ -1312,12 +1442,12 @@ fn struct_to_swift(
                     let Some(ty) = field.ty.as_ref() else {
                         continue;
                     };
-                    let field_type =
-                        datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
+                    let field_type = datatype_to_swift(swift, types, ty, generic_scope.clone())?;
                     // A `#[serde(default)]` trailing tuple element may be
                     // absent on deserialize; Swift's closest representation
                     // is an Optional property.
                     let optional_marker = optional_suffix(field, ty);
+                    push_field_metadata(&mut result, field, false);
                     result.push_str(&format!(
                         "    public let field{}: {}{}\n",
                         i, field_type, optional_marker
@@ -1327,15 +1457,8 @@ fn struct_to_swift(
             }
         }
         specta::datatype::Fields::Named(fields) => {
-            let container_default = s.attributes.contains_key(SERDE_CONTAINER_DEFAULT);
-            let live = keyed_fields(
-                swift,
-                format,
-                types,
-                fields,
-                container_default,
-                &generic_scope,
-            )?;
+            let container_default = s.attributes.contains_key("serde:container:default");
+            let live = keyed_fields(swift, types, fields, container_default, &generic_scope)?;
 
             // An empty named struct writes `{}` and reads `{}`, which the
             // synthesised keyed `Codable` already produces exactly. Only the
@@ -1345,13 +1468,25 @@ fn struct_to_swift(
                 return Ok("    public init() {}\n".to_string());
             }
 
+            let in_deprecated = owner.is_some_and(|owner| owner.ndt.deprecated.is_some());
             let mut result = String::new();
             for field in &live {
+                push_field_metadata(
+                    &mut result,
+                    field.field,
+                    field_names_deprecated(types, field.field, in_deprecated),
+                );
                 result.push_str(&format!(
-                    "    public let {}: {}\n",
-                    field.property, field.property_type
+                    "    {} {}: {}\n",
+                    property_declaration(owner, field.index),
+                    field.property,
+                    field.property_type
                 ));
             }
+            let silence = silence_deprecations(
+                live.iter()
+                    .any(|field| field_needs_silence(types, field.field, in_deprecated)),
+            );
 
             // A hand-written codec needs its `CodingKeys` spelled out: the
             // compiler only synthesises them alongside a synthesised codec.
@@ -1378,14 +1513,16 @@ fn struct_to_swift(
                 .collect::<Vec<_>>()
                 .join("\n");
             result.push_str(&format!(
-                "\n    public init({parameters}) {{\n{assignments}\n    }}\n"
+                "\n{silence}    public init({parameters}) {{\n{assignments}\n    }}\n"
             ));
 
             // serde accepts an absent key only for an `Option<T>` or a
             // `#[serde(default)]` field (see `may_be_absent_on_decode`); every
             // other field, including one with a bare `skip_serializing_if`, is
             // required.
-            result.push_str("\n    public init(from decoder: Decoder) throws {\n");
+            result.push_str(&format!(
+                "\n{silence}    public init(from decoder: Decoder) throws {{\n"
+            ));
             result.push_str(
                 "        let container = try decoder.container(keyedBy: CodingKeys.self)\n",
             );
@@ -1407,7 +1544,9 @@ fn struct_to_swift(
             // only a `skip_serializing_if` field. A defaulted non-`Option`
             // field is also omitted when nil, because Swift cannot know the
             // Rust default that serde would otherwise write.
-            result.push_str("\n    public func encode(to encoder: Encoder) throws {\n");
+            result.push_str(&format!(
+                "\n{silence}    public func encode(to encoder: Encoder) throws {{\n"
+            ));
             result
                 .push_str("        var container = encoder.container(keyedBy: CodingKeys.self)\n");
             for field in &live {
@@ -1430,6 +1569,43 @@ fn struct_to_swift(
     }
 }
 
+/// A named type being declared, with the export's recursion analysis.
+#[derive(Clone, Copy)]
+pub(crate) struct Owner<'a> {
+    pub(crate) ndt: &'a NamedDataType,
+    pub(crate) recursion: &'a Recursion,
+}
+
+/// How a struct declares the stored property at the declared `index`. One
+/// that closes a cycle of structs is stored behind the generated `@SpectaIndirect`
+/// wrapper, as a Swift value type cannot contain itself.
+fn property_declaration(owner: Option<Owner<'_>>, index: usize) -> &'static str {
+    match owner {
+        Some(owner) if owner.recursion.is_boxed_field(owner.ndt, index) => {
+            "@SpectaIndirect public private(set) var"
+        }
+        _ => "public let",
+    }
+}
+
+/// The fields of a struct or variant, in declaration order.
+pub(crate) fn fields_iter(fields: &Fields) -> impl Iterator<Item = &Field> {
+    let (unnamed, named) = match fields {
+        Fields::Unit => (None, None),
+        Fields::Unnamed(fields) => (Some(fields.fields.iter()), None),
+        Fields::Named(fields) => (None, Some(fields.fields.iter().map(|(_, field)| field))),
+    };
+    unnamed
+        .into_iter()
+        .flatten()
+        .chain(named.into_iter().flatten())
+}
+
+/// Whether a reference to `ndt` renders as a Swift array.
+pub(crate) fn renders_as_array(ndt: &NamedDataType) -> bool {
+    ndt.name == "Vec" && ndt.module_path == "std::vec"
+}
+
 /// A live named field of a keyed struct, with the names and types its generated
 /// `Codable` needs.
 struct KeyedField<'a> {
@@ -1439,6 +1615,8 @@ struct KeyedField<'a> {
     wire_key: &'a str,
     /// The declared field, which carries the optionality flags.
     field: &'a Field,
+    /// The field's declared position.
+    index: usize,
     /// The rendered Swift property type, including any `?`.
     property_type: String,
     /// The rendered type handed to `decode`/`decodeIfPresent`: the field's
@@ -1486,27 +1664,30 @@ fn keyed_optional_suffix(field: &Field, ty: &DataType, rust_nullable: bool) -> &
 /// The live named fields of a keyed struct, in declaration order.
 fn keyed_fields<'a>(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     fields: &'a NamedFields,
     container_default: bool,
     generic_scope: &[Generic],
 ) -> Result<Vec<KeyedField<'a>>, Error> {
     let mut out = Vec::new();
-    for (name, field) in &fields.fields {
+    for (index, (name, field)) in fields.fields.iter().enumerate() {
         // A skipped field (`ty: None`) never reaches the wire.
         let Some(original) = field.ty.as_ref() else {
             continue;
         };
-        let rust_nullable = field.attributes.contains_key(NULLABLE_MARKER);
+        if unsupported_payload_field(field) {
+            return Err(Error::UnsupportedType(format!(
+                "field {name:?} of a named struct has a type Swift's `Codable` cannot encode"
+            )));
+        }
+        let rust_nullable = field.attributes.contains_key("specta:nullable");
         let property_type = format!(
             "{}{}",
-            datatype_to_swift(swift, format, types, original, generic_scope.to_vec())?,
+            datatype_to_swift(swift, types, original, generic_scope.to_vec())?,
             keyed_optional_suffix(field, original, rust_nullable)
         );
         let decode_type = datatype_to_swift(
             swift,
-            format,
             types,
             field_decode_type(field).expect("a live field has a decode type"),
             generic_scope.to_vec(),
@@ -1515,9 +1696,10 @@ fn keyed_fields<'a>(
             property: swift.naming.convert_field(name.as_ref()),
             wire_key: name.as_ref(),
             field,
+            index,
             property_type,
             decode_type,
-            defaulted: container_default || field.attributes.contains_key(SERDE_FIELD_DEFAULT),
+            defaulted: container_default || field.attributes.contains_key("serde:field:default"),
         });
     }
     Ok(out)
@@ -1574,6 +1756,8 @@ struct WireElement<'a> {
     property: String,
     /// The declared field, which carries the element's optionality.
     field: &'a Field,
+    /// The field's declared position.
+    index: usize,
     /// The element's datatype with any `Nullable` unwrapped, so the property
     /// type and the container `decode` call agree on optionality.
     ty: &'a DataType,
@@ -1622,9 +1806,12 @@ fn wire_elements<'a>(
                 format!("field{index}")
             },
             field,
+            index: *index,
             ty,
             nullable: matches!(field.ty.as_ref(), Some(DataType::Nullable(_))),
-            omittable: field.attributes.contains_key(SERIALIZE_OMISSION_MARKER),
+            omittable: field
+                .attributes
+                .contains_key("specta_serde:serialize_omission"),
         });
     }
     Ok(elements)
@@ -1634,7 +1821,6 @@ fn wire_elements<'a>(
 /// trailing omittable element needs.
 fn element_property_type(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     element: &WireElement<'_>,
     generic_scope: Vec<Generic>,
@@ -1644,7 +1830,7 @@ fn element_property_type(
         .ty
         .as_ref()
         .expect("a live element has a type");
-    let base = datatype_to_swift(swift, format, types, original, generic_scope)?;
+    let base = datatype_to_swift(swift, types, original, generic_scope)?;
     Ok(format!(
         "{base}{}",
         optional_suffix(element.field, original)
@@ -1655,12 +1841,11 @@ fn element_property_type(
 /// re-applied as `?` so a `null` decodes to `nil` without a second `?`.
 fn element_decode_type(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     element: &WireElement<'_>,
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
-    let base = datatype_to_swift(swift, format, types, element.ty, generic_scope)?;
+    let base = datatype_to_swift(swift, types, element.ty, generic_scope)?;
     Ok(if element.nullable {
         format!("{base}?")
     } else {
@@ -1688,12 +1873,41 @@ fn unit_struct_body(struct_name: &str) -> String {
     body
 }
 
+/// Render the `Codable` conformance for an enum with no variants.
+///
+/// Swift cannot synthesise `Codable` for an empty case list, so both
+/// requirements are written out. Decoding always throws, and `switch self {}`
+/// is exhaustive because no case can match. The extension carries no generic
+/// parameters: the conformance holds whatever they are, since the type has no
+/// values to encode.
+fn uninhabited_enum_codable(type_name: &str, deprecation: &str) -> String {
+    let type_name = escape_swift_keyword(type_name);
+    let mut extension = String::new();
+    extension.push_str(&format!(
+        "\n{deprecation}extension {type_name}: Codable {{\n"
+    ));
+    extension.push_str("    public init(from decoder: Decoder) throws {\n");
+    extension.push_str("        let container = try decoder.singleValueContainer()\n");
+    extension.push_str("        throw DecodingError.dataCorruptedError(\n");
+    extension.push_str("            in: container,\n");
+    extension.push_str(&format!(
+        "            debugDescription: \"{type_name} has no cases, so no value decodes as one\"\n"
+    ));
+    extension.push_str("        )\n");
+    extension.push_str("    }\n\n");
+    extension.push_str("    public func encode(to encoder: Encoder) throws {\n");
+    extension.push_str("        switch self {}\n");
+    extension.push_str("    }\n");
+    extension.push_str("}\n");
+    extension
+}
+
 /// Render a genuine newtype struct's body: serde delegates straight to the inner
 /// value, so the codec uses a single-value container.
 fn newtype_struct_body(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
+    owner: Owner<'_>,
     struct_name: &str,
     field: &Field,
     generic_scope: Vec<Generic>,
@@ -1715,21 +1929,35 @@ fn newtype_struct_body(
     // serde ignores `#[serde(default)]` on a newtype's only field, so it must
     // not make the property optional; a `Nullable` already renders as `T?`.
     let original = field.ty.as_ref().expect("a live element has a type");
-    let property_type = datatype_to_swift(swift, format, types, original, generic_scope.clone())?;
-    let decode_type = element_decode_type(swift, format, types, &element, generic_scope)?;
+    let property_type = datatype_to_swift(swift, types, original, generic_scope.clone())?;
+    let decode_type = element_decode_type(swift, types, &element, generic_scope)?;
 
+    let in_deprecated = owner.ndt.deprecated.is_some();
+    let silence = silence_deprecations(field_needs_silence(types, field, in_deprecated));
     let mut body = String::new();
-    body.push_str(&format!("    public let value: {property_type}\n\n"));
+    push_field_metadata(
+        &mut body,
+        field,
+        field_names_deprecated(types, field, in_deprecated),
+    );
     body.push_str(&format!(
-        "    public init(value: {property_type}) {{\n        self.value = value\n    }}\n\n"
+        "    {} value: {property_type}\n\n",
+        property_declaration(Some(owner), 0)
     ));
-    body.push_str("    public init(from decoder: Decoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public init(value: {property_type}) {{\n        self.value = value\n    }}\n\n"
+    ));
+    body.push_str(&format!(
+        "{silence}    public init(from decoder: Decoder) throws {{\n"
+    ));
     body.push_str("        let container = try decoder.singleValueContainer()\n");
     body.push_str(&format!(
         "        self.value = try container.decode({decode_type}.self)\n"
     ));
     body.push_str("    }\n\n");
-    body.push_str("    public func encode(to encoder: Encoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public func encode(to encoder: Encoder) throws {{\n"
+    ));
     body.push_str("        var container = encoder.singleValueContainer()\n");
     body.push_str("        try container.encode(value)\n");
     body.push_str("    }\n");
@@ -1742,22 +1970,33 @@ fn newtype_struct_body(
 /// rather than an unconditional `Optional`.
 fn sequence_struct_body(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
+    owner: Owner<'_>,
     struct_name: &str,
     fields: &[(usize, &Field)],
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
     let elements = wire_elements(struct_name, fields, false)?;
+    let in_deprecated = owner.ndt.deprecated.is_some();
+    let silence = silence_deprecations(
+        elements
+            .iter()
+            .any(|element| field_needs_silence(types, element.field, in_deprecated)),
+    );
 
     let mut body = String::new();
     let mut parameters = Vec::new();
     let mut assignments = Vec::new();
     for element in &elements {
-        let property_type =
-            element_property_type(swift, format, types, element, generic_scope.clone())?;
+        let property_type = element_property_type(swift, types, element, generic_scope.clone())?;
+        push_field_metadata(
+            &mut body,
+            element.field,
+            field_names_deprecated(types, element.field, in_deprecated),
+        );
         body.push_str(&format!(
-            "    public let {}: {property_type}\n",
+            "    {} {}: {property_type}\n",
+            property_declaration(Some(owner), element.index),
             element.property
         ));
         parameters.push(format!("{}: {property_type}", element.property));
@@ -1772,12 +2011,14 @@ fn sequence_struct_body(
     } else {
         body.push('\n');
         body.push_str(&format!(
-            "    public init({}) {{\n{}\n    }}\n\n",
+            "{silence}    public init({}) {{\n{}\n    }}\n\n",
             parameters.join(", "),
             assignments.join("\n")
         ));
     }
-    body.push_str("    public init(from decoder: Decoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public init(from decoder: Decoder) throws {{\n"
+    ));
     if elements.is_empty() {
         body.push_str("        let container = try decoder.unkeyedContainer()\n");
         body.push_str("        if !container.isAtEnd {\n");
@@ -1786,11 +2027,10 @@ fn sequence_struct_body(
     } else {
         body.push_str("        var container = try decoder.unkeyedContainer()\n");
         for element in &elements {
-            let decode_type =
-                element_decode_type(swift, format, types, element, generic_scope.clone())?;
+            let decode_type = element_decode_type(swift, types, element, generic_scope.clone())?;
             if element.field.optional {
                 let property_type =
-                    element_property_type(swift, format, types, element, generic_scope.clone())?;
+                    element_property_type(swift, types, element, generic_scope.clone())?;
                 body.push_str(&format!(
                     "        let {}: {property_type}\n",
                     element.property
@@ -1819,7 +2059,9 @@ fn sequence_struct_body(
     }
     body.push_str("    }\n\n");
 
-    body.push_str("    public func encode(to encoder: Encoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public func encode(to encoder: Encoder) throws {{\n"
+    ));
     if elements.is_empty() {
         body.push_str("        _ = encoder.unkeyedContainer()\n");
     } else {
@@ -1876,12 +2118,13 @@ fn sequence_struct_body(
 /// Convert enum types to Swift.
 fn enum_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
-    enum_name: Option<&str>,
+    named: Option<Owner<'_>>,
 ) -> Result<String, Error> {
+    let enum_name = named.map(|owner| swift.naming.convert(&owner.ndt.name));
+    let enum_name = enum_name.as_deref();
     // An inline enum with no variants is uninhabited, which Swift names `Never`. A named
     // one is declared as an empty enum by the caller instead, but this path only builds
     // the type to splice in, so it would otherwise splice in nothing at all.
@@ -1909,6 +2152,36 @@ fn enum_to_swift(
         let variant_name = swift
             .naming
             .convert_enum_case(original_variant_name.as_ref());
+        // A unit case never reaches this keyword, as it has no associated value.
+        let case = match named {
+            Some(owner)
+                if owner
+                    .recursion
+                    .is_indirect_case(owner.ndt, original_variant_name) =>
+            {
+                "indirect case"
+            }
+            _ => "case",
+        };
+
+        // Every live variant renders exactly one `case` below.
+        if let Some(Owner { ndt, .. }) = named {
+            push_docs(&mut result, "    ", &variant_docs(variant));
+            push_deprecated(
+                &mut result,
+                "    ",
+                variant.deprecated.as_deref(),
+                "This variant is deprecated",
+            );
+            // A case carrying a wrapper struct names the wrapper, whose own
+            // properties are silenced instead.
+            result.push_str(silence_deprecations(
+                ndt.deprecated.is_none()
+                    && variant.deprecated.is_none()
+                    && wrapper_fields(e, original_variant_name, variant).is_none()
+                    && fields_name_deprecated_type(types, &variant.fields),
+            ));
+        }
 
         match &variant.fields {
             specta::datatype::Fields::Unit => {
@@ -1926,30 +2199,27 @@ fn enum_to_swift(
                         .unwrap_or_else(|| original_variant_name.as_ref());
                     result.push_str(&format!("    case {} = \"{}\"\n", variant_name, raw_value));
                 } else if fields.fields.is_empty()
-                    || fields.fields.len() == 1
-                        && fields.fields[0]
-                            .ty
-                            .as_ref()
-                            .is_some_and(|ty| is_unit_payload(original_variant_name, ty))
+                    || is_unit_like_newtype(fields)
+                    || is_untagged(e)
+                        && matches!(fields.fields.as_slice(), [field] if field.ty.as_ref().is_some_and(is_untagged_null))
                 {
                     result.push_str(&format!("    case {}\n", variant_name));
                 } else {
-                    let types_str = fields
-                        .fields
-                        .iter()
-                        .map(|f| {
-                            datatype_to_swift(
-                                swift,
-                                format,
-                                types,
-                                f.ty.as_ref()
-                                    .expect("enum variant field should have a type"),
-                                generic_scope.clone(),
-                            )
-                        })
+                    // A skipped field never reaches the wire, and serde writes
+                    // a tuple variant without live fields as `[]`, which a
+                    // case cannot carry.
+                    let live = live_unnamed(fields);
+                    if live.is_empty() {
+                        return Err(Error::UnsupportedType(format!(
+                            "variant `{original_variant_name}` has a payload that Swift's `Codable` cannot encode"
+                        )));
+                    }
+                    let types_str = live
+                        .into_iter()
+                        .map(|ty| datatype_to_swift(swift, types, ty, generic_scope.clone()))
                         .collect::<std::result::Result<Vec<_>, _>>()?
                         .join(", ");
-                    result.push_str(&format!("    case {}({})\n", variant_name, types_str));
+                    result.push_str(&format!("    {case} {variant_name}({types_str})\n"));
                 }
             }
             specta::datatype::Fields::Named(fields) => {
@@ -1964,28 +2234,26 @@ fn enum_to_swift(
                         let struct_name =
                             variant_wrapper_name(enum_name.unwrap_or(""), original_variant_name);
                         result.push_str(&format!(
-                            "    case {}({struct_name}{wrapper_arguments})\n",
-                            variant_name
+                            "    {case} {variant_name}({struct_name}{wrapper_arguments})\n"
                         ));
                     }
                 } else if fields.fields.is_empty() {
                     result.push_str(&format!("    case {}\n", variant_name));
-                } else if !should_emit_variant_wrapper(original_variant_name, variant) {
-                    let payload = serde_variant_payload(original_variant_name, variant)
+                } else if !should_emit_variant_wrapper(e, original_variant_name, variant) {
+                    let payload = serde_variant_payload(e, original_variant_name, variant)
                         .expect("serde payload variants should contain a payload");
 
-                    if is_unit_payload(original_variant_name, payload) {
+                    if is_unit_payload(payload) {
                         result.push_str(&format!("    case {}\n", variant_name));
                     } else {
                         let payload_ty = enum_payload_to_swift_type(
                             swift,
-                            format,
                             types,
                             original_variant_name,
                             payload,
                             &generic_scope,
                         )?;
-                        result.push_str(&format!("    case {}({})\n", variant_name, payload_ty));
+                        result.push_str(&format!("    {case} {variant_name}({payload_ty})\n"));
                     }
                 } else {
                     // Generate struct for named fields
@@ -1995,8 +2263,7 @@ fn enum_to_swift(
 
                     // Generate enum case that references the struct
                     result.push_str(&format!(
-                        "    case {}({struct_name}{wrapper_arguments})\n",
-                        variant_name
+                        "    {case} {variant_name}({struct_name}{wrapper_arguments})\n"
                     ));
                 }
             }
@@ -2009,12 +2276,12 @@ fn enum_to_swift(
 /// Generate struct definitions for enum variants with named fields
 fn generate_enum_structs(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     generics: &[GenericDefinition],
     enum_name: &str,
+    deprecation: &str,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -2023,7 +2290,7 @@ fn generate_enum_structs(
             continue;
         }
 
-        let Some(wrapper) = wrapper_fields(original_variant_name, variant) else {
+        let Some(wrapper) = wrapper_fields(e, original_variant_name, variant) else {
             continue;
         };
 
@@ -2033,8 +2300,13 @@ fn generate_enum_structs(
         let mut protocols = vec!["Codable"];
         protocols.extend(sendable_conformance(generics));
         let (parameters, generic_where) = generic_parameters(swift, generics);
+        result.push('\n');
+        push_docs(&mut result, "", &variant.docs);
+        // A wrapper only exists for its enum, so it shares the enum's
+        // deprecation; otherwise naming a recursive enum in it would warn.
+        result.push_str(deprecation);
         result.push_str(&format!(
-            "\npublic struct {}{}: {}{} {{\n",
+            "public struct {}{}: {}{} {{\n",
             struct_name,
             parameters,
             swift.conformance_list(&protocols),
@@ -2045,7 +2317,7 @@ fn generate_enum_structs(
         let mut field_mappings = Vec::new();
         for (original_field_name, field) in &wrapper {
             if let Some(ty) = field.ty.as_ref() {
-                if field.attributes.contains_key(SERDE_FIELD_FLATTEN) {
+                if field.attributes.contains_key("serde:field:flatten") {
                     return Err(Error::UnsupportedType(format!(
                         "variant `{original_variant_name}` flattens field `{original_field_name}` \
                          into the variant, which the Swift exporter cannot express"
@@ -2059,10 +2331,14 @@ fn generate_enum_structs(
                     )));
                 }
 
-                let field_type =
-                    datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
+                let field_type = datatype_to_swift(swift, types, ty, generic_scope.clone())?;
                 let optional_marker = keyed_optional_suffix(field, ty, field_rust_nullable(field));
                 let swift_field_name = swift.naming.convert_field(original_field_name);
+                push_field_metadata(
+                    &mut result,
+                    field,
+                    field_names_deprecated(types, field, !deprecation.is_empty()),
+                );
                 result.push_str(&format!(
                     "    public let {}: {}{}\n",
                     swift_field_name, field_type, optional_marker
@@ -2087,41 +2363,55 @@ fn generate_enum_structs(
         }
 
         result.push_str("}\n");
-        result.push_str(&sendable_conditional_conformance(&struct_name, generics));
+        result.push_str(&sendable_conditional_conformance(
+            &struct_name,
+            generics,
+            deprecation,
+        ));
     }
 
     Ok(result)
 }
 
-/// Convert a string to PascalCase
+/// Convert a serde wire name to PascalCase for a generated Swift declaration.
+///
+/// Variants reach the exporter under their serde name, which `rename_all` may
+/// have turned into snake_case, kebab-case or camelCase. Splitting on the
+/// separators and capitalising each word keeps camelCase's inner capitals
+/// (`notFound` becomes `NotFound`, not `Notfound`).
 fn to_pascal_case(s: &str) -> String {
-    // If it's already PascalCase (starts with uppercase), return as-is
-    if s.chars().next().is_some_and(|c| c.is_uppercase()) {
-        return s.to_string();
-    }
+    let words = s
+        .split(['_', '-'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
 
-    // Otherwise, convert snake_case to PascalCase
-    let mut result = String::new();
-    let mut capitalize_next = true;
+    // An all-caps word in a multi-word name was produced by a SCREAMING rule,
+    // so its capitals carry no meaning and only the first letter should stay
+    // uppercase. A lone all-caps word is more likely an acronym (`HTTP`) and is
+    // preserved as-is.
+    let shouting = words.len() > 1;
 
-    for c in s.chars() {
-        if c == '_' || c == '-' {
-            capitalize_next = true;
-        } else if capitalize_next {
-            result.push(c.to_uppercase().next().unwrap_or(c));
-            capitalize_next = false;
-        } else {
-            result.push(c.to_lowercase().next().unwrap_or(c));
-        }
-    }
-
-    result
+    words
+        .into_iter()
+        .map(|word| {
+            let mut chars = word.chars();
+            let Some(first) = chars.next() else {
+                return String::new();
+            };
+            let rest = chars.as_str();
+            let rest = if shouting && word.chars().all(|c| !c.is_alphabetic() || c.is_uppercase()) {
+                rest.to_lowercase()
+            } else {
+                rest.to_string()
+            };
+            first.to_uppercase().chain(rest.chars()).collect()
+        })
+        .collect()
 }
 
 /// Convert tuple types to Swift.
 fn tuple_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     t: &specta::datatype::Tuple,
     generic_scope: Vec<Generic>,
@@ -2129,12 +2419,12 @@ fn tuple_to_swift(
     if t.elements.is_empty() {
         Ok("Void".to_string())
     } else if t.elements.len() == 1 {
-        datatype_to_swift(swift, format, types, &t.elements[0], generic_scope)
+        datatype_to_swift(swift, types, &t.elements[0], generic_scope)
     } else {
         let types_str = t
             .elements
             .iter()
-            .map(|e| datatype_to_swift(swift, format, types, e, generic_scope.clone()))
+            .map(|e| datatype_to_swift(swift, types, e, generic_scope.clone()))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .join(", ");
         Ok(format!("({})", types_str))
@@ -2144,7 +2434,6 @@ fn tuple_to_swift(
 /// Convert reference types to Swift.
 fn reference_to_swift(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     r: &specta::datatype::Reference,
     generic_scope: &[Generic],
@@ -2161,7 +2450,24 @@ fn reference_to_swift(
                 && !matches!(dt.as_ref(), DataType::Enum(_))
                 && !contains_recursive_reference(dt)
             {
-                return datatype_to_swift(swift, format, types, dt, generic_scope.to_vec());
+                // Swift has no anonymous struct type to splice in, so an inline
+                // struct names its own declaration, which encodes identically.
+                // A generic one has no generic arguments left to name it with.
+                if let DataType::Struct(strct) = dt.as_ref()
+                    && !is_duration_struct(strct)
+                {
+                    return match &ndt.ty {
+                        Some(_) if ndt.generics.is_empty() => {
+                            Ok(escape_swift_keyword(&swift.naming.convert(&ndt.name)))
+                        }
+                        _ => Err(Error::UnsupportedType(format!(
+                            "`#[specta(inline)]` struct `{}` has no Swift declaration to \
+                             inline, as Swift has no anonymous struct types",
+                            ndt.name
+                        ))),
+                    };
+                }
+                return datatype_to_swift(swift, types, dt, generic_scope.to_vec());
             }
 
             let generics = match &r.inner {
@@ -2169,17 +2475,16 @@ fn reference_to_swift(
                 NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],
             };
 
-            let name = swift.naming.convert(&ndt.name);
+            let name = escape_swift_keyword(&swift.naming.convert(&ndt.name));
 
             if ndt.name.as_ref() == "String" {
                 return Ok("String".to_string());
             }
 
-            if ndt.name.as_ref() == "Vec"
+            if renders_as_array(ndt)
                 && let [(_, element)] = generics
             {
-                let element =
-                    datatype_to_swift(swift, format, types, element, generic_scope.to_vec())?;
+                let element = datatype_to_swift(swift, types, element, generic_scope.to_vec())?;
                 return Ok(format!("[{element}]"));
             }
 
@@ -2188,9 +2493,7 @@ fn reference_to_swift(
             } else {
                 let generics = generics
                     .iter()
-                    .map(|(_, t)| {
-                        datatype_to_swift(swift, format, types, t, generic_scope.to_vec())
-                    })
+                    .map(|(_, t)| datatype_to_swift(swift, types, t, generic_scope.to_vec()))
                     .collect::<std::result::Result<Vec<_>, _>>()?
                     .join(", ");
                 Ok(format!("{}<{}>", name, generics))
@@ -2204,12 +2507,12 @@ fn reference_to_swift(
 
 /// Convert generic types to Swift.
 fn generic_to_swift(
-    g: &specta::datatype::GenericReference,
+    g: &specta::datatype::Generic,
     generic_scope: &[Generic],
 ) -> Result<String, Error> {
     generic_scope
         .iter()
-        .find_map(|generic| (generic.reference() == *g).then(|| generic.name().to_string()))
+        .find_map(|generic| (generic == g).then(|| generic.name().to_string()))
         .ok_or_else(|| Error::GenericConstraint(format!("Unresolved generic reference: {g:?}")))
 }
 
@@ -2217,12 +2520,23 @@ fn generic_to_swift(
 /// format `specta-serde` baked into the enum's shape.
 fn generate_enum_codable_impl(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
+    if is_untagged(e) {
+        return generate_untagged_enum_codable(
+            swift,
+            types,
+            e,
+            generic_scope,
+            enum_name,
+            attributes,
+        );
+    }
+
     // Internal and adjacent tagging name the variant in a tag field; external
     // tagging uses the variant name as the sole object key instead.
     let tags = e
@@ -2252,28 +2566,36 @@ fn generate_enum_codable_impl(
         None => {
             return generate_external_enum_codable(
                 swift,
-                format,
                 types,
                 e,
                 generic_scope,
                 enum_name,
+                attributes,
             );
         }
     };
 
-    generate_tagged_enum_codable(swift, format, types, e, generic_scope, enum_name, tag_key)
+    generate_tagged_enum_codable(
+        swift,
+        types,
+        e,
+        generic_scope,
+        enum_name,
+        tag_key,
+        attributes,
+    )
 }
 
 /// Generate the `Codable` conformance for an internally or adjacently tagged
 /// enum, whose variants all share a discriminant field.
 fn generate_tagged_enum_codable(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
     tag_key: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -2281,11 +2603,7 @@ fn generate_tagged_enum_codable(
     // reference to one has to pass them through.
     let wrapper_arguments = generic_arguments(&generic_scope);
 
-    result.push_str(&format!(
-        "\n// MARK: - {} Codable Implementation\n",
-        enum_name
-    ));
-    result.push_str(&format!("extension {}: Codable {{\n", enum_name));
+    result.push_str(&codable_extension_header(enum_name, attributes));
 
     // Wire keys are looked up by their serde name, so a dynamic key type avoids
     // synthesising a `CodingKeys` case per field (and the collisions between
@@ -2299,6 +2617,7 @@ fn generate_tagged_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate init(from decoder:)
+    result.push_str(attributes.silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     result.push_str("        let container = try decoder.container(keyedBy: CodingKeys.self)\n");
     result.push_str(&format!(
@@ -2353,7 +2672,7 @@ fn generate_tagged_enum_codable(
                 )));
             }
 
-            let field_type = datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
+            let field_type = datatype_to_swift(swift, types, ty, generic_scope.clone())?;
             let swift_field_name = swift.naming.convert_field(field_name);
             // Appending to a backticked identifier (`` `default`Value ``) does
             // not parse, so build the binding from the raw name.
@@ -2423,6 +2742,7 @@ fn generate_tagged_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate encode(to encoder:)
+    result.push_str(attributes.silence);
     result.push_str("    public func encode(to encoder: Encoder) throws {\n");
     result.push_str("        var container = encoder.container(keyedBy: CodingKeys.self)\n");
     result.push_str("        switch self {\n");
@@ -2524,11 +2844,11 @@ fn generate_tagged_enum_codable(
 /// Generate custom Codable implementation for externally tagged enums.
 fn generate_external_enum_codable(
     swift: &Swift,
-    format: Option<&dyn Format>,
     types: &Types,
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -2536,11 +2856,7 @@ fn generate_external_enum_codable(
     // reference to one has to pass them through.
     let wrapper_arguments = generic_arguments(&generic_scope);
 
-    result.push_str(&format!(
-        "\n// MARK: - {} Codable Implementation\n",
-        enum_name
-    ));
-    result.push_str(&format!("extension {}: Codable {{\n", enum_name));
+    result.push_str(&codable_extension_header(enum_name, attributes));
 
     // Generate CodingKeys enum
     result.push_str("    private enum CodingKeys: String, CodingKey {\n");
@@ -2575,11 +2891,12 @@ fn generate_external_enum_codable(
     let unit_variants: Vec<&str> = e
         .variants
         .iter()
-        .filter(|(name, variant)| !variant.skip && is_external_unit_variant(name, variant))
+        .filter(|(_, variant)| !variant.skip && is_external_unit_variant(variant))
         .map(|(name, _)| name.as_ref())
         .collect();
 
     // Generate init(from decoder:)
+    result.push_str(attributes.silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     if !unit_variants.is_empty() {
         result.push_str(
@@ -2650,7 +2967,7 @@ fn generate_external_enum_codable(
 
         // serde writes an externally tagged tuple variant as a JSON array under
         // the variant key, so decode it from an unkeyed container.
-        if let Some(elements) = tuple_payload_elements(original_variant_name, variant) {
+        if let Some(elements) = tuple_payload_elements(e, original_variant_name, variant) {
             result.push_str(&format!("        case .{}:\n", swift_case_name));
             result.push_str(&format!(
                 "            var nested = try container.nestedUnkeyedContainer(forKey: .{})\n",
@@ -2658,8 +2975,7 @@ fn generate_external_enum_codable(
             ));
             let mut bindings = Vec::new();
             for (index, ty) in elements.iter().enumerate() {
-                let element_ty =
-                    datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
+                let element_ty = datatype_to_swift(swift, types, ty, generic_scope.clone())?;
                 let binding = format!("value{index}");
                 result.push_str(&format!(
                     "            let {binding} = try nested.decode({element_ty}.self)\n"
@@ -2680,26 +2996,13 @@ fn generate_external_enum_codable(
                 result.push_str(&format!("            self = .{}\n", swift_case_name));
             }
             specta::datatype::Fields::Unnamed(fields) => {
-                if fields.fields.is_empty()
-                    || fields.fields.len() == 1
-                        && fields.fields[0]
-                            .ty
-                            .as_ref()
-                            .is_some_and(|ty| is_unit_payload(original_variant_name, ty))
-                {
+                if fields.fields.is_empty() || is_unit_like_newtype(fields) {
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str(&format!("            self = .{}\n", swift_case_name));
-                } else if fields.fields.len() == 1 {
-                    let payload_ty = datatype_to_swift(
-                        swift,
-                        format,
-                        types,
-                        fields.fields[0]
-                            .ty
-                            .as_ref()
-                            .expect("enum variant field should have a type"),
-                        generic_scope.clone(),
-                    )?;
+                } else if let [field] = fields.fields.as_slice()
+                    && let Some(ty) = field.ty.as_ref()
+                {
+                    let payload_ty = datatype_to_swift(swift, types, ty, generic_scope.clone())?;
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str(&format!(
                         "            let data = try container.decode({}.self, forKey: .{})\n",
@@ -2719,9 +3022,8 @@ fn generate_external_enum_codable(
                 }
             }
             specta::datatype::Fields::Named(_) => {
-                if should_emit_variant_wrapper(original_variant_name, variant) {
-                    let pascal_variant_name = to_pascal_case(original_variant_name.as_ref());
-                    let struct_name = format!("{}{}Data", enum_name, pascal_variant_name);
+                if should_emit_variant_wrapper(e, original_variant_name, variant) {
+                    let struct_name = variant_wrapper_name(enum_name, original_variant_name);
 
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str(&format!(
@@ -2730,16 +3032,15 @@ fn generate_external_enum_codable(
                     ));
                     result.push_str(&format!("            self = .{}(data)\n", swift_case_name));
                 } else {
-                    let payload = serde_variant_payload(original_variant_name, variant)
+                    let payload = serde_variant_payload(e, original_variant_name, variant)
                         .expect("serde payload variants should contain a payload");
 
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
-                    if is_unit_payload(original_variant_name, payload) {
+                    if is_unit_payload(payload) {
                         result.push_str(&format!("            self = .{}\n", swift_case_name));
                     } else {
                         let payload_ty = enum_payload_to_swift_type(
                             swift,
-                            format,
                             types,
                             original_variant_name,
                             payload,
@@ -2761,6 +3062,7 @@ fn generate_external_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate encode(to encoder:)
+    result.push_str(attributes.silence);
     result.push_str("    public func encode(to encoder: Encoder) throws {\n");
     result.push_str("        switch self {\n");
 
@@ -2774,7 +3076,7 @@ fn generate_external_enum_codable(
             .convert_enum_case(original_variant_name.as_ref());
 
         // A tuple variant is written as a JSON array under the variant key.
-        if let Some(elements) = tuple_payload_elements(original_variant_name, variant) {
+        if let Some(elements) = tuple_payload_elements(e, original_variant_name, variant) {
             let bindings = (0..elements.len())
                 .map(|index| format!("value{index}"))
                 .collect::<Vec<_>>();
@@ -2810,12 +3112,7 @@ fn generate_external_enum_codable(
                 ));
             }
             specta::datatype::Fields::Unnamed(fields) => {
-                if fields.fields.len() == 1
-                    && fields.fields[0]
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| is_unit_payload(original_variant_name, ty))
-                {
+                if is_unit_like_newtype(fields) {
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str("            var container = encoder.singleValueContainer()\n");
                     result.push_str(&format!(
@@ -2846,7 +3143,7 @@ fn generate_external_enum_codable(
                 );
             }
             specta::datatype::Fields::Named(_) => {
-                if should_emit_variant_wrapper(original_variant_name, variant) {
+                if should_emit_variant_wrapper(e, original_variant_name, variant) {
                     result.push_str(&format!("        case .{}(let data):\n", swift_case_name));
                     result.push_str(
                         "            var container = encoder.container(keyedBy: CodingKeys.self)\n",
@@ -2856,10 +3153,10 @@ fn generate_external_enum_codable(
                         swift_case_name
                     ));
                 } else {
-                    let payload = serde_variant_payload(original_variant_name, variant)
+                    let payload = serde_variant_payload(e, original_variant_name, variant)
                         .expect("serde payload variants should contain a payload");
 
-                    if is_unit_payload(original_variant_name, payload) {
+                    if is_unit_payload(payload) {
                         result.push_str(&format!("        case .{}:\n", swift_case_name));
                         result.push_str(
                             "            var container = encoder.singleValueContainer()\n",
@@ -2904,5 +3201,109 @@ fn generate_external_enum_codable(
     result.push_str("    }\n");
     result.push_str("}\n");
 
+    Ok(result)
+}
+
+/// Generate the `Codable` conformance for a `#[serde(untagged)]` enum.
+///
+/// serde writes each variant's bare payload and decodes by trying the variants
+/// in declaration order, keeping the first that matches. A unit variant is
+/// `null`, a tuple variant an array of exactly its elements, and a struct
+/// variant the object of its `…Data` wrapper struct.
+fn generate_untagged_enum_codable(
+    swift: &Swift,
+    types: &Types,
+    e: &Enum,
+    generic_scope: Vec<Generic>,
+    enum_name: &str,
+    attributes: CodecAttributes<'_>,
+) -> Result<String, Error> {
+    let wrapper_arguments = generic_arguments(&generic_scope);
+    let mut decode = String::new();
+    let mut encode = String::new();
+
+    for (variant_name, variant) in e.variants.iter().filter(|(_, variant)| !variant.skip) {
+        let case = swift.naming.convert_enum_case(variant_name);
+        match untagged_payload(e, variant_name, variant)? {
+            UntaggedPayload::Null => {
+                decode.push_str(&format!(
+                    "        if let container = try? decoder.singleValueContainer(), container.decodeNil() {{\n            self = .{case}\n            return\n        }}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}:\n            var container = encoder.singleValueContainer()\n            try container.encodeNil()\n"
+                ));
+            }
+            UntaggedPayload::Value(ty) => {
+                let ty =
+                    enum_payload_to_swift_type(swift, types, variant_name, ty, &generic_scope)?;
+                decode.push_str(&format!(
+                    "        do {{\n            self = .{case}(try decoder.singleValueContainer().decode({ty}.self))\n            return\n        }} catch {{}}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}(let value):\n            var container = encoder.singleValueContainer()\n            try container.encode(value)\n"
+                ));
+            }
+            UntaggedPayload::Sequence(elements) if elements.is_empty() => {
+                decode.push_str(&format!(
+                    "        if let container = try? decoder.unkeyedContainer(), container.isAtEnd {{\n            self = .{case}\n            return\n        }}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}:\n            _ = encoder.unkeyedContainer()\n"
+                ));
+            }
+            UntaggedPayload::Sequence(elements) => {
+                let bindings = (0..elements.len())
+                    .map(|index| format!("value{index}"))
+                    .collect::<Vec<_>>();
+                decode.push_str(
+                    "        do {\n            var container = try decoder.unkeyedContainer()\n",
+                );
+                for (binding, ty) in bindings.iter().zip(&elements) {
+                    let ty = datatype_to_swift(swift, types, ty, generic_scope.clone())?;
+                    decode.push_str(&format!(
+                        "            let {binding} = try container.decode({ty}.self)\n"
+                    ));
+                }
+                decode.push_str(&format!(
+                    "            if container.isAtEnd {{\n                self = .{case}({})\n                return\n            }}\n        }} catch {{}}\n",
+                    bindings.join(", ")
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}({}):\n            var container = encoder.unkeyedContainer()\n",
+                    bindings
+                        .iter()
+                        .map(|binding| format!("let {binding}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                for binding in &bindings {
+                    encode.push_str(&format!("            try container.encode({binding})\n"));
+                }
+            }
+            UntaggedPayload::Object => {
+                let struct_name = variant_wrapper_name(enum_name, variant_name);
+                decode.push_str(&format!(
+                    "        do {{\n            self = .{case}(try {struct_name}{wrapper_arguments}(from: decoder))\n            return\n        }} catch {{}}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}(let data):\n            try data.encode(to: encoder)\n"
+                ));
+            }
+        }
+    }
+
+    let mut result = codable_extension_header(enum_name, attributes);
+    result.push_str(attributes.silence);
+    result.push_str("    public init(from decoder: Decoder) throws {\n");
+    result.push_str(&decode);
+    result.push_str(&format!(
+        "        throw DecodingError.dataCorrupted(DecodingError.Context(codingPath: decoder.codingPath, debugDescription: \"Data did not match any variant of untagged enum {enum_name}\"))\n"
+    ));
+    result.push_str("    }\n\n");
+    result.push_str(attributes.silence);
+    result
+        .push_str("    public func encode(to encoder: Encoder) throws {\n        switch self {\n");
+    result.push_str(&encode);
+    result.push_str("        }\n    }\n}\n");
     Ok(result)
 }

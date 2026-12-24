@@ -1,24 +1,14 @@
 ## Usage
 
-Add the [`specta`](https://docs.rs/specta) crate along with any Specta language exporter crate:
+Use Rust `1.100.1` or newer with the `cargo-upgrade` registry configured. Add the core and the Serde formatter, then select TypeScript, Zod, or both.
 
-```bash
-# Core Specta library
-cargo add specta
-
-# Language exporters (choose one or more)
-cargo add specta_typescript  # TypeScript (stable)
-cargo add specta_swift       # Swift (stable)
-cargo add specta_rust        # Rust (experimental)
-cargo add specta_openapi     # OpenAPI 3.1 schemas by default, 3.0 opt-in (JSON or YAML)
-cargo add specta_java        # Java 17 (experimental)
-cargo add specta_go           # Go (experimental)
-cargo add specta-python      # Python 3.13 type hints (experimental)
-cargo add specta_kotlin       # Kotlin (experimental)
-cargo add specta_jsonschema   # JSON Schema (experimental)
-cargo add specta_zod          # Zod schemas (experimental)
-cargo add specta-valibot      # Valibot schemas (experimental)
-cargo add specta-csharp       # C# (experimental)
+```toml
+[dependencies]
+specta = { version = "2.0.1-rc.1", registry = "cargo-upgrade", features = ["derive"] }
+specta-serde = { version = "0.1.0", registry = "cargo-upgrade" }
+specta-typescript = { version = "0.1.0", registry = "cargo-upgrade" }
+specta-zod = { version = "0.1.0", registry = "cargo-upgrade" }
+serde = { version = "1", features = ["derive"] }
 ```
 
-Then you can use Specta like following:
+The other exporters are workspace packages. Run the Effect and multi-language examples from the repository with `cargo run -p example-readme --bin effect` and `cargo run -p example-readme --bin multi_language`.

@@ -1,14 +1,15 @@
 [package]
 name = "example-basic-ts"
 version = "0.0.0"
-edition = { workspace = true }
+edition.workspace = true
 publish = false
-rust-version = { workspace = true }
+rust-version.workspace = true
 
 [dependencies]
-specta = { path = "../../specta", features = ["derive"] , version = "2.0.0-rc.27" }
-specta-typescript = { path = "../../specta-typescript" , version = "0.0.14" }
-specta-serde = { path = "../../specta-serde" , version = "0.0.14" }
+specta = { path = "../../specta", features = ["derive"] }
+specta-typescript = { path = "../../specta-typescript" }
+specta-serde = { path = "../../specta-serde" }
 serde = { version = "1", features = ["derive"] }
-serde_with = { workspace = true }
-serde_repr = { workspace = true }
+
+[lints]
+workspace = true

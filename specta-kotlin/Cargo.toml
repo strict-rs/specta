@@ -1,16 +1,17 @@
 [package]
 name = "specta-kotlin"
+publish.workspace = true
 description = "Export your Rust types to Kotlin"
-version = "0.0.5"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = { workspace = true }
-license = "MIT"
-repository = { workspace = true }
+version = "0.0.7"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-kotlin/latest/specta-kotlin"
 keywords = ["async", "specta", "rspc", "kotlin", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
-rust-version = { workspace = true }
+readme.workspace = true
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -20,8 +21,9 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta = { workspace = true }
+unicode-ident.workspace = true
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive"] }
-specta-serde = { version = "=0.0.14", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive"] }
+specta-serde.workspace = true

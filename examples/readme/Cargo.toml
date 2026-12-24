@@ -1,0 +1,17 @@
+[package]
+name = "example-readme"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+
+[dependencies]
+specta = { path = "../../specta", features = ["derive", "collect"] }
+specta-serde = { path = "../../specta-serde" }
+specta-typescript = { path = "../../specta-typescript" }
+specta-swift = { path = "../../specta-swift" }
+specta-effect = { path = "../../specta-effect" }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

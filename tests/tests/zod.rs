@@ -305,9 +305,13 @@ fn zod_define_map_key_uses_a_valid_typescript_property_key() {
         out.contains("values: Partial<{ [key in string]: string }>"),
         "unexpected export: {out}"
     );
-    assert!(out.contains("values: z.record(z.string(), z.string())"));
+    assert!(out.contains(
+        r"values: z.record(z.string(), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
+    ));
     assert!(out.contains("named: Partial<{ [key in string]: string }>"));
-    assert!(out.contains("named: z.record(z.string(), z.string())"));
+    assert!(out.contains(
+        r"named: z.record(z.string(), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
+    ));
     assert!(!out.contains("[key in unknown]"));
 }
 
@@ -560,10 +564,12 @@ fn zod_layout_duplicate_typenames() {
 #[test]
 fn zod_module_prefixed_duplicate_checks_use_rendered_names() {
     fn add_type(types: &mut Types, name: &'static str, module_path: &'static str) {
-        NamedDataType::new(name, types, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new(name);
             ndt.module_path = module_path.into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            types.declare(ndt)
+        };
     }
 
     let mut distinct = Types::default();
@@ -577,14 +583,18 @@ fn zod_module_prefixed_duplicate_checks_use_rendered_names() {
     assert!(out.contains("export type foo_Bar = string"));
 
     let mut references = Types::default();
-    let root = NamedDataType::new("RootReference", &mut references, |_, ndt| {
+    let root = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut references, |_, ndt| {
+        references.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Reference(root.reference(vec![])));
-    });
+        references.declare(ndt)
+    };
     let references = Zod::default()
         .layout(Layout::ModulePrefixedName)
         .export(&references, specta_serde::Format)
@@ -600,6 +610,27 @@ fn zod_module_prefixed_duplicate_checks_use_rendered_names() {
         .export(&colliding, specta_serde::Format)
         .unwrap_err();
     assert!(err.to_string().contains("Detected multiple types"));
+}
+
+#[test]
+fn zod_module_prefixed_names_strip_raw_identifier_prefixes() {
+    let mut types = Types::default();
+    let mut ndt = NamedDataType::new("Thing");
+    ndt.module_path = "foo::r#type".into();
+    ndt.ty = Some(Primitive::str.into());
+    types.declare(ndt);
+
+    let out = Zod::default()
+        .layout(Layout::ModulePrefixedName)
+        .export(&types, specta_serde::Format)
+        .expect("a raw-identifier module must produce a valid name");
+
+    assert!(
+        out.contains("export type foo_type_Thing = string;"),
+        "{out}"
+    );
+    assert!(out.contains("foo_type_ThingSchema"), "{out}");
+    assert!(!out.contains("r#"), "{out}");
 }
 
 #[test]
@@ -637,10 +668,12 @@ fn zod_layout_namespaces() {
 #[test]
 fn zod_layout_namespaces_reexports_root_schema() {
     let mut types = Types::default();
-    NamedDataType::new("Root", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Root");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Zod::default()
         .layout(Layout::Namespaces)
@@ -681,14 +714,18 @@ fn zod_layout_files_sanitises_the_zod_prelude_binding() {
     let temp = temp_dir();
     let path = temp.path().join("zod-prelude-binding");
     let mut types = Types::default();
-    let z_type = NamedDataType::new("PreludeCollision", &mut types, |_, ndt| {
+    let z_type = {
+        let mut ndt = NamedDataType::new("PreludeCollision");
         ndt.module_path = "z".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesZ", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesZ");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(z_type.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
     Zod::default()
         .layout(Layout::Files)
         .export_to(&path, &types, specta_serde::Format)
@@ -706,14 +743,18 @@ fn zod_layout_files_qualifies_root_types_from_modules() {
     let temp = temp_dir();
     let path = temp.path().join("zod-root-reference");
     let mut types = Types::default();
-    let root = NamedDataType::new("RootReference", &mut types, |_, ndt| {
+    let root = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(root.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Zod::default()
         .layout(Layout::Files)
@@ -731,18 +772,24 @@ fn zod_layout_files_preserves_a_top_level_index_module() {
     let temp = temp_dir();
     let path = temp.path().join("zod-index-module");
     let mut types = Types::default();
-    let index_type = NamedDataType::new("IndexType", &mut types, |_, ndt| {
+    let index_type = {
+        let mut ndt = NamedDataType::new("IndexType");
         ndt.module_path = "index".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesIndex");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
-    });
-    NamedDataType::new("ChildUsesIndex", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("ChildUsesIndex");
         ndt.module_path = "index::child".into();
         ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Zod::default()
         .layout(Layout::Files)
@@ -765,14 +812,18 @@ fn zod_layout_files_imports_parent_module_files() {
     let temp = temp_dir();
     let path = temp.path().join("zod-parent-reference");
     let mut types = Types::default();
-    let parent = NamedDataType::new("ParentReference", &mut types, |_, ndt| {
+    let parent = {
+        let mut ndt = NamedDataType::new("ParentReference");
         ndt.module_path = "parent".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesParent", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesParent");
         ndt.module_path = "parent::child".into();
         ndt.ty = Some(DataType::Reference(parent.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Zod::default()
         .layout(Layout::Files)
@@ -802,10 +853,12 @@ fn zod_layout_files_empty_export_allows_a_missing_directory() {
 #[test]
 fn zod_layout_namespaces_rejects_module_type_collisions() {
     let mut types = Types::default().register::<Testing>();
-    NamedDataType::new("test", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("test");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Zod::default()
         .layout(Layout::Namespaces)
@@ -817,14 +870,18 @@ fn zod_layout_namespaces_rejects_module_type_collisions() {
 #[test]
 fn zod_layout_namespaces_rejects_nested_schema_module_collisions() {
     let mut types = Types::default();
-    NamedDataType::new("Foo", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Foo");
         ndt.module_path = "outer".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Nested", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Nested");
         ndt.module_path = "outer::FooSchema".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Zod::default()
         .layout(Layout::Namespaces)
@@ -1021,7 +1078,7 @@ fn zod_inline_recursive_generics_keep_schema_arguments() {
     let mut types = Types::default();
     let holder = ConcreteHolder::definition(&mut types);
     let ty = types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "GenericNode")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("generic node definition should be registered");
@@ -1072,20 +1129,24 @@ fn zod_map_key_validation_ignores_skipped_variants() {
 #[test]
 fn zod_reserved_type_name_errors() {
     let mut types = Types::default();
-    NamedDataType::new("class", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("class");
         ndt.ty = Some(DataType::Primitive(Primitive::i8));
-    });
+        types.declare(ndt)
+    };
     let err = Zod::default()
         .export(&types, specta_serde::Format)
         .unwrap_err();
     assert!(err.to_string().contains("reserved keyword"));
 
     let mut types = Types::default();
-    NamedDataType::new("GenericZ", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("GenericZ");
         let generic = specta::datatype::GenericDefinition::new("z".into(), None);
         ndt.generics = Cow::Owned(vec![generic.clone()]);
         ndt.ty = Some(DataType::Generic(generic.reference()));
-    });
+        types.declare(ndt)
+    };
     let err = Zod::default()
         .export(&types, specta_serde::Format)
         .unwrap_err();
@@ -1146,14 +1207,52 @@ struct ZodWireTypes {
 #[test]
 fn zod_char_and_json_map_key_wire_schemas() {
     let rendered = export_for::<ZodWireTypes>().unwrap();
-    assert!(rendered.contains("[...value].length === 1"));
     assert!(rendered.contains(
-        r"z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string())"
+        r"character: z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))"
     ));
-    assert!(rendered.contains(r#"z.partialRecord(z.enum(["true", "false"]), z.string())"#));
     assert!(rendered.contains(
-        r#"z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string())"#
+        r"z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
     ));
+    assert!(rendered.contains(
+        r#"z.partialRecord(z.enum(["true", "false"]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"#
+    ));
+    assert!(rendered.contains(
+        r#"z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"#
+    ));
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct ZodStringSurrogates {
+    text: String,
+    character: char,
+    keys: HashMap<String, String>,
+}
+
+#[test]
+fn zod_strings_reject_lone_surrogates() {
+    // A Rust `String` is always valid UTF-8 and a `char` is always one Unicode
+    // scalar value, so neither can hold a lone UTF-16 surrogate. JavaScript
+    // strings can, so the schemas must reject one; Valibot and Effect already
+    // do.
+    let rendered = export_for::<ZodStringSurrogates>().unwrap();
+    let reject = r"!/[\uD800-\uDFFF]/u.test(value)";
+    assert!(
+        rendered.contains(&format!("text: z.string().refine((value) => {reject})")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "character: z.string().refine((value) => [...value].length === 1 && {reject})"
+        )),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "keys: z.record(z.string().refine((value) => {reject}), z.string().refine((value) => {reject}))"
+        )),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1345,7 +1444,9 @@ fn zod_datatype_generics_comments_and_escaping() {
         "export function ZodGenericDefaultsSchema<T extends z.ZodType, U extends z.ZodType>(T: T, U: U): z.ZodType<ZodGenericDefaults<z.output<T>, z.output<U>>>;"
     ));
     assert!(rendered.contains("z.array(z.number().nullable())"));
-    assert!(rendered.contains("z.record(z.string(), z.int().min(0).max(65535))"));
+    assert!(rendered.contains(
+        r"z.record(z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)), z.int().min(0).max(65535))"
+    ));
     assert!(rendered.contains("z.lazy(() => ZLaterReferenceSchema)"));
     assert!(rendered.contains("ZodFlattenOuterSchema"));
     assert!(rendered.contains(".and("));
@@ -1384,7 +1485,7 @@ fn zod_framework_export_formats_generic_named_datatypes() {
         .framework_runtime(|exporter| {
             let generic_defaults = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "ZodGenericDefaults");
             Ok(Cow::Owned(exporter.export(generic_defaults, "")?))
         })
@@ -1490,7 +1591,7 @@ fn zod_files_framework_runtime_deduplicates_body_imports() {
     }
 
     let mut types = Types::default().register::<FrameworkRoot>();
-    types.iter_mut(|ndt| {
+    types.for_each_named_mut(|ndt| {
         if ndt.name == "FrameworkRoot" {
             ndt.module_path = Cow::Borrowed("");
         }
@@ -1531,4 +1632,48 @@ fn zod_nested_errors_include_the_field_path() {
         err.contains("StructWithBigInt.a"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn files_layout_refuses_to_delete_an_existing_regular_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("bindings");
+    std::fs::write(&path, "hand-written file").unwrap();
+
+    let error = Zod::default()
+        .layout(Layout::Files)
+        .export_to(&path, &Types::default(), specta_serde::Format)
+        .expect_err("a files layout must not replace a regular file");
+
+    assert!(error.to_string().contains("Refusing to delete it"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hand-written file");
+}
+
+/// A `HashMap<String, _>` key is an *inline* named reference: `std::string::String`
+/// carries no definition, so `Layout::Files` never generates `std/string.ts`.
+/// Rendering the key through `map_key_datatype` must not treat that inline
+/// reference as an import dependency or the module gets a dangling import.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct StringKeyedMap {
+    values: HashMap<String, String>,
+}
+
+#[test]
+fn zod_layout_files_string_keyed_map_has_no_dangling_import() {
+    let temp = temp_dir();
+    let path = temp.path().join("zod-string-key-map");
+    let types = Types::default().register::<StringKeyedMap>();
+
+    Zod::default()
+        .layout(Layout::Files)
+        .export_to(&path, &types, specta_serde::Format)
+        .unwrap();
+
+    let output = crate::fs_to_string(&path).unwrap();
+    assert!(
+        !output.contains("std$string") && !output.contains("./std/string"),
+        "inline string key must not produce an import: {output}"
+    );
+    assert!(output.contains("z.record(z.string()"), "{output}");
 }

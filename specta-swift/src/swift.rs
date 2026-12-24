@@ -1,6 +1,6 @@
 //! Swift language exporter configuration and main export functionality.
 
-use std::{borrow::Cow, fmt, path::Path};
+use std::{borrow::Cow, collections::HashMap, fmt, path::Path};
 
 use specta::{
     Format, Types,
@@ -9,6 +9,7 @@ use specta::{
 
 use crate::Error;
 use crate::primitives::{export_type, is_duration_struct, needs_json_value};
+use crate::recursion::Recursion;
 
 /// Swift language exporter.
 #[derive(Clone)]
@@ -218,8 +219,15 @@ impl Swift {
     /// Export types to a Swift string.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?.into_owned();
+        // The graph is formatted once here; rendering must not apply the
+        // formatter a second time.
+        let formatted_types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         let raw_types = &formatted_types;
+        let recursion = Recursion::new(raw_types);
+        validate_type_names(&exporter, raw_types, &recursion)?;
+        validate_member_names(&exporter, raw_types)?;
 
         let mut result = String::new();
 
@@ -250,13 +258,19 @@ impl Swift {
 
         // An `unknown` variant case carries an arbitrary JSON payload, so the
         // `JSONValue` type it refers to has to be injected once up front.
-        if needs_json_value(&exporter, Some(&format), raw_types) {
+        if needs_json_value(&exporter, raw_types) {
             result.push_str(&generate_json_value_helper(&exporter));
         }
 
+        // A struct that contains itself stores that property behind the
+        // `SpectaIndirect` property wrapper.
+        if recursion.needs_helper() {
+            result.push_str(INDIRECT_HELPER);
+        }
+
         // Export types
-        for ndt in raw_types.into_sorted_iter() {
-            let exported = export_type(&exporter, Some(&format), raw_types, ndt)?;
+        for ndt in raw_types.iter_sorted() {
+            let exported = export_type(&exporter, raw_types, ndt, &recursion)?;
             if !exported.is_empty() {
                 result.push_str(&exported);
                 result.push_str("\n\n");
@@ -279,10 +293,173 @@ impl Swift {
     }
 }
 
-fn format_types<'a>(types: &'a Types, format: &'a dyn Format) -> Result<Cow<'a, Types>, Error> {
-    format
-        .map_types(types)
-        .map_err(|err| Error::format("type graph formatter failed", err))
+/// Reject two exported Rust types that render as the same Swift declaration.
+///
+/// Swift has no module-level name space in this exporter's single-file output,
+/// so emitting both declarations produces uncompilable source. Detecting the
+/// collision before rendering gives the Rust type names and a useful error.
+fn validate_type_names(
+    exporter: &Swift,
+    types: &Types,
+    recursion: &Recursion,
+) -> Result<(), Error> {
+    let mut names = HashMap::<String, String>::new();
+    if recursion.needs_helper() {
+        names.insert(
+            "SpectaIndirect".into(),
+            "the generated SpectaIndirect helper".into(),
+        );
+    }
+
+    for ndt in types.iter_sorted() {
+        if !matches!(
+            ndt.ty,
+            Some(DataType::Struct(_) | DataType::Enum(_) | DataType::Tuple(_))
+        ) {
+            continue;
+        }
+
+        let name = exporter.naming.convert(&ndt.name);
+        let identity = if ndt.module_path.is_empty() {
+            ndt.name.to_string()
+        } else {
+            format!("{}::{}", ndt.module_path, ndt.name)
+        };
+
+        if !is_valid_swift_identifier(&name) {
+            return Err(Error::InvalidIdentifier(format!(
+                "type {identity:?} renders as Swift type name {name:?}"
+            )));
+        }
+
+        if let Some(first) = names.insert(name.clone(), identity.clone()) {
+            return Err(Error::DuplicateTypeName {
+                name,
+                first,
+                second: identity,
+            });
+        }
+
+        // A named-field variant is declared as a wrapper struct in the same
+        // file namespace, so its generated name has to be reserved too.
+        for (wrapper, variant) in crate::primitives::variant_wrapper_names(exporter, ndt) {
+            let wrapper_identity = format!("{identity}::{variant} (generated variant wrapper)");
+            if let Some(first) = names.insert(wrapper.clone(), wrapper_identity.clone()) {
+                return Err(Error::DuplicateTypeName {
+                    name: wrapper,
+                    first,
+                    second: wrapper_identity,
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether `name` is a plain Swift identifier.
+///
+/// A keyword wrapped in backticks is still a valid identifier; the backticks
+/// are part of the generated source but not the name.
+fn is_valid_swift_identifier(name: &str) -> bool {
+    let name = name
+        .strip_prefix('`')
+        .and_then(|name| name.strip_suffix('`'))
+        .unwrap_or(name);
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first == '_' || first.is_alphabetic())
+        && chars.all(|character| character == '_' || character.is_alphanumeric())
+}
+
+/// Reject two members of one type that render as the same Swift identifier.
+///
+/// A naming convention can collapse distinct wire names (`foo_bar` and
+/// `fooBar` both become `fooBar` under camelCase). Swift rejects the
+/// duplicate property or enum case, so report the collision rather than emit
+/// source that cannot compile.
+fn validate_member_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
+    for ndt in types.iter_sorted() {
+        let Some(ty) = &ndt.ty else {
+            continue;
+        };
+
+        match ty {
+            DataType::Struct(strct) => {
+                let Fields::Named(fields) = &strct.fields else {
+                    continue;
+                };
+                validate_members(
+                    fields
+                        .fields
+                        .iter()
+                        .filter(|(_, field)| field.ty.is_some())
+                        .map(|(name, _)| (exporter.naming.convert_field(name), name.as_ref())),
+                    &ndt.name,
+                )?;
+            }
+            DataType::Enum(enm) => {
+                validate_members(
+                    enm.variants
+                        .iter()
+                        .filter(|(_, variant)| !variant.skip)
+                        .map(|(name, _)| (exporter.naming.convert_enum_case(name), name.as_ref())),
+                    &ndt.name,
+                )?;
+
+                // A named-field variant becomes a wrapper struct whose fields
+                // are properties of their own, so they need the same checks.
+                // `wrapper_fields` returns the fields the wrapper actually
+                // declares: a serde-lowered external variant keeps its payload
+                // in a nested struct, not in the variant's own field list.
+                for (variant_name, variant) in &enm.variants {
+                    if variant.skip {
+                        continue;
+                    }
+                    let Some(fields) =
+                        crate::primitives::wrapper_fields(enm, variant_name, variant)
+                    else {
+                        continue;
+                    };
+                    validate_members(
+                        fields
+                            .into_iter()
+                            .filter(|(_, field)| field.ty.is_some())
+                            .map(|(name, _)| (exporter.naming.convert_field(name), name)),
+                        &format!("{}::{variant_name}", ndt.name),
+                    )?;
+                }
+            }
+            _ => continue,
+        }
+    }
+
+    Ok(())
+}
+
+/// Validate the Swift identifiers a set of members renders as.
+fn validate_members<'a>(
+    members: impl Iterator<Item = (String, &'a str)>,
+    owner: &str,
+) -> Result<(), Error> {
+    let mut seen = HashMap::<String, String>::new();
+    for (swift_name, wire_name) in members {
+        if !is_valid_swift_identifier(&swift_name) {
+            return Err(Error::InvalidIdentifier(format!(
+                "member {wire_name:?} of {owner:?} renders as Swift identifier {swift_name:?}"
+            )));
+        }
+        if let Some(first) = seen.insert(swift_name.clone(), wire_name.to_string()) {
+            return Err(Error::DuplicateMemberName {
+                type_name: owner.to_string(),
+                name: swift_name,
+                first,
+                second: wire_name.to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 impl NamingConvention {
@@ -470,7 +647,7 @@ const SWIFT_KEYWORDS: &[&str] = &[
 
 /// Wrap a generated identifier in backticks when it collides with a Swift
 /// keyword, which would otherwise be a syntax error.
-fn escape_swift_keyword(name: &str) -> String {
+pub(crate) fn escape_swift_keyword(name: &str) -> String {
     if SWIFT_KEYWORDS.contains(&name) {
         format!("`{name}`")
     } else {
@@ -480,7 +657,7 @@ fn escape_swift_keyword(name: &str) -> String {
 
 /// Check if the type collection contains any Duration types that need the helper
 fn needs_duration_helper(types: &Types) -> bool {
-    for ndt in types.into_sorted_iter() {
+    for ndt in types.iter_sorted() {
         if ndt.name == "Duration" {
             return true;
         }
@@ -571,6 +748,28 @@ public enum JSONValue: __PROTOCOLS__ {
         }
     }
 }
+
+"#;
+
+const INDIRECT_HELPER: &str = r#"// MARK: - SpectaIndirect Helper
+/// Stores a property out of line, so a struct can contain itself.
+@propertyWrapper
+public enum SpectaIndirect<Value> {
+    indirect case wrapped(Value)
+
+    public init(wrappedValue: Value) {
+        self = .wrapped(wrappedValue)
+    }
+
+    public var wrappedValue: Value {
+        get { switch self { case .wrapped(let value): value } }
+        set { self = .wrapped(newValue) }
+    }
+}
+
+extension SpectaIndirect: Sendable where Value: Sendable {}
+extension SpectaIndirect: Equatable where Value: Equatable {}
+extension SpectaIndirect: Hashable where Value: Hashable {}
 
 "#;
 

@@ -1,16 +1,17 @@
 [package]
 name = "specta-typescript"
+publish = ["cargo-upgrade"]
 description = "Export your Rust types to TypeScript"
-version = "0.0.14"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = { workspace = true }
-license = "MIT"
-repository = { workspace = true }
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-typescript/latest/specta-typescript"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
-rust-version = { workspace = true }
+readme.workspace = true
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -26,10 +27,10 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
-specta = { version = "=2.0.0-rc.27", path = "../specta" }
+specta = { workspace = true }
 serde = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
-specta = { version = "=2.0.0-rc.27", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../specta-serde" , version = "0.0.14" }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-serde = { path = "../specta-serde" }

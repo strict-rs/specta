@@ -46,7 +46,7 @@ Do not use this tree to bypass workspace policy. Every crate compiles under the 
 
 - Every crate should include at least one small test that demonstrates core behavior and one test that captures an important edge case or rejected input.
 - Put unit tests inside the same source file as the code they cover. Use integration tests when exercising public crate behavior, binary behavior, fixture-driven flows, or cross-module contracts.
-- Return the concrete native assertion failure from each test, such as `Result<(), strict_test_support::ComparisonFailure<PathBuf, PathBuf>>`, or compose heterogeneous failures in a test-owned `thiserror` enum. The `strict-test-support` `src/lib.rs` module docs own the vocabulary and fixture contracts; apply the root testing contract when retaining subjects, fixture owners, and batch outcomes. Add `strict-test-support.workspace = true` under `[dev-dependencies]` (it is declared once in the root `[workspace.dependencies]`). Keep other fixtures crate-local.
+- Return the concrete native assertion failure from each test, such as `Result<(), strict_test_support::ComparisonFailure<PathBuf, PathBuf>>`, or compose heterogeneous failures in a test-owned `thiserror` enum. The `strict-test-support` `src/lib.rs` module docs own the vocabulary and fixture contracts; apply the root testing contract when retaining subjects, fixture owners, and batch outcomes. Declare `strict-test-support` once in the root `[workspace.dependencies]`, then add `strict-test-support.workspace = true` under `[dev-dependencies]`. Keep other fixtures crate-local.
 - Prefer tiny hand-written fixtures. Large copied fixtures are acceptable only when the exact external shape matters; in that case, document where the fixture came from and why it is representative.
 - Expand tests before widening the public API or adding downstream callers.
 
@@ -56,5 +56,5 @@ Do not use this tree to bypass workspace policy. Every crate compiles under the 
 - Simplifying assumptions are either removed, made configurable, or documented as supported constraints.
 - Public functions have examples where examples would help users discover the API.
 - Error variants are actionable enough for callers and tests cover the important failure modes.
-- Dependencies are intentional, licensed under the workspace policy, declared in the root `[workspace.dependencies]`, and opted into by crates that use them.
+- Dependencies are intentional and licensed under the workspace policy.
 - README or root documentation is updated if the crate becomes a supported workspace surface.

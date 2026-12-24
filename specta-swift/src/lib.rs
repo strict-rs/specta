@@ -7,9 +7,9 @@
 //! Add `specta`, `specta-serde`, and `specta-swift` to your project:
 //!
 //! ```bash
-//! cargo add specta@2.0.0-rc.27 --features derive,collect
-//! cargo add specta-serde@0.0.14
-//! cargo add specta-swift@0.0.5
+//! cargo add specta@2.0.0-rc.29 --features derive,collect
+//! cargo add specta-serde@0.0.16
+//! cargo add specta-swift@0.0.7
 //! ```
 //!
 //! Next copy the following into your `main.rs` file:
@@ -48,6 +48,7 @@
 
 mod error;
 mod primitives;
+mod recursion;
 mod swift;
 
 pub use error::Error;

@@ -12,12 +12,6 @@ use specta::{
         Attributes, DataType, Deprecated, Field, Fields, Generic, NamedDataType, NamedReference,
         NamedReferenceType, OpaqueReference, Primitive, Reference,
     },
-    markers::{
-        ENUM_REPR_REWRITTEN_MARKER, SERDE_CONTAINER_CONTENT,
-        SERDE_CONTAINER_RENAME_ALL_DESERIALIZE, SERDE_CONTAINER_RENAME_ALL_SERIALIZE,
-        SERDE_CONTAINER_RENAME_DESERIALIZE, SERDE_CONTAINER_RENAME_SERIALIZE, SERDE_CONTAINER_TAG,
-        SERDE_CONTAINER_UNTAGGED,
-    },
 };
 
 use crate::Error;
@@ -193,10 +187,11 @@ impl Rust {
         ty: &DataType,
         format: impl Format,
     ) -> Result<String, Error> {
-        let formatted = format
-            .map_types(types)
+        let formatted = types
+            .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "<inline>", source))?;
-        let types = formatted.as_ref();
+        let types = &formatted;
+        // `ty` is not part of the graph, so `Types::format` did not see it.
         let ty = map_datatype(Some(&format), types, ty, "<inline>")?;
         render_datatype(self, None, types, &ty, "<inline>")
     }
@@ -219,22 +214,20 @@ impl Rust {
             return Err(Error::ExportRequiresExportTo(self.layout));
         }
 
-        let formatted = format
-            .map_types(types)
+        let formatted = types
+            .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
-        let types = formatted.as_ref();
+        let types = &formatted;
         validate_names(self, types)?;
 
         let mut out = render_header(self);
         match self.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => {
-                for ndt in types.into_sorted_iter() {
-                    render_named(&mut out, self, Some(&format), types, ndt, 0)?;
+                for ndt in types.iter_sorted() {
+                    render_named(&mut out, self, None, types, ndt, 0)?;
                 }
             }
-            Layout::Modules | Layout::Namespaces => {
-                render_modules(&mut out, self, Some(&format), types)?
-            }
+            Layout::Modules | Layout::Namespaces => render_modules(&mut out, self, None, types)?,
             Layout::Files => unreachable!("handled above"),
         }
         render_raw(&mut out, self);
@@ -256,12 +249,12 @@ impl Rust {
                 .map_err(|source| Error::io("write generated file", path, source));
         }
 
-        let formatted = format
-            .map_types(types)
+        let formatted = types
+            .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
-        let types = formatted.as_ref();
+        let types = &formatted;
         validate_names(self, types)?;
-        export_files(self, path, Some(&format), types)
+        export_files(self, path, None, types)
     }
 }
 
@@ -374,7 +367,7 @@ fn render_struct(
             for (index, field) in fields.fields.iter().enumerate() {
                 let Some(ty) = &field.ty else { continue };
                 render_docs(out, &field.docs, depth + 1);
-                render_deprecated(out, field.deprecated.as_ref(), depth + 1);
+                render_deprecated(out, field.deprecated.as_deref(), depth + 1);
                 let path = format!("{}.{index}", rust_path(ndt));
                 let ty = render_field_type(exporter, format, types, field, ty, &path)?;
                 line(out, depth + 1, &format!("pub {ty},"));
@@ -386,7 +379,14 @@ fn render_struct(
             for (field_name, field) in &fields.fields {
                 let Some(ty) = &field.ty else { continue };
                 render_docs(out, &field.docs, depth + 1);
-                render_deprecated(out, field.deprecated.as_ref(), depth + 1);
+                render_deprecated(out, field.deprecated.as_deref(), depth + 1);
+                render_serde_member(
+                    out,
+                    exporter,
+                    &field.attributes,
+                    SerdeMember::Field,
+                    depth + 1,
+                );
                 let ident = identifier(field_name, &format!("{}.{}", rust_path(ndt), field_name))?;
                 let ty = render_field_type(
                     exporter,
@@ -420,11 +420,20 @@ fn render_enum(
         let variant_path = format!("{}.{}", rust_path(ndt), variant_name);
         let variant_name = identifier(variant_name, &variant_path)?;
         render_docs(out, &variant.docs, depth + 1);
-        render_deprecated(out, variant.deprecated.as_ref(), depth + 1);
+        render_deprecated(out, variant.deprecated.as_deref(), depth + 1);
+        render_serde_member(
+            out,
+            exporter,
+            &variant.attributes,
+            SerdeMember::Variant,
+            depth + 1,
+        );
         match &variant.fields {
             Fields::Unit => line(out, depth + 1, &format!("{variant_name},")),
             Fields::Unnamed(fields)
-                if enm.attributes.contains_key(ENUM_REPR_REWRITTEN_MARKER)
+                if enm
+                    .attributes
+                    .contains_key("specta_serde:enum_repr_rewritten")
                     && is_singleton_unit_enum_field(fields) =>
             {
                 line(out, depth + 1, &format!("{variant_name},"));
@@ -434,7 +443,7 @@ fn render_enum(
                 for (index, field) in fields.fields.iter().enumerate() {
                     let Some(ty) = &field.ty else { continue };
                     render_docs(out, &field.docs, depth + 2);
-                    render_deprecated(out, field.deprecated.as_ref(), depth + 2);
+                    render_deprecated(out, field.deprecated.as_deref(), depth + 2);
                     let ty = render_field_type(
                         exporter,
                         format,
@@ -452,8 +461,15 @@ fn render_enum(
                 for (field_name, field) in &fields.fields {
                     let Some(ty) = &field.ty else { continue };
                     render_docs(out, &field.docs, depth + 2);
-                    render_deprecated(out, field.deprecated.as_ref(), depth + 2);
+                    render_deprecated(out, field.deprecated.as_deref(), depth + 2);
                     let path = format!("{variant_path}.{field_name}");
+                    render_serde_member(
+                        out,
+                        exporter,
+                        &field.attributes,
+                        SerdeMember::Field,
+                        depth + 2,
+                    );
                     let field_name = identifier(field_name, &path)?;
                     let ty = render_field_type(exporter, format, types, field, ty, &path)?;
                     line(out, depth + 2, &format!("{field_name}: {ty},"));
@@ -474,7 +490,8 @@ fn render_enum(
 /// singleton-literal form is collapsed straight back to a unit variant when
 /// rendering. Anything carrying a payload is a different shape once lowered.
 fn lowering_changed_the_wire(enm: &specta::datatype::Enum) -> bool {
-    enm.attributes.contains_key(ENUM_REPR_REWRITTEN_MARKER)
+    enm.attributes
+        .contains_key("specta_serde:enum_repr_rewritten")
         && !enm
             .variants
             .iter()
@@ -521,7 +538,7 @@ fn render_field_type(
 }
 
 fn is_direct_recursive_field(types: &Types, ty: &DataType, path: &str) -> bool {
-    let Some(owner) = types.into_sorted_iter().find(|ndt| {
+    let Some(owner) = types.iter_sorted().find(|ndt| {
         path.strip_prefix(&rust_path(ndt))
             .is_some_and(|rest| rest.starts_with('.'))
     }) else {
@@ -991,27 +1008,27 @@ fn render_serde_container(
         &mut args,
         attributes,
         "rename",
-        SERDE_CONTAINER_RENAME_SERIALIZE,
-        SERDE_CONTAINER_RENAME_DESERIALIZE,
+        "serde:container:rename_serialize",
+        "serde:container:rename_deserialize",
     );
     push_serde_rename(
         &mut args,
         attributes,
         "rename_all",
-        SERDE_CONTAINER_RENAME_ALL_SERIALIZE,
-        SERDE_CONTAINER_RENAME_ALL_DESERIALIZE,
+        "serde:container:rename_all_serialize",
+        "serde:container:rename_all_deserialize",
     );
     if attributes
-        .get_named_as::<bool>(SERDE_CONTAINER_UNTAGGED)
+        .get_as::<bool>("serde:container:untagged")
         .copied()
         .unwrap_or(false)
     {
         args.push("untagged".to_string());
     }
-    if let Some(tag) = attributes.get_named_as::<String>(SERDE_CONTAINER_TAG) {
+    if let Some(tag) = attributes.get_as::<String>("serde:container:tag") {
         args.push(format!("tag = {}", string_literal(tag)));
     }
-    if let Some(content) = attributes.get_named_as::<String>(SERDE_CONTAINER_CONTENT) {
+    if let Some(content) = attributes.get_as::<String>("serde:container:content") {
         args.push(format!("content = {}", string_literal(content)));
     }
 
@@ -1019,6 +1036,50 @@ fn render_serde_container(
         line(out, depth, &format!("#[serde({})]", args.join(", ")));
     }
     Ok(())
+}
+
+/// Which declaration a serde attribute is being rendered for.
+#[derive(Clone, Copy)]
+enum SerdeMember {
+    Field,
+    Variant,
+}
+
+/// Emit the serde rename a field or variant needs to keep the wire name it was
+/// declared with.
+///
+/// The Rust exporter renders the graph's Rust names as identifiers, but a
+/// field-level rename (or a variant rename) overrides the container rule and is
+/// not otherwise represented in the generated source. Without it the generated
+/// type serialises the identifier instead of the renamed key, which is a
+/// different wire contract.
+fn render_serde_member(
+    out: &mut String,
+    exporter: &Rust,
+    attributes: &Attributes,
+    member: SerdeMember,
+    depth: usize,
+) {
+    if !has_serde_derive(exporter) {
+        return;
+    }
+
+    let mut args = Vec::new();
+    let (serialize, deserialize) = match member {
+        SerdeMember::Field => (
+            "serde:field:rename_serialize",
+            "serde:field:rename_deserialize",
+        ),
+        SerdeMember::Variant => (
+            "serde:variant:rename_serialize",
+            "serde:variant:rename_deserialize",
+        ),
+    };
+    push_serde_rename(&mut args, attributes, "rename", serialize, deserialize);
+
+    if !args.is_empty() {
+        line(out, depth, &format!("#[serde({})]", args.join(", ")));
+    }
 }
 
 /// Render a container rename, collapsing the serialize/deserialize pair back
@@ -1030,8 +1091,8 @@ fn push_serde_rename(
     serialize_key: &str,
     deserialize_key: &str,
 ) {
-    let serialize = attributes.get_named_as::<String>(serialize_key);
-    let deserialize = attributes.get_named_as::<String>(deserialize_key);
+    let serialize = attributes.get_as::<String>(serialize_key);
+    let deserialize = attributes.get_as::<String>(deserialize_key);
     match (serialize, deserialize) {
         (Some(serialize), Some(deserialize)) if serialize == deserialize => {
             args.push(format!("{name} = {}", string_literal(serialize)));
@@ -1291,7 +1352,7 @@ fn reference_name(
 
 fn owner_module_depth(types: &Types, path: &str) -> Option<usize> {
     types
-        .into_sorted_iter()
+        .iter_sorted()
         .filter(|ndt| {
             let candidate = rust_path(ndt);
             path == candidate || path.starts_with(&format!("{candidate}."))
@@ -1302,7 +1363,7 @@ fn owner_module_depth(types: &Types, path: &str) -> Option<usize> {
 
 fn validate_names(exporter: &Rust, types: &Types) -> Result<(), Error> {
     let mut names = HashMap::new();
-    for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+    for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
         let name = exported_name(exporter, ndt)?;
         let scope = match exporter.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => String::new(),
@@ -1355,7 +1416,7 @@ fn validate_module_collisions(
 
 fn module_tree(types: &Types) -> Module<'_> {
     let mut root = Module::default();
-    for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+    for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
         let mut module = &mut root;
         for segment in module_segments(ndt) {
             module = module.children.entry(segment).or_default();
@@ -1582,16 +1643,24 @@ fn map_datatype(
     ty: &DataType,
     path: &str,
 ) -> Result<DataType, Error> {
-    let Some(format) = format else {
+    // A generic is substituted by its declaration, never formatted.
+    let Some(format) = format.filter(|_| !matches!(ty, DataType::Generic(_))) else {
         return Ok(ty.clone());
     };
-    let mapped = match format.map_type(types, ty) {
-        Ok(Cow::Borrowed(ty)) => ty.clone(),
-        Ok(Cow::Owned(ty)) => ty,
-        Err(source) if source.to_string().contains("Unresolved generic reference") => ty.clone(),
-        Err(source) => return Err(Error::format("datatype formatter failed", path, source)),
-    };
-    map_datatype_children(Some(format), types, mapped, path)
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
+    match format.map_type(types, ty) {
+        // A result that differs from its input owns its subtree, borrowed or
+        // owned; a result equal to it is unchanged and its children follow.
+        Ok(Cow::Owned(mapped)) if mapped != *ty => Ok(mapped),
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, ty) && *mapped != *ty => {
+            Ok(mapped.clone())
+        }
+        Ok(_) => map_datatype_children(Some(format), types, ty.clone(), path),
+        Err(source) => Err(Error::format("datatype formatter failed", path, source)),
+    }
 }
 
 fn map_datatype_children(

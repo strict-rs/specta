@@ -98,6 +98,9 @@ impl JsonSchema {
     }
 
     /// Export the schema document as a pretty-printed JSON string.
+    ///
+    /// Object keys are sorted so the output does not depend on whether a
+    /// dependency enabled `serde_json`'s `preserve_order` feature.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         Ok(serde_json::to_string_pretty(
             &self.export_value(types, format)?,
@@ -106,24 +109,16 @@ impl JsonSchema {
 
     /// Export the schema document as a [`serde_json::Value`].
     pub fn export_value(&self, types: &Types, format: impl Format) -> Result<Value, Error> {
-        let roots = types.roots().cloned().collect::<Vec<_>>();
-        let types = format
-            .map_types(types)
+        // Formatting happens once, in the shared traversal, so the roots and
+        // the named declarations come from the same graph.
+        let types = types
+            .format(&format)
             .map_err(|err| Error::format("type graph formatter failed", err))?;
-        let types = types.as_ref();
-        let roots = roots
-            .iter()
-            .map(|root| {
-                format
-                    .map_type(types, root)
-                    .map(Cow::into_owned)
-                    .map_err(|err| Error::format("root type formatter failed", err))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let roots = types.roots().cloned().collect::<Vec<_>>();
 
         let renderer = Renderer::new(
             self.schema_version,
-            types,
+            &types,
             self.allow_additional_properties,
             self.number_formats,
             self.string_formats,
@@ -155,7 +150,9 @@ impl JsonSchema {
             Value::Object(definitions),
         );
 
-        Ok(Value::Object(root))
+        let mut root = Value::Object(root);
+        sort_json_keys(&mut root);
+        Ok(root)
     }
 
     /// Export `T` as the document's root schema.
@@ -165,23 +162,13 @@ impl JsonSchema {
     /// still placing named dependencies in the definitions object.
     pub fn export_type_value<T: Type>(&self, format: impl Format) -> Result<Value, Error> {
         let types = Types::default().register::<T>();
-        let roots = types.roots().cloned().collect::<Vec<_>>();
-        let mapped = format
-            .map_types(&types)
+        let types = types
+            .format(&format)
             .map_err(|err| Error::format("type graph formatter failed", err))?;
-        let mapped = mapped.as_ref();
-        let roots = roots
-            .iter()
-            .map(|root| {
-                format
-                    .map_type(mapped, root)
-                    .map(Cow::into_owned)
-                    .map_err(|err| Error::format("root type formatter failed", err))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let roots = types.roots().cloned().collect::<Vec<_>>();
         let renderer = Renderer::new(
             self.schema_version,
-            mapped,
+            &types,
             self.allow_additional_properties,
             self.number_formats,
             self.string_formats,
@@ -227,7 +214,9 @@ impl JsonSchema {
             self.schema_version.definitions_key().to_string(),
             Value::Object(definitions),
         );
-        Ok(Value::Object(document))
+        let mut document = Value::Object(document);
+        sort_json_keys(&mut document);
+        Ok(document)
     }
 
     /// Export `T` as a pretty-printed root schema document.
@@ -255,16 +244,27 @@ impl JsonSchema {
                     definition: definition.to_string(),
                 });
             }
-            root.insert(
-                "$ref".to_string(),
-                Value::String(format!(
-                    "#/{}/{}",
-                    self.schema_version.definitions_key(),
-                    crate::render::encode_ref_token(definition)
-                )),
-            );
+            let reference = Value::String(format!(
+                "#/{}/{}",
+                self.schema_version.definitions_key(),
+                crate::render::encode_ref_token(definition)
+            ));
+            if matches!(self.schema_version, SchemaVersion::Draft7) {
+                // Draft 7 ignores every sibling keyword of a top-level $ref,
+                // including the definitions the reference points at.
+                root.insert(
+                    "allOf".to_string(),
+                    Value::Array(vec![Value::Object(Map::from_iter([(
+                        "$ref".to_string(),
+                        reference,
+                    )]))]),
+                );
+            } else {
+                root.insert("$ref".to_string(), reference);
+            }
         }
 
+        sort_json_keys(&mut schema);
         Ok(schema)
     }
 
@@ -303,5 +303,23 @@ impl JsonSchema {
             source,
         })?;
         Ok(())
+    }
+}
+
+/// Sorts JSON object keys recursively.
+///
+/// `serde_json::Map` keeps insertion order when any dependency enables its
+/// `preserve_order` feature and sorts keys otherwise. Normalising before
+/// serialising keeps the exported text identical either way.
+fn sort_json_keys(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(sort_json_keys),
+        Value::Object(map) => {
+            map.values_mut().for_each(sort_json_keys);
+            let mut entries = std::mem::take(map).into_iter().collect::<Vec<_>>();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            map.extend(entries);
+        }
+        _ => {}
     }
 }

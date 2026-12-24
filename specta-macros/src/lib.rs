@@ -1,6 +1,6 @@
 //! Easily export your Rust types to other languages
 //!
-//! This crate contains the macro which are reexported by the `specta` crate.
+//! This crate contains the macros re-exported by the `specta` crate.
 //! You shouldn't need to use this crate directly.
 //! Checkout [Specta](https://docs.rs/specta).
 #![doc(
@@ -8,10 +8,7 @@
     html_favicon_url = "https://github.com/specta-rs/specta/raw/main/.github/logo-128.png"
 )]
 
-#[cfg(feature = "DO_NOT_USE_function")]
-mod specta;
-mod r#type;
-mod utils;
+mod derive;
 
 use quote::quote;
 use syn::{Error, LitStr, Type, parse_macro_input};
@@ -29,22 +26,36 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 ///
 /// - `#[specta(type = T)]` overrides the generated type definition with `T`.
 ///   `T` may be a path or Rust type, such as `String`, `Vec<T>`, or `(String, i32)`.
+///   The declaration keeps its name, docs and deprecation. Container attributes
+///   such as `#[serde(..)]` are recorded on the declaration, and the format
+///   decides which still apply to the replaced shape: `specta-serde` honours the
+///   container rename, while tagging and field rules describe the shape that was
+///   replaced. A conversion type (`from`, `into`) is recorded as written but not
+///   resolved, because the override already fixes the wire shape.
 /// - `#[specta(crate = path::to::specta)]` uses a custom path to the `specta` crate.
 ///   The target must re-export the `specta` crate wholesale (for example with
-///   `pub use specta;`): the generated code resolves both `Type` and the internal
-///   marker keys through that path, so a partial re-export will not compile.
+///   `pub use specta;`): the generated code resolves `Type`, `Types`, the
+///   `datatype` module and Specta's internal helpers through that path, so a
+///   partial re-export will not compile.
 /// - `#[specta(inline)]` or `#[specta(inline = true)]` inlines this type where it is referenced.
 ///   Use `#[specta(inline = false)]` to disable it.
 /// - `#[specta(remote = path::ToType)]` implements `Type` for a remote type instead of the
 ///   local derive input name.
 /// - `#[specta(collect)]` or `#[specta(collect = true)]` enables collection for this type when
-///   the `collect` feature is used. Use `#[specta(collect = false)]` to prevent collection.
+///   the `collect` feature is used. Generic declarations are not collected automatically
+///   because they need a concrete instantiation; register those explicitly. Use
+///   `#[specta(collect = false)]` to prevent collection.
 /// - `#[specta(skip_attr = "attr_name")]` ignores attributes named `attr_name` while parsing and
 ///   while collecting runtime attributes. This may be repeated.
 /// - `#[specta(transparent)]` or `#[specta(transparent = true)]` treats a struct as its single
 ///   non-skipped field. Use `#[specta(transparent = false)]` to disable it.
 /// - `#[specta(bound = "T: Type")]` replaces the automatically inferred `Type` bounds.
 ///   Use `#[specta(bound = "")]` to emit no inferred bounds.
+/// - `#[specta(identity(key = "...", version = N))]` joins this type with every other
+///   implementation that uses the same `key`. The key must be non-empty and is
+///   conventionally the canonical Rust path of the type. `version` defaults to `0`
+///   and only decides which implementation provides the declaration. See
+///   [Declaration identity](#declaration-identity).
 ///
 /// `#[specta(type = ...)]` cannot be combined with `#[specta(transparent)]`.
 /// `#[specta(transparent)]` is only valid on structs with exactly one non-skipped field.
@@ -85,8 +96,35 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 /// - `#[deprecated(since = "...", note = "...")]` marks the item as deprecated with a version
 ///   and note.
 ///
-/// `#[repr(transparent)]` is also accepted on containers as an alias for
-/// `#[specta(transparent)]`.
+/// `#[repr(transparent)]` is a memory-layout attribute and does not change the
+/// serialized shape, so it is ignored. Use `#[serde(transparent)]` when Serde
+/// serializes the type as its only field, or `#[specta(transparent)]` to say
+/// the same thing only to Specta.
+///
+/// ## Declaration identity
+///
+/// Every `impl Type` is its own declaration, so two implementations are never
+/// merged just because they share a name. This includes the two expansions of a
+/// `macro_rules!` branch. Exporters report a duplicate-name error if both are
+/// exported.
+///
+/// `#[specta(identity(key = "...", version = N))]` opts into a shared identity.
+/// Every implementation with that key is one declaration, and the highest
+/// `version` enabled provides it. Keys are deliberate: Specta never reports a key
+/// collision as an error. When versions are equal the first implementation that
+/// is registered wins, and registration order is not guaranteed.
+///
+/// Consequences, by design:
+///
+/// - Generic parameters should match across versions. A reference from an older
+///   version that lacks a parameter renders the parameter's default, or
+///   `unknown` when there is no default. A parameter the winner does not declare
+///   is dropped; JSON Schema ignores it.
+/// - An inline use site keeps the shape of the implementation that was called,
+///   because it is built before any replacement. Only named references follow
+///   the winning declaration.
+/// - Named types that only a superseded version referenced stay in the collected
+///   graph and are exported. They are valid declarations.
 ///
 /// ## Serde attributes
 ///
@@ -201,10 +239,18 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 ///
 ///  - Const generics will not be exported within user-defined types which define const generics
 ///  - Associated constants or types can't be used
+///  - A bounded generic parameter whose concrete type is shared with another parameter
+///    cannot be traced through a type alias that reorders the arguments. For example,
+///    with `type Swap<X, Y> = Pair<Y, X>`, `struct Bounded<X: Clone, Y: Clone>`
+///    holding a `Swap<X, Y>` exports the argument order correctly only when `X` and
+///    `Y` are instantiated with distinct types. The declaration is built from a
+///    concrete instantiation, so two equal concrete types leave the two parameters
+///    indistinguishable. Use distinct newtypes, or state the shape with
+///    `#[specta(type = ...)]` on the field, when that happens.
 ///
 #[proc_macro_derive(Type, attributes(specta))]
 pub fn derive_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    r#type::derive(input).unwrap_or_else(|err| err.into_compile_error().into())
+    derive::expand(input)
 }
 
 /// Parses a string literal into a Rust type token stream.
@@ -221,23 +267,4 @@ pub fn parse_type_from_lit(input: proc_macro::TokenStream) -> proc_macro::TokenS
             .to_compile_error()
             .into(),
     }
-}
-
-/// Prepares a function to have its types extracted using `specta::function::fn_datatype!`
-///
-/// ## Example
-///
-/// ```ignore
-/// #[specta::specta]
-/// fn my_function(arg1: i32, arg2: bool) -> &'static str {
-///     "Hello World"
-/// }
-/// ```
-#[proc_macro_attribute]
-#[cfg(feature = "DO_NOT_USE_function")]
-pub fn specta(
-    attr: proc_macro::TokenStream,
-    item: proc_macro::TokenStream,
-) -> proc_macro::TokenStream {
-    specta::attribute(attr, item).unwrap_or_else(|err| err.into_compile_error().into())
 }

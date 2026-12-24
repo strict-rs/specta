@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - upgrade
   pull_request:
 
 concurrency:
@@ -14,25 +16,297 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_REGISTRIES_CARGO_UPGRADE_TOKEN: ${{ secrets.CARGO_REGISTRIES_CARGO_UPGRADE_TOKEN }}
 
 jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Install Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --all-features
+      - name: Run tests
+        env:
+          # `assert_runtime_js` skips its runtime assertions unless `node` is on
+          # PATH. Runners ship Node, so pin this to turn a missing runtime into
+          # a hard failure instead of a silent skip.
+          SPECTA_REQUIRE_NODE: 1
+          # The Swift tests skip without `swiftc`, and the warnings test also
+          # needs Swift 6.4 for `@diagnose`. The Ubuntu image ships Swift 6.4,
+          # so fail there instead of skipping; macOS's default Xcode is older.
+          SPECTA_REQUIRE_SWIFT: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+        run: cargo test --all-features
+      # The examples' `check()` assertions only run when the binary does, so
+      # execute each one instead of only compiling it.
+      - name: Run the README examples
+        shell: bash
+        run: |
+          for example in collect multi_language typescript; do
+            cargo run -p example-readme --bin "$example"
+          done
+          # `effect` writes `schemas.ts`, so run it from a scratch directory so
+          # the generated file never enters the checkout.
+          (
+            cd "$RUNNER_TEMP"
+            cargo --config "$GITHUB_WORKSPACE/.cargo/config.toml" run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p example-readme --bin effect
+          )
+      - name: Build without default features
+        run: cargo build --all --no-default-features
+      - name: Check every third-party feature in isolation
+        shell: bash
+        run: |
+          # Each adapter must build with only the core support it declares.
+          # `--all-features` hides missing feature dependencies through
+          # unification, so check every adapter separately.
+          features=(
+            serde_json1 serde_yaml09 toml1 uuid1 ulid3 chrono04 time03 jiff1
+            bigdecimal04 rust_decimal1 indexmap2 ordered-float heapless semver1
+            smol_str03 arrayvec smallvec1 ipnetwork021 mac_address1 bit-vec010
+            bson3 bytes1 uhlc09 bytesize2 glam034 tokio1 url2 either1
+            error-stack08 bevy_ecs020 bevy_input020 camino1 geojson1
+          )
+          for feature in "${features[@]}"; do
+            cargo check -p specta --no-default-features --features "std,$feature"
+          done
+
+  clippy:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      # `actions-rs/clippy-check` is archived and intermittently fails the job
+      # with "Not Found" while posting its check run, so run clippy directly.
+      - name: Clippy
+        run: cargo clippy --all-features
+
+  msrv:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      # Every published crate declares `rust-version = "1.100.1"`. Stable CI alone
+      # would not notice a newer API creeping in.
+      - name: Check the declared rust-version
+        run: cargo +1.100.1 check --workspace --lib --all-features
+
+  features-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the generated feature list is current
+        run: |
+          node .github/features.js
+          git diff --exit-code specta/src/docs.md
+
+  native-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Check for native `links` crates
+        run: node .github/links.js
+
+  zod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Zod test dependencies
+        working-directory: tests/zod-typecheck
+        run: bun install --frozen-lockfile
+      - name: Typecheck and run generated Zod schemas
+        working-directory: tests/zod-typecheck
+        run: bun run test
+
+  typescript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Install TypeScript test dependencies
+        working-directory: tests/typescript-typecheck
+        run: bun install --frozen-lockfile
+      - name: Typecheck generated TypeScript bindings
+        working-directory: tests/typescript-typecheck
+        run: bun run test
+
+  rescript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - name: Install ReScript test dependencies
+        working-directory: specta-rescript/examples/generated
+        run: bun install --frozen-lockfile
+      - name: Format-check and compile generated ReScript
+        working-directory: specta-rescript/examples/generated
+        run: bun run check
+
+  valibot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Valibot test dependencies
+        working-directory: tests/valibot-typecheck
+        run: bun install --frozen-lockfile
+      - name: Typecheck and run generated Valibot schemas
+        working-directory: tests/valibot-typecheck
+        run: bun run test
+
+  effect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Effect test dependencies
+        working-directory: tests/effect-typecheck
+        run: bun install --frozen-lockfile
+      - name: Typecheck and run generated Effect schemas
+        working-directory: tests/effect-typecheck
+        run: bun run test
+
+  # `tests/tests/typescript_precedence.rs` and `tests/tests/jsdoc_typecheck.rs`
+  # shell out to a TypeScript compiler to assert assignability of the generated
+  # types. They skip when no compiler is installed, so this job installs one
+  # and pins `SPECTA_TSC` to make a missing compiler a hard failure rather than
+  # a silent skip.
+  typescript-precedence:
+    runs-on: ubuntu-latest
+    env:
+      SPECTA_TSC: tsc
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Install TypeScript
+        run: bun install --global typescript@5.9.3
+      - name: Typecheck generated TypeScript
+        run: cargo test -p specta-tests --test test typescript_precedence
+      - name: Typecheck generated JSDoc
+        run: cargo test -p specta-tests --test test jsdoc_typecheck
+
+  # `tests/kotlin-typecheck` compiles the generated Kotlin with `kotlinc -Werror` and
+  # round-trips the Serde JSON samples. Nothing in `cargo test` needs Kotlin, so the
+  # compiler is installed only for this job.
+  kotlin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - name: Install Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      # `run.sh` downloads the kotlinx-serialization runtime from Maven Central.
+      # Cache it so a normal run needs no network and cannot be rate-limited.
+      - name: Cache kotlinx-serialization runtime
+        uses: actions/cache@v6
+        with:
+          path: tests/kotlin-typecheck/lib
+          key: kotlinx-serialization-1.13.0
+      - name: Install Kotlin compiler
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/kotlin-compiler.zip" \
+            https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip
+          unzip -q "$RUNNER_TEMP/kotlin-compiler.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+      - name: Compile generated Kotlin and round-trip JSON samples
+        run: tests/kotlin-typecheck/run.sh
+
+  # `specta-elm` only hands its output to the Elm compiler when one is on `PATH`.
+  # This job installs a pinned compiler and sets `SPECTA_ELM` so a missing
+  # compiler is a hard failure rather than a silent skip.
+  elm:
+    runs-on: ubuntu-latest
+    env:
+      SPECTA_ELM: elm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      # The npm package skips its binary download when install scripts are
+      # disabled, so fetch the release asset itself.
+      - name: Install the Elm compiler
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/elm.gz" \
+            https://github.com/elm/compiler/releases/download/0.19.3/elm-0.19.3-linux-x64.gz
+          gunzip -c "$RUNNER_TEMP/elm.gz" > "$RUNNER_TEMP/elm"
+          chmod +x "$RUNNER_TEMP/elm"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check the compiler version
+        run: elm --version
+      - name: Compile generated Elm
+        run: cargo test -p specta-elm
+
   check:
     name: ci
+    env: &template-env
+      TEMPLATE_CLI_VERSION: ${{ vars.TEMPLATE_CLI_VERSION }}
+      TEMPLATE_RUST_TOOLCHAIN: ${{ vars.TEMPLATE_RUST_TOOLCHAIN }}
+      CARGO_REGISTRIES_CARGO_UPGRADE_TOKEN: ${{ secrets.CARGO_REGISTRIES_CARGO_UPGRADE_TOKEN }}
+      CARGO_REGISTRIES_CARGO_STRICT_TOKEN: ${{ secrets.CARGO_REGISTRIES_CARGO_STRICT_TOKEN }}
+      CARGO_REGISTRIES_STRICT_TOKEN: ${{ secrets.CARGO_REGISTRIES_STRICT_TOKEN }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install the template workflow
-        run: cargo install --git https://github.com/earthlings-dev/template-rs.git --branch main --bin template template-cli
-
-      # The installed command remains the single source of truth for
-      # toolchains, components, targets, and every Cargo tool. The workflow
-      # duplicates no tool list.
-      - name: Bootstrap toolchains, components, targets, and tools
-        run: template init
+      - uses: ./.github/actions/setup-template
 
       # Scope -Dwarnings to the gate so it does not apply while `init` compiles
       # third-party tools from source.
@@ -49,6 +323,7 @@ jobs:
   # fmt / doc / audit / cq stay Linux-only — they are platform-neutral gates.
   platform:
     name: platform (${{ matrix.os }})
+    env: *template-env
     strategy:
       fail-fast: false
       matrix:
@@ -58,14 +333,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # rust-cache keys per-OS automatically, so each leg warms its own cache.
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install the template workflow
-        run: cargo install --git https://github.com/earthlings-dev/template-rs.git --branch main --bin template template-cli
-
-      - name: Bootstrap toolchains, components, targets, and tools
-        run: template init
+      - uses: ./.github/actions/setup-template
 
       - name: template check
         env:
@@ -88,30 +356,28 @@ jobs:
   # cross-smoke for a native run.
   cross:
     name: cross (zigbuild)
+    env: *template-env
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
-      - uses: Swatinem/rust-cache@v2
-
       # zig is the one cross tool `template init` cannot install (it is not
       # a cargo package); the maintained setup action provides it.
       - uses: mlugg/setup-zig@v2
 
-      - name: Install the template workflow
-        run: cargo install --git https://github.com/earthlings-dev/template-rs.git --branch main --bin template template-cli
-
-      - name: Bootstrap toolchains, components, targets, and tools
-        run: template init
+      - uses: ./.github/actions/setup-template
 
       - name: template cross
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: template cross
 
       - uses: actions/upload-artifact@v7
         with:
           name: stask-windows-gnu
           path: target/x86_64-pc-windows-gnu/release/stask.exe
+          if-no-files-found: error
           retention-days: 7
 
       # The arm64 Windows artifact is built and retained but not smoke-run:
@@ -121,6 +387,7 @@ jobs:
         with:
           name: stask-windows-gnullvm-arm64
           path: target/aarch64-pc-windows-gnullvm/release/stask.exe
+          if-no-files-found: error
           retention-days: 7
 
   # Proves the zig-linked windows-gnu binary actually runs on Windows — the

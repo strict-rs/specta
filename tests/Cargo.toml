@@ -1,10 +1,10 @@
 [package]
 name = "specta-tests"
 version = "0.0.0"
-edition = { workspace = true }
+edition.workspace = true
 publish = false
+rust-version.workspace = true
 autotests = false
-rust-version = { workspace = true }
 
 [[test]]
 name = "test"
@@ -12,49 +12,55 @@ path = "tests/mod.rs"
 harness = true
 
 [dependencies]
-specta = { path = "../specta", features = ["function", "std", "derive", "serde_json", "serde_yaml", "toml", "chrono", "either", "error-stack", "ulid", "glam", "ordered-float", "heapless", "semver", "smol_str", "arrayvec", "smallvec", "geojson", "bson", "uhlc", "uuid", "url", "jiff", "bit-vec"] , version = "2.0.0-rc.27" }
-specta-go = { workspace = true }
-specta-jsonschema = { path = "../specta-jsonschema" , version = "0.0.5" }
-specta-java = { workspace = true }
-specta-kotlin = { workspace = true }
-specta-openapi = { workspace = true }
-specta-rust = { workspace = true }
-specta-python = { workspace = true }
-specta-csharp = { workspace = true }
-specta-serde = { path = "../specta-serde" , version = "0.0.14" }
-specta-swift = { workspace = true }
-specta-typescript = { path = "../specta-typescript" , version = "0.0.14" }
-specta-zod = { workspace = true }
-specta-valibot = { workspace = true }
-specta-util = { workspace = true, features = ["serde"] }                # TODO: Remove `serde` feature
+specta = { path = "../specta", features = ["std", "derive", "serde_json1", "serde_yaml09", "toml1", "chrono04", "either1", "error-stack08", "ulid3", "glam034", "ordered-float", "heapless", "semver1", "smol_str03", "arrayvec", "smallvec1", "geojson1", "bson3", "uhlc09", "uuid1", "url2", "jiff1", "bit-vec010"] }
+specta-go = { path = "../specta-go" }
+specta-jsonschema = { path = "../specta-jsonschema" }
+specta-java = { path = "../specta-java" }
+specta-kotlin = { path = "../specta-kotlin" }
+specta-openapi = { path = "../specta-openapi" }
+specta-rust = { path = "../specta-rust" }
+specta-python = { path = "../specta-python" }
+specta-csharp = { path = "../specta-csharp" }
+specta-serde = { path = "../specta-serde" }
+specta-swift = { path = "../specta-swift" }
+specta-typescript = { path = "../specta-typescript" }
+specta-zod = { path = "../specta-zod", features = ["serde"] }
+specta-valibot = { path = "../specta-valibot", features = ["serde"] }
+specta-effect = { path = "../specta-effect", features = ["serde"] }
+specta-elm = { path = "../specta-elm" }
+specta-rescript = { path = "../specta-rescript" }
+specta-util = { path = "../specta-util", features = ["serde"] }                # TODO: Remove `serde` feature
 
-serde = { version = "1.0.229", features = ["std", "derive"] }
-trybuild = "1.0.122"
-wasm-bindgen = { workspace = true }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["std", "derive"] }
+trybuild.workspace = true
+serde_json = "1.0.157"
+serde_html_form = "0.4.2"
 serde_yaml = "0.9.34"
-toml = "1.1.8"
-insta = "1.49.0"
+toml = "1.2.3"
+insta.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", default-features = false }
-url = { workspace = true, default-features = false }
-jiff = { workspace = true, default-features = false }
-either = { version = "1.19", default-features = false }
+url.workspace = true
+jiff.workspace = true
+either.workspace = true
 ulid = { version = "3.0", default-features = false, features = [] }
-glam = { workspace = true, default-features = false }
-ordered-float = { workspace = true, default-features = false }
-heapless = { workspace = true, default-features = false }
-semver = { workspace = true, default-features = false }
-smol_str = { workspace = true, default-features = false }
-arrayvec = { workspace = true, default-features = false }
-smallvec = { workspace = true, default-features = false }
-geojson = { workspace = true, default-features = false }
-tempfile = { workspace = true }
-thiserror = "2.0.21"
-error-stack = { workspace = true, default-features = false }
-bson = { workspace = true, default-features = false }
-uhlc = { workspace = true, default-features = false }
-bit-vec = { workspace = true, features = ["serde"] , default-features = false }
+glam.workspace = true
+ordered-float.workspace = true
+heapless.workspace = true
+semver.workspace = true
+smol_str.workspace = true
+arrayvec.workspace = true
+smallvec.workspace = true
+geojson.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+error-stack.workspace = true
+bson.workspace = true
+uhlc.workspace = true
+bit-vec = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-jsonschema = { workspace = true, features = ["resolve-file"] , default-features = false }
+jsonschema = { workspace = true, features = ["resolve-file"] }
+
+[lints]
+workspace = true

@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use specta::{Type, Types};
+use specta::{
+    Type, Types,
+    datatype::{DataType, Reference},
+};
 use specta_typescript::Typescript;
 
 #[derive(Type, Serialize, Deserialize)]
@@ -39,6 +42,24 @@ struct GenericTryFrom<T> {
 #[specta(collect = false)]
 struct GenericParent<T> {
     child: GenericTryFrom<T>,
+}
+
+/// A parameter named only by a container conversion. Serde reaches it through
+/// the conversion, so the derive has to give it a `Type` bound and declare it
+/// even though the only field that holds it is skipped.
+#[derive(Clone, Serialize, Type)]
+#[specta(collect = false)]
+#[serde(into = "Vec<T>")]
+struct ConversionOnlyParameter<T: Clone + Serialize> {
+    #[serde(skip)]
+    marker: std::marker::PhantomData<T>,
+    value: String,
+}
+
+impl<T: Clone + Serialize> From<ConversionOnlyParameter<T>> for Vec<T> {
+    fn from(_: ConversionOnlyParameter<T>) -> Self {
+        Vec::new()
+    }
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -567,6 +588,28 @@ fn phases_format_accepts_generic_try_from_container_conversion() {
 }
 
 #[test]
+fn conversion_parameter_is_part_of_the_declaration() {
+    let mut types = Types::default();
+    let DataType::Reference(Reference::Named(reference)) =
+        ConversionOnlyParameter::<String>::definition(&mut types)
+    else {
+        panic!("derived named type should produce a reference");
+    };
+    let declaration = types
+        .get(&reference)
+        .expect("the declaration should be registered");
+
+    assert_eq!(
+        declaration
+            .generics
+            .iter()
+            .map(|generic| generic.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["T"]
+    );
+}
+
+#[test]
 fn custom_codec_requires_explicit_override() {
     let err = Typescript::default()
         .export(
@@ -1083,4 +1126,32 @@ fn identifier_enums_require_phases() {
             specta_serde::PhasesFormat,
         )
         .expect("valid field_identifier enum should pass in PhasesFormat");
+}
+
+#[derive(Clone, Type, Serialize)]
+#[specta(collect = false)]
+#[serde(into = "Vec<T>")]
+struct GenericConversion<T: Clone> {
+    value: T,
+}
+
+impl<T: Clone> From<GenericConversion<T>> for Vec<T> {
+    fn from(value: GenericConversion<T>) -> Self {
+        vec![value.value]
+    }
+}
+
+#[test]
+fn conversion_attributes_use_generic_placeholders() {
+    let types = Types::default()
+        .register::<GenericConversion<String>>()
+        .register::<GenericConversion<bool>>();
+    let output = Typescript::default()
+        .export(&types, specta_serde::PhasesFormat)
+        .expect("generic conversions should export");
+
+    assert!(
+        output.contains("export type GenericConversion_Serialize<T> = T[];"),
+        "the conversion shape must depend on T, not on the first registered instantiation:\n{output}"
+    );
 }

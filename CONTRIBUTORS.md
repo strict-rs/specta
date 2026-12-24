@@ -8,18 +8,18 @@ that protect generated output.
 ## Workspace Map
 
 - `specta/` is the core library. It owns the format-agnostic type model,
-  `Type`, `Types`, `DataType`, formatter hooks, and optional collection/function
+  `Type`, `Types`, `DataType`, formatter hooks, and optional collection
   support.
-- `specta-macros/` implements the derive and function macros re-exported by
-  `specta`. Keep this crate focused on parsing Rust attributes and producing
+- `specta-macros/` implements the derive macros re-exported by `specta`. Keep this crate focused on parsing Rust attributes and producing
   Specta type metadata.
 - `specta-serde/` applies Serde semantics to Specta type graphs. Serde-specific
   behavior should usually live here, not in `specta` or `specta-macros`.
 - `specta-typescript/` and `specta-swift/` are the stable exporters. They are
   good references for exporter structure, generated-output tests, and error
   reporting.
-- `specta-openapi/`, `specta-jsonschema/`, `specta-zod/`, `specta-valibot/`, `specta-go/`, and
-  `specta-kotlin/` are format crates at different stages of completeness.
+- `specta-openapi/`, `specta-jsonschema/`, `specta-zod/`, `specta-valibot/`, `specta-go/`,
+  `specta-kotlin/`, and `specta-elm/` are format crates at different stages of
+  completeness.
 - `specta-util/` contains end-user helpers with fewer semver guarantees than the
   core crates.
 - `tests/` is the main integration test crate. Prefer adding regression tests

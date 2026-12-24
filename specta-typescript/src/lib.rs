@@ -5,9 +5,9 @@
 //! Add `specta`, `specta-serde`, and `specta-typescript` to your project:
 //!
 //! ```bash
-//! cargo add specta@2.0.0-rc.27 --features derive,collect
-//! cargo add specta-serde@0.0.14
-//! cargo add specta-typescript@0.0.14
+//! cargo add specta@2.0.0-rc.29 --features derive,collect
+//! cargo add specta-serde@0.0.16
+//! cargo add specta-typescript@0.0.16
 //! ```
 //!
 //! Next copy the following into your `main.rs` file:
@@ -62,6 +62,8 @@ pub mod semantic;
 mod types;
 mod typescript;
 
+#[doc(hidden)]
+pub use branded::BRAND_ATTRIBUTE;
 pub use branded::Branded;
 pub use error::{Error, ErrorTraceFrame};
 pub use exporter::{BrandedTypeExporter, Exporter, FrameworkExporter, Layout};

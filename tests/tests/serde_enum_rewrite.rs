@@ -8,14 +8,14 @@
 //!   are also valid *untransformed* user shapes (e.g. `&'static str` fields),
 //!   so the guard could skip the rewrite entirely and leave the enum
 //!   untagged in the exported bindings.
-//! - False negative: `PhasesFormat` runs the rewrite pass twice over split
+//! - False negative: `PhasesFormat` ran the rewrite pass twice over split
 //!   generated types. The untagged-variant branch didn't clear
 //!   `transformed_variant.attributes`, so the second pass's guard check
 //!   failed and the whole enum was rewritten a second time, double-wrapping
 //!   already-tagged variants.
 //!
 //! That heuristic was replaced (PR #522) with an explicit
-//! `ENUM_REPR_REWRITTEN_MARKER` attribute set by every synthetic-enum
+//! `specta_serde:enum_repr_rewritten` attribute set by every synthetic-enum
 //! builder in `specta-serde` once its output reaches its final exported
 //! shape. A Codex P1 review comment on the merged flatten-`Option` PR (#519)
 //! flagged that `flatten_intersection_with_optionals` was missed by that
@@ -92,7 +92,7 @@ enum MixedUntagged {
 // builds a synthetic union `Enum` but - unlike every other synthetic-enum
 // builder in this file (`string_literal_datatype`, `alias_field_union`,
 // `rewrite_identifier_enum_for_phase`'s output) - never marked it with
-// `ENUM_REPR_REWRITTEN_MARKER`. `PhasesFormat` only walks into this payload
+// `specta_serde:enum_repr_rewritten`. `PhasesFormat` only walks into this payload
 // on its *second* rewrite pass over split generated types, which only
 // happens when something else on the same enum forces a serialize/deserialize
 // split (e.g. a field with `skip_serializing_if`); a flattened `Option` field

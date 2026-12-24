@@ -7,7 +7,7 @@ use specta::{
     Format, Type, Types,
     datatype::{DataType, Enum, Field, NamedDataType, Struct},
 };
-use specta_swift::{GenericStyle, Swift};
+use specta_swift::{GenericStyle, NamingConvention, Swift};
 use tempfile::TempDir;
 
 struct IdentityFormat;
@@ -305,11 +305,11 @@ fn swift_adjacent_empty_struct_variant() {
         .unwrap();
 
     assert!(
-        rendered.contains("case emptyStruct(AdjacentEmptyEmptystructData)"),
+        rendered.contains("case emptyStruct(AdjacentEmptyEmptyStructData)"),
         "{rendered}"
     );
     assert!(
-        rendered.contains("public struct AdjacentEmptyEmptystructData: Codable, Sendable {"),
+        rendered.contains("public struct AdjacentEmptyEmptyStructData: Codable, Sendable {"),
         "{rendered}"
     );
 }
@@ -1018,9 +1018,11 @@ struct HandBuiltSkippedNewtype;
 
 impl Type for HandBuiltSkippedNewtype {
     fn definition(types: &mut Types) -> DataType {
-        let ndt = NamedDataType::new("HandBuiltSkippedNewtype", types, |_, ndt| {
+        let ndt = {
+            let mut ndt = NamedDataType::new("HandBuiltSkippedNewtype");
             ndt.ty = Some(Struct::unnamed().field(Field::default()).build());
-        });
+            types.declare(ndt)
+        };
         DataType::Reference(ndt.reference(vec![]))
     }
 }
@@ -1155,12 +1157,47 @@ fn swift_wire_types() -> Types {
 }
 
 /// Whether the host provides `swiftc`; the generated-code regression tests are
-/// skipped without it, like the Go toolchain tests.
+/// skipped without it, like the Go toolchain tests. Set `SPECTA_REQUIRE_SWIFT=1`
+/// on a host with Swift 6.4 or later to make a missing or older toolchain fail
+/// instead.
 fn has_swift_toolchain() -> bool {
-    Command::new("swiftc")
+    let found = Command::new("swiftc")
         .arg("--version")
         .output()
-        .is_ok_and(|output| output.status.success())
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        found || !swift_required(),
+        "SPECTA_REQUIRE_SWIFT is set but `swiftc` was not found on PATH"
+    );
+    found
+}
+
+fn swift_required() -> bool {
+    std::env::var_os("SPECTA_REQUIRE_SWIFT").is_some_and(|value| !value.is_empty())
+}
+
+/// Whether `swiftc` supports `@diagnose` (Swift 6.4 or later), which the
+/// generated code needs to silence its own deprecation warnings.
+fn swift_supports_diagnose() -> bool {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&root).unwrap();
+    let temp = TempDir::new_in(root).unwrap();
+    let probe = temp.path().join("Probe.swift");
+    std::fs::write(
+        &probe,
+        "#if !hasAttribute(diagnose)\n#error(\"no @diagnose\")\n#endif\n",
+    )
+    .unwrap();
+    let supported = Command::new("swiftc")
+        .arg("-typecheck")
+        .arg(&probe)
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        supported || !swift_required(),
+        "SPECTA_REQUIRE_SWIFT is set but `swiftc` does not support `@diagnose` (Swift 6.4)"
+    );
+    supported
 }
 
 /// Render a string as a Swift string literal.
@@ -2581,4 +2618,1638 @@ print("SWIFT-OK")
     );
 
     run_swift(&exported, &harness);
+}
+
+mod same_name_a {
+    #[derive(specta::Type)]
+    pub struct Item {
+        pub left: String,
+    }
+}
+
+mod same_name_b {
+    #[derive(specta::Type)]
+    pub struct Item {
+        pub right: bool,
+    }
+}
+
+#[test]
+fn duplicate_swift_type_names_are_rejected() {
+    let types = Types::default()
+        .register::<same_name_a::Item>()
+        .register::<same_name_b::Item>();
+
+    let error = Swift::default()
+        .export(&types, specta_serde::Format)
+        .expect_err("two Swift declarations cannot share a name");
+
+    let message = error.to_string();
+    assert!(message.contains("Duplicate Swift type name"));
+    assert!(message.contains("same_name_a::Item"));
+    assert!(message.contains("same_name_b::Item"));
+}
+
+/// A deprecation note is placed inside a Swift string literal, so quotes and
+/// backslashes in it must be escaped rather than ending the attribute early.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated(note = "use \"New\" instead, not C:\\old")]
+struct DeprecatedQuote {
+    value: String,
+}
+
+#[test]
+#[allow(deprecated)]
+fn swift_deprecation_message_is_escaped() {
+    let note = "use \"New\" instead, not C:\\old";
+    let rendered = Swift::default()
+        .export(
+            &Types::default().register::<DeprecatedQuote>(),
+            specta_serde::Format,
+        )
+        .unwrap();
+
+    let expected = format!(
+        "@available(*, deprecated, message: {})",
+        swift_literal(note)
+    );
+    assert!(rendered.contains(&expected), "{rendered}");
+
+    run_swift(&rendered, "print(\"SWIFT-OK\")");
+}
+
+/// Two wire names can convert to one Swift identifier: the exporter's default
+/// naming convention turns both `foo_bar` and `fooBar` into `fooBar`. Swift
+/// rejects the duplicate property/case as an invalid redeclaration, so the
+/// exporter must report the collision instead of emitting uncompilable source.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct DuplicateFieldNames {
+    #[serde(rename = "foo_bar")]
+    first: String,
+    #[serde(rename = "fooBar")]
+    second: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "camelCase")]
+enum DuplicateVariantNames {
+    FooBar,
+    #[serde(rename = "foo_Bar")]
+    Underscored,
+}
+
+#[test]
+fn swift_duplicate_member_names_are_rejected() {
+    let struct_error = Swift::default()
+        .export(
+            &Types::default().register::<DuplicateFieldNames>(),
+            specta_serde::Format,
+        )
+        .expect_err("two Swift properties cannot share a name");
+    let struct_message = struct_error.to_string();
+    assert!(struct_message.contains("fooBar"), "{struct_message}");
+    assert!(struct_message.contains("foo_bar"), "{struct_message}");
+    assert!(
+        struct_message.contains("DuplicateFieldNames"),
+        "{struct_message}"
+    );
+
+    let enum_error = Swift::default()
+        .export(
+            &Types::default().register::<DuplicateVariantNames>(),
+            specta_serde::Format,
+        )
+        .expect_err("two Swift enum cases cannot share a name");
+    let enum_message = enum_error.to_string();
+    assert!(enum_message.contains("fooBar"), "{enum_message}");
+    assert!(enum_message.contains("foo_Bar"), "{enum_message}");
+    assert!(
+        enum_message.contains("DuplicateVariantNames"),
+        "{enum_message}"
+    );
+}
+
+/// Swift identifiers cannot contain spaces or start with a digit, but serde
+/// renames and Specta renames can produce either. The exporter must reject the
+/// name instead of writing a declaration that does not parse.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SpaceInFieldName {
+    #[serde(rename = "has space")]
+    value: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct DigitLeadingFieldName {
+    #[serde(rename = "1st")]
+    value: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SpaceInTypeName {
+    value: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum SpaceInVariantName {
+    #[serde(rename = "has space")]
+    Value,
+}
+
+#[test]
+fn swift_invalid_identifiers_are_rejected() {
+    let field_error = Swift::default()
+        .export(
+            &Types::default().register::<SpaceInFieldName>(),
+            specta_serde::Format,
+        )
+        .expect_err("a property name cannot contain a space");
+    let field_message = field_error.to_string();
+    assert!(
+        field_message.contains("Invalid identifier"),
+        "{field_message}"
+    );
+    assert!(field_message.contains("has space"), "{field_message}");
+
+    let digit_error = Swift::default()
+        .export(
+            &Types::default().register::<DigitLeadingFieldName>(),
+            specta_serde::Format,
+        )
+        .expect_err("a property name cannot start with a digit");
+    assert!(
+        digit_error.to_string().contains("Invalid identifier"),
+        "{digit_error}"
+    );
+
+    let variant_error = Swift::default()
+        .export(
+            &Types::default().register::<SpaceInVariantName>(),
+            specta_serde::Format,
+        )
+        .expect_err("an enum case cannot contain a space");
+    assert!(
+        variant_error.to_string().contains("Invalid identifier"),
+        "{variant_error}"
+    );
+
+    // Rename the type to one Swift cannot declare. The field names stay valid.
+    let mut types = Types::default().register::<SpaceInTypeName>();
+    types.for_each_named_mut(|ndt| ndt.name = "Has Space".into());
+    let type_error = Swift::default()
+        .export(&types, specta_serde::Format)
+        .expect_err("a Swift type name cannot contain a space");
+    assert!(
+        type_error.to_string().contains("Invalid identifier"),
+        "{type_error}"
+    );
+}
+
+/// A tuple field has no Codable representation: Swift renders it as a Swift
+/// tuple, which does not conform to either protocol. The exporter has to reject
+/// it like it already rejects tuple payloads, instead of emitting source that
+/// cannot compile.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedTupleField {
+    pair: (u8, u8),
+}
+
+/// A unit field serializes as null, but Void is not Codable.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedUnitField {
+    unit: (),
+}
+
+#[test]
+fn swift_keyed_tuple_and_unit_fields_report_errors() {
+    let tuple = Swift::default()
+        .export(
+            &Types::default().register::<SwiftKeyedTupleField>(),
+            specta_serde::Format,
+        )
+        .expect_err("a tuple-valued keyed field cannot be expressed in Swift");
+    assert!(tuple.to_string().contains("cannot encode"), "{tuple}");
+
+    let unit = Swift::default()
+        .export(
+            &Types::default().register::<SwiftKeyedUnitField>(),
+            specta_serde::Format,
+        )
+        .expect_err("a unit keyed field cannot be expressed in Swift");
+    assert!(unit.to_string().contains("cannot encode"), "{unit}");
+}
+
+/// A tuple or unit nested inside a container is still a Swift tuple (or `Void`)
+/// in the generated property type, and neither conforms to `Codable`. The
+/// unsupported-shape check has to look through the container instead of only
+/// inspecting the field's outermost datatype.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedOptionalTupleField {
+    pair: Option<(u8, u8)>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedTupleCollectionField {
+    pairs: Vec<(u8, u8)>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedTupleMapField {
+    pairs: std::collections::HashMap<String, (u8, u8)>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedOptionalUnitField {
+    unit: Option<()>,
+}
+
+#[test]
+fn swift_nested_tuple_and_unit_fields_report_errors() {
+    for (label, rendered) in [
+        (
+            "optional tuple",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedOptionalTupleField>(),
+                specta_serde::Format,
+            ),
+        ),
+        (
+            "tuple collection",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedTupleCollectionField>(),
+                specta_serde::Format,
+            ),
+        ),
+        (
+            "tuple map",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedTupleMapField>(),
+                specta_serde::Format,
+            ),
+        ),
+        (
+            "optional unit",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedOptionalUnitField>(),
+                specta_serde::Format,
+            ),
+        ),
+    ] {
+        let error = rendered.expect_err("a nested unsupported shape cannot be expressed in Swift");
+        assert!(
+            error.to_string().contains("cannot encode"),
+            "{label}: {error}"
+        );
+    }
+}
+
+/// A user struct is only `std::time::Duration` if its fields *are* Duration's:
+/// field names alone are not enough because rendering a struct with, say,
+/// `String` fields as `RustDuration` silently changes their types.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct SwiftTiming {
+    secs: String,
+    nanos: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftUsesTiming {
+    t: SwiftTiming,
+}
+
+/// A struct which happens to have Duration's exact fields is wire-compatible
+/// with the helper, whatever order it declares them in.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct SwiftReorderedDuration {
+    nanos: u32,
+    secs: u64,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftUsesReorderedDuration {
+    d: SwiftReorderedDuration,
+}
+
+#[test]
+fn swift_duration_detection_checks_field_types() {
+    let error = Swift::default()
+        .export(
+            &Types::default().register::<SwiftUsesTiming>(),
+            specta_serde::Format,
+        )
+        .expect_err("a struct with String fields is not std::time::Duration");
+    assert!(error.to_string().contains("inline"), "{error}");
+
+    let rendered = Swift::default()
+        .export(
+            &Types::default().register::<SwiftUsesReorderedDuration>(),
+            specta_serde::Format,
+        )
+        .expect("a struct with Duration's fields is wire-compatible with RustDuration");
+    assert!(rendered.contains("d: RustDuration"), "{rendered}");
+}
+
+/// A named-field variant is emitted as a generated wrapper struct. Its name is
+/// derived from the enum and variant, so it can collide with an ordinary
+/// exported type (or another wrapper) and produce an invalid redeclaration.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct EVData {
+    y: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum E {
+    V { x: u8 },
+}
+
+/// A naming convention can turn an ordinary name into a Swift keyword. Type
+/// declarations, references, extensions and conformance lists then all need the
+/// backticked spelling.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct ClassStruct {
+    value: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum Class {
+    One { x: u8 },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct UsesClass {
+    nested: ClassStruct,
+    keyword: Class,
+}
+
+#[test]
+fn swift_escapes_keyword_type_names() {
+    let output = Swift::default()
+        .naming(NamingConvention::CamelCase)
+        .export(
+            &Types::default()
+                .register::<UsesClass>()
+                .register::<Class>()
+                .register::<ClassStruct>(),
+            specta_serde::Format,
+        )
+        .expect("keyword type names should export with backticks");
+    assert!(
+        output.contains("public enum `class`: Sendable {"),
+        "{output}"
+    );
+    assert!(output.contains("extension `class`: Codable {"), "{output}");
+    assert!(output.contains("public let keyword: `class`"), "{output}");
+}
+
+/// Fields of a named-field variant are emitted as a generated wrapper struct's
+/// properties, so they need the same identifier and duplicate checks as a plain
+/// struct's fields.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum InvalidVariantField {
+    Value {
+        #[serde(rename = "a\"b")]
+        quoted: u8,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum DuplicateVariantFields {
+    Value {
+        #[serde(rename = "foo")]
+        first: u8,
+        #[serde(rename = "Foo")]
+        second: u8,
+    },
+}
+
+#[test]
+fn swift_variant_wrapper_fields_are_validated() {
+    let invalid = Swift::default()
+        .export(
+            &Types::default().register::<InvalidVariantField>(),
+            specta_serde::Format,
+        )
+        .expect_err("a variant field renders as an invalid Swift property");
+    assert!(
+        invalid.to_string().contains("Invalid identifier"),
+        "{invalid}"
+    );
+    assert!(
+        invalid.to_string().contains("InvalidVariantField::Value"),
+        "{invalid}"
+    );
+
+    let duplicate = Swift::default()
+        .export(
+            &Types::default().register::<DuplicateVariantFields>(),
+            specta_serde::Format,
+        )
+        .expect_err("two variant fields render as the same Swift property");
+    assert!(
+        duplicate
+            .to_string()
+            .contains("Duplicate Swift member name"),
+        "{duplicate}"
+    );
+}
+
+#[test]
+fn swift_generated_variant_wrapper_names_are_validated() {
+    let error = Swift::default()
+        .export(
+            &Types::default().register::<EVData>().register::<E>(),
+            specta_serde::Format,
+        )
+        .expect_err("the generated wrapper collides with an exported type");
+    let message = error.to_string();
+    assert!(message.contains("Duplicate Swift type name"), "{message}");
+    assert!(message.contains("EVData"), "{message}");
+    assert!(message.contains("generated variant wrapper"), "{message}");
+}
+
+// Variant and field docs and deprecations reach the generated Swift.
+// See <https://github.com/specta-rs/specta/issues/655>.
+
+/// An error.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum MetaError {
+    /// The caller should retry.
+    Unavailable,
+    /// Not retryable.
+    #[deprecated = "use Unavailable"]
+    Gone,
+    /// A variant with a payload.
+    Limited {
+        /// Milliseconds to wait.
+        retry_after: u64,
+        /// The old wait.
+        #[deprecated = "use retry_after"]
+        old_retry_after: u64,
+    },
+    /// A tuple variant.
+    Pair(
+        /// The first value.
+        String,
+        /// The second value,
+        /// over two lines.
+        u32,
+    ),
+}
+
+/// An internally tagged error.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+enum MetaTagged {
+    /// Throttled.
+    Throttled {
+        /// The old wait.
+        #[deprecated]
+        old_retry_after: u64,
+    },
+    #[deprecated = "gone"]
+    Removed,
+}
+
+/// A struct.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct MetaPayload {
+    /// A documented field.
+    pub name: String,
+    /// A deprecated field.
+    #[deprecated = "use name"]
+    pub old_name: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct MetaNewtype(
+    /// The wrapped value.
+    #[deprecated]
+    String,
+);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct MetaTuple(
+    /// The first element.
+    String,
+    /// The second element.
+    #[deprecated = "drop it"]
+    u32,
+);
+
+/// A deprecated enum, whose `Codable` extension must be deprecated too.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated = "use MetaError"]
+enum MetaOldEnum {
+    #[deprecated]
+    A {
+        value: u32,
+    },
+    B(String),
+}
+
+#[allow(deprecated)]
+fn metadata_types() -> Types {
+    Types::default()
+        .register::<MetaError>()
+        .register::<MetaTagged>()
+        .register::<MetaPayload>()
+        .register::<MetaNewtype>()
+        .register::<MetaTuple>()
+        .register::<MetaOldEnum>()
+}
+
+#[test]
+fn swift_variant_and_field_metadata() {
+    insta::assert_snapshot!(
+        "swift-variant-and-field-metadata",
+        Swift::default()
+            .export(&metadata_types(), specta_serde::Format)
+            .unwrap()
+    );
+}
+
+/// Swift cannot document an associated value, so a tuple variant's field docs
+/// are folded into the case's docs. specta-serde rewrites a tuple variant's
+/// fields into one tuple-typed field, which has nowhere to keep them, so this
+/// only applies to formats that keep the declared fields.
+#[test]
+fn swift_tuple_variant_field_docs_fold_into_case_docs() {
+    let output = Swift::default()
+        .export(&Types::default().register::<MetaError>(), IdentityFormat)
+        .unwrap();
+    assert!(
+        output.contains(
+            "    /// A tuple variant.\n    ///\n    /// - 0: The first value.\n    /// - 1: The second value, over two lines.\n    case pair(String, UInt32)\n"
+        ),
+        "{output}"
+    );
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t", content = "c")]
+enum MetaAdjacent {
+    #[deprecated]
+    Unit,
+    #[deprecated]
+    Newtype(MetaPayload),
+    #[deprecated]
+    Struct { a: u32 },
+    Fields {
+        #[deprecated]
+        a: u32,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "snake_case")]
+enum MetaString {
+    Active,
+    #[deprecated]
+    OldActive,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum MetaGeneric<T> {
+    #[deprecated]
+    Value(T),
+    #[deprecated]
+    Named { value: T },
+    Other {
+        #[deprecated]
+        value: T,
+    },
+    #[deprecated]
+    Pair(String, u32),
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct MetaOptional<T> {
+    #[deprecated]
+    #[serde(default)]
+    defaulted: u32,
+    #[deprecated]
+    optional: Option<T>,
+    #[deprecated]
+    #[serde(rename = "type")]
+    kind: String,
+    #[deprecated]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skippable: Option<u32>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+#[deprecated]
+enum MetaOldTagged<T> {
+    A { value: T },
+    B,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+enum MetaOldEmpty {}
+
+/// Its payload wrapper names the deprecated enum, so it is deprecated too.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+enum MetaOldTree {
+    Branch { children: Vec<MetaOldTree> },
+    Leaf,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldStruct<T> {
+    value: T,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldNewtype(String);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldTuple(String, u32);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldPlain {
+    value: u32,
+}
+
+// Fields, payloads and generic arguments that name a deprecated type.
+// <https://github.com/specta-rs/specta/pull/659>
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaUsesOld {
+    plain: MetaOldPlain,
+    optional: Option<MetaOldPlain>,
+    list: Vec<MetaOldPlain>,
+    map: std::collections::HashMap<String, MetaOldPlain>,
+    generic: MetaOldStruct<MetaOldPlain>,
+    tagged: MetaOldTagged<String>,
+    #[specta(inline)]
+    inline: MetaOldPlain,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaUsesOldNewtype(MetaOldPlain);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaUsesOldTuple(u32, Option<MetaOldPlain>);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+enum MetaUsesOldExternal {
+    Newtype(MetaOldPlain),
+    Tuple(MetaOldPlain, u32),
+    Struct { value: Vec<MetaOldPlain> },
+    Unit,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+#[allow(deprecated)]
+enum MetaUsesOldInternal {
+    Struct { value: MetaOldPlain },
+    Unit,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t", content = "c")]
+#[allow(deprecated)]
+enum MetaUsesOldAdjacent {
+    Newtype(MetaOldPlain),
+    Struct { value: MetaOldPlain },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(untagged)]
+#[allow(deprecated)]
+enum MetaUsesOldUntagged {
+    Newtype(MetaOldPlain),
+    Struct { value: MetaOldPlain },
+}
+
+/// Deprecated types and members must not make the generated code warn, so the
+/// output stays clean for projects that build with warnings as errors.
+#[test]
+#[allow(deprecated)]
+fn swift_deprecated_members_compile_without_warnings() {
+    // Older compilers skip `@diagnose` and still warn, by design.
+    if !has_swift_toolchain() || !swift_supports_diagnose() {
+        return;
+    }
+
+    let types = metadata_types()
+        .register::<MetaAdjacent>()
+        .register::<MetaString>()
+        .register::<MetaGeneric<String>>()
+        .register::<MetaOptional<String>>()
+        .register::<MetaOldTagged<String>>()
+        .register::<MetaOldEmpty>()
+        .register::<MetaOldTree>()
+        .register::<MetaOldStruct<String>>()
+        .register::<MetaOldNewtype>()
+        .register::<MetaOldTuple>()
+        .register::<MetaUsesOld>()
+        .register::<MetaUsesOldNewtype>()
+        .register::<MetaUsesOldTuple>()
+        .register::<MetaUsesOldExternal>()
+        .register::<MetaUsesOldInternal>()
+        .register::<MetaUsesOldAdjacent>()
+        .register::<MetaUsesOldUntagged>();
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&root).unwrap();
+    let temp = TempDir::new_in(root).unwrap();
+    for (name, swift) in [
+        ("Default", Swift::default()),
+        ("Unknown", Swift::default().unknown_variants(true)),
+    ] {
+        let bindings = temp.path().join(format!("{name}.swift"));
+        std::fs::write(
+            &bindings,
+            swift.export(&types, specta_serde::Format).unwrap(),
+        )
+        .unwrap();
+
+        let output = Command::new("swiftc")
+            .args(["-typecheck", "-warnings-as-errors"])
+            .arg(&bindings)
+            .output()
+            .expect("swiftc should be runnable");
+        assert!(
+            output.status.success(),
+            "the generated Swift ({name}) warned:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        // Code that names a deprecated type itself is still warned.
+        let user = temp.path().join(format!("{name}User.swift"));
+        std::fs::write(
+            &user,
+            "func user(_ value: MetaUsesOld) -> MetaOldPlain { value.plain }\n",
+        )
+        .unwrap();
+        let output = Command::new("swiftc")
+            .arg("-typecheck")
+            .arg(&bindings)
+            .arg(&user)
+            .output()
+            .expect("swiftc should be runnable");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success()
+                && stderr.contains(&format!("{name}User.swift:1:"))
+                && stderr.contains("'MetaOldPlain' is deprecated"),
+            "user code naming a deprecated type ({name}) did not warn:\n{stderr}"
+        );
+    }
+}
+
+/// A struct variant whose only field shares the variant's name is still a
+/// struct variant: serde writes `{"Value":{"value":1}}`, but the exporter used
+/// to mistake the field for a newtype payload and write `{"Value":1}`.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+#[allow(non_snake_case)]
+enum SelfNamedVariant {
+    Value {
+        /// The value.
+        value: u32,
+    },
+    Exact {
+        Exact: String,
+    },
+    Wrapped(u32),
+    Pair(u32, String),
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+#[serde(rename_all = "snake_case")]
+enum SelfNamedRenamed {
+    NotFound { not_found: u32 },
+    Other(String),
+}
+
+#[test]
+fn swift_self_named_struct_variant_round_trip() {
+    let cases = [
+        (
+            "value",
+            SelfNamedVariant::Value { value: 1 },
+            "SelfNamedVariant.value(SelfNamedVariantValueData(value: 1))",
+        ),
+        (
+            "exact",
+            SelfNamedVariant::Exact { Exact: "x".into() },
+            r#"SelfNamedVariant.exact(SelfNamedVariantExactData(exact: "x"))"#,
+        ),
+        (
+            "wrapped",
+            SelfNamedVariant::Wrapped(2),
+            "SelfNamedVariant.wrapped(2)",
+        ),
+        (
+            "pair",
+            SelfNamedVariant::Pair(3, "y".into()),
+            r#"SelfNamedVariant.pair(3, "y")"#,
+        ),
+    ];
+    let renamed = [
+        (
+            "not_found",
+            SelfNamedRenamed::NotFound { not_found: 4 },
+            "SelfNamedRenamed.notFound(SelfNamedRenamedNotFoundData(notFound: 4))",
+        ),
+        (
+            "other",
+            SelfNamedRenamed::Other("z".into()),
+            r#"SelfNamedRenamed.other("z")"#,
+        ),
+    ];
+
+    assert_eq!(
+        serde_json::to_string(&cases[0].1).unwrap(),
+        r#"{"Value":{"value":1}}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&renamed[0].1).unwrap(),
+        r#"{"not_found":{"not_found":4}}"#
+    );
+    let types = Types::default()
+        .register::<SelfNamedVariant>()
+        .register::<SelfNamedRenamed>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        let variant_checks = round_trip_checks(&exported, &cases);
+        let renamed_checks = round_trip_checks(&exported, &renamed);
+        assert!(
+            exported.contains("    /// The value.\n    public let value: UInt32\n"),
+            "{mode} dropped the field's docs:\n{exported}"
+        );
+        // Without a format, serde's renames are not applied, so only the
+        // unrenamed enum shares serde's wire shape.
+        let checks = match mode {
+            "raw" => variant_checks.clone(),
+            _ => format!("{variant_checks}{renamed_checks}"),
+        };
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+}
+
+const ROUND_TRIP_HARNESS_PRELUDE: &str = r#"
+import Foundation
+
+func expect(_ actual: String, _ expected: String, _ label: String) {
+    precondition(actual == expected, "\(label): got \(actual), want \(expected)")
+}
+
+func encode<T: Encodable>(_ value: T) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return String(data: try! encoder.encode(value), encoding: .utf8)!
+}
+
+func decode<T: Decodable>(_ json: String, _: T.Type) -> T {
+    try! JSONDecoder().decode(T.self, from: json.data(using: .utf8)!)
+}
+
+"#;
+
+/// Swift checks that each value encodes to serde's JSON and decodes back from it.
+///
+/// `PhasesFormat` may split a type into `…Serialize` and `…Deserialize` halves
+/// (and names their wrapper structs after them), so where `exported` did, the
+/// encode check uses the former and the decode check the latter.
+fn round_trip_checks<T>(exported: &str, cases: &[(&str, T, &str)]) -> String
+where
+    T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let split = phase_split_types(exported);
+    cases
+        .iter()
+        .map(|(label, value, swift)| {
+            let json = swift_sorted_json(value);
+            assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value);
+            let json = swift_literal(&json);
+            let serialize = phase_rename(swift, &split, "Serialize");
+            let deserialize = phase_rename(swift, &split, "Deserialize");
+            format!(
+                "expect(encode({serialize}), {json}, \"{label} encode\")\n\
+                 expect(encode(decode({json}, type(of: {deserialize}))), {json}, \"{label} decode\")\n"
+            )
+        })
+        .collect()
+}
+
+/// The types `PhasesFormat` split, which are declared as a two-case enum over
+/// their halves.
+fn phase_split_types(exported: &str) -> Vec<&str> {
+    exported
+        .lines()
+        .zip(exported.lines().skip(1))
+        .filter(|(_, next)| next.trim_start().starts_with("case serialize("))
+        .filter_map(|(declaration, _)| {
+            declaration
+                .strip_prefix("public enum ")?
+                .split([':', '<'])
+                .next()
+        })
+        .collect()
+}
+
+/// Insert `phase` after the split type name that starts each identifier.
+fn phase_rename(swift: &str, split: &[&str], phase: &str) -> String {
+    let mut out = String::new();
+    let mut identifier = String::new();
+    for c in swift.chars().chain(['\0']) {
+        if c.is_alphanumeric() || c == '_' {
+            identifier.push(c);
+            continue;
+        }
+        match split
+            .iter()
+            .filter(|name| identifier.starts_with(**name))
+            .max_by_key(|name| name.len())
+        {
+            Some(name) => {
+                out.push_str(name);
+                out.push_str(phase);
+                out.push_str(&identifier[name.len()..]);
+            }
+            None => out.push_str(&identifier),
+        }
+        identifier.clear();
+        if c != '\0' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveEnum {
+    Tagged(Box<RecursiveEnum>),
+    Named { inner: Box<RecursiveEnum> },
+    Holder(RecursiveHolder),
+    Pair(Box<RecursiveEnum>, u32),
+    Many(Vec<RecursiveEnum>),
+    Leaf,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveHolder {
+    child: Option<Box<RecursiveEnum>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveNode {
+    value: u32,
+    next: Option<Box<RecursiveNode>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveTuple(u32, Option<Box<RecursiveTuple>>);
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveNewtype(Option<Box<RecursiveNewtype>>);
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveA {
+    b: Option<Box<RecursiveB>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveB {
+    a: RecursiveA,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveWrap<T> {
+    v: Option<T>,
+}
+
+/// Two instantiations of one generic type, only one of which leads back. Each
+/// test enum has a struct variant so the raw format generates its codec too.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveGenericEnum {
+    A(
+        RecursiveWrap<String>,
+        RecursiveWrap<Box<RecursiveGenericEnum>>,
+    ),
+    B,
+    C {
+        x: u32,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveViaWrap {
+    a: RecursiveWrap<u32>,
+    b: RecursiveWrap<RecursiveViaEnum>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveViaEnum {
+    A(Box<RecursiveViaWrap>),
+    B,
+    C { x: u32 },
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveEither<L, R> {
+    Left(L),
+    Right(R),
+    Both { l: L, r: R },
+}
+
+/// A struct that recurses through a generic enum, which cannot be `indirect`
+/// for one instantiation, so the struct's property is boxed.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveThroughEither {
+    next: Option<Box<RecursiveEither<RecursiveThroughEither, u32>>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveThroughResult {
+    r: Option<Box<Result<RecursiveThroughResult, String>>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveGenVec<T> {
+    v: Vec<T>,
+}
+
+/// `RecursiveGenVec` keeps its elements in an array, so nothing is boxed.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveUsesGenVec {
+    w: RecursiveGenVec<RecursiveUsesGenVec>,
+}
+
+/// An associated value that recursively contains its enum must be `indirect`,
+/// whether it holds the enum directly, through its `…Data` wrapper struct or
+/// through another named type. Heap-backed collections need no `indirect`.
+/// A struct that contains itself through structs alone has no case to mark, so
+/// that property is stored behind `@SpectaIndirect`.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_recursive_types_round_trip() {
+    use RecursiveEnum::*;
+
+    let cases = [
+        (
+            "tagged",
+            Tagged(Box::new(Tagged(Box::new(Leaf)))),
+            "RecursiveEnum.tagged(.tagged(.leaf))",
+        ),
+        (
+            "named",
+            Named {
+                inner: Box::new(Leaf),
+            },
+            "RecursiveEnum.named(RecursiveEnumNamedData(inner: .leaf))",
+        ),
+        (
+            "holder",
+            Holder(RecursiveHolder {
+                child: Some(Box::new(Leaf)),
+            }),
+            "RecursiveEnum.holder(RecursiveHolder(child: .leaf))",
+        ),
+        (
+            "pair",
+            Pair(Box::new(Leaf), 1),
+            "RecursiveEnum.pair(.leaf, 1)",
+        ),
+        ("many", Many(vec![Leaf]), "RecursiveEnum.many([.leaf])"),
+    ];
+    let nodes = [(
+        "node",
+        RecursiveNode {
+            value: 1,
+            next: Some(Box::new(RecursiveNode {
+                value: 2,
+                next: None,
+            })),
+        },
+        "RecursiveNode(value: 1, next: RecursiveNode(value: 2, next: nil))",
+    )];
+    let tuples = [(
+        "tuple",
+        RecursiveTuple(1, Some(Box::new(RecursiveTuple(2, None)))),
+        "RecursiveTuple(field0: 1, field1: RecursiveTuple(field0: 2, field1: nil))",
+    )];
+    // serde writes `Some(None)` and `None` alike, so only `None` round-trips.
+    let newtypes = [(
+        "newtype",
+        RecursiveNewtype(None),
+        "RecursiveNewtype(value: nil)",
+    )];
+    let mutual = [(
+        "mutual",
+        RecursiveA {
+            b: Some(Box::new(RecursiveB {
+                a: RecursiveA { b: None },
+            })),
+        },
+        "RecursiveA(b: RecursiveB(a: RecursiveA(b: nil)))",
+    )];
+
+    let generic = [(
+        "generic",
+        RecursiveGenericEnum::A(
+            RecursiveWrap { v: None },
+            RecursiveWrap {
+                v: Some(Box::new(RecursiveGenericEnum::B)),
+            },
+        ),
+        "RecursiveGenericEnum.a(RecursiveWrap(v: nil), RecursiveWrap(v: .b))",
+    )];
+    let via = [(
+        "via",
+        RecursiveViaEnum::A(Box::new(RecursiveViaWrap {
+            a: RecursiveWrap { v: Some(1) },
+            b: RecursiveWrap {
+                v: Some(RecursiveViaEnum::B),
+            },
+        })),
+        "RecursiveViaEnum.a(RecursiveViaWrap(a: RecursiveWrap(v: 1), b: RecursiveWrap(v: .b)))",
+    )];
+    let either = [(
+        "either",
+        RecursiveThroughEither {
+            next: Some(Box::new(RecursiveEither::Left(RecursiveThroughEither {
+                next: Some(Box::new(RecursiveEither::Right(1))),
+            }))),
+        },
+        "RecursiveThroughEither(next: .left(RecursiveThroughEither(next: .right(1))))",
+    )];
+    let gen_vec = [(
+        "gen vec",
+        RecursiveUsesGenVec {
+            w: RecursiveGenVec {
+                v: vec![RecursiveUsesGenVec {
+                    w: RecursiveGenVec { v: vec![] },
+                }],
+            },
+        },
+        "RecursiveUsesGenVec(w: RecursiveGenVec(v: [RecursiveUsesGenVec(w: RecursiveGenVec(v: []))]))",
+    )];
+
+    let types = Types::default()
+        .register::<RecursiveEnum>()
+        .register::<RecursiveNode>()
+        .register::<RecursiveTuple>()
+        .register::<RecursiveNewtype>()
+        .register::<RecursiveA>()
+        .register::<RecursiveB>()
+        .register::<RecursiveGenericEnum>()
+        .register::<RecursiveViaEnum>()
+        .register::<RecursiveThroughEither>()
+        .register::<RecursiveThroughResult>()
+        .register::<RecursiveUsesGenVec>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        for case in [
+            "indirect case tagged(",
+            "indirect case named(",
+            "indirect case holder(",
+            "indirect case pair(",
+            "    case many(",
+            "    @SpectaIndirect public private(set) var next: RecursiveNode",
+            "    @SpectaIndirect public private(set) var field1: RecursiveTuple",
+            "    @SpectaIndirect public private(set) var value: RecursiveNewtype",
+            // One property per cycle of structs is boxed, preferring an `Option`.
+            "    @SpectaIndirect public private(set) var b: RecursiveB",
+            "    public let a: RecursiveA",
+            "    public let child: RecursiveEnum",
+            "indirect case a(RecursiveWrap",
+            "indirect case a(RecursiveViaWrap",
+            "    public let b: RecursiveWrap<RecursiveViaEnum",
+            "    @SpectaIndirect public private(set) var next: RecursiveEither<RecursiveThroughEither",
+            "    public let w: RecursiveGenVec<RecursiveUsesGenVec",
+            "    @SpectaIndirect public private(set) var r: Result<RecursiveThroughResult",
+        ] {
+            let case = phase_rename(case, &phase_split_types(&exported), "Serialize");
+            assert!(
+                exported.contains(&case),
+                "{mode} is missing `{case}`:\n{exported}"
+            );
+        }
+        let checks = [
+            round_trip_checks(&exported, &cases),
+            round_trip_checks(&exported, &nodes),
+            round_trip_checks(&exported, &tuples),
+            round_trip_checks(&exported, &newtypes),
+            round_trip_checks(&exported, &mutual),
+            round_trip_checks(&exported, &generic),
+            round_trip_checks(&exported, &via),
+            round_trip_checks(&exported, &either),
+            round_trip_checks(&exported, &gen_vec),
+        ]
+        .concat();
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+#[serde(untagged)]
+#[allow(non_snake_case)]
+enum UntaggedEnum {
+    Unit,
+    Text(String),
+    Pair(u32, Option<String>),
+    Empty(),
+    Named { a: u32 },
+    SelfNamed { SelfNamed: bool },
+    Number(u32),
+}
+
+/// serde writes an untagged variant's bare payload (`null` for a unit variant)
+/// and decodes the first variant, in declaration order, that matches.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_untagged_enum_round_trip() {
+    use UntaggedEnum::*;
+
+    let cases = [
+        ("unit", Unit, "UntaggedEnum.unit"),
+        ("text", Text("x".into()), r#"UntaggedEnum.text("x")"#),
+        ("pair", Pair(1, None), "UntaggedEnum.pair(1, nil)"),
+        (
+            "pair some",
+            Pair(1, Some("y".into())),
+            r#"UntaggedEnum.pair(1, "y")"#,
+        ),
+        ("empty", Empty(), "UntaggedEnum.empty"),
+        (
+            "named",
+            Named { a: 2 },
+            "UntaggedEnum.named(UntaggedEnumNamedData(a: 2))",
+        ),
+        (
+            "self named",
+            SelfNamed { SelfNamed: true },
+            "UntaggedEnum.selfNamed(UntaggedEnumSelfNamedData(selfNamed: true))",
+        ),
+        ("number", Number(3), "UntaggedEnum.number(3)"),
+    ];
+    let wire = cases
+        .iter()
+        .map(|(_, value, _)| serde_json::to_string(value).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wire,
+        [
+            "null",
+            r#""x""#,
+            "[1,null]",
+            r#"[1,"y"]"#,
+            "[]",
+            r#"{"a":2}"#,
+            r#"{"SelfNamed":true}"#,
+            "3"
+        ]
+    );
+    // serde rejects an array with extra elements rather than ignoring them.
+    let rejected = r#"[1,null,2]"#;
+    assert!(serde_json::from_str::<UntaggedEnum>(rejected).is_err());
+    let rejects = format!(
+        "precondition((try? JSONDecoder().decode(UntaggedEnum.self, from: {}.data(using: .utf8)!)) == nil, \"extra elements\")\n",
+        swift_literal(rejected)
+    );
+
+    let types = Types::default().register::<UntaggedEnum>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default()
+            .unknown_variants(true)
+            .export(&types, format)
+            .unwrap();
+        assert!(!exported.contains("JSONValue"), "{mode}:\n{exported}");
+        let checks = round_trip_checks(&exported, &cases);
+        let rejects = rejects.replace(
+            "UntaggedEnum",
+            &phase_rename("UntaggedEnum", &phase_split_types(&exported), "Deserialize"),
+        );
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}{rejects}print(\"SWIFT-OK\")\n"),
+        );
+    }
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct InlinePoint {
+    x: u32,
+    y: u32,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum InlineVariant {
+    Point(#[specta(inline)] InlinePoint),
+    Named {
+        #[specta(inline)]
+        point: InlinePoint,
+    },
+    Leaf,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct InlineHolder {
+    #[specta(inline)]
+    point: InlinePoint,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct InlineGeneric<T> {
+    value: T,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum InlineGenericVariant {
+    Value(#[specta(inline)] InlineGeneric<u32>),
+}
+
+/// An inline struct used to splice its body into a type position. Swift has no
+/// anonymous struct type, so it names the struct's declaration instead, and a
+/// generic one, which has no generic arguments left to name, is an error.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_inline_struct_names_its_declaration() {
+    let point = || InlinePoint { x: 1, y: 2 };
+    let variants = [
+        (
+            "point",
+            InlineVariant::Point(point()),
+            "InlineVariant.point(InlinePoint(x: 1, y: 2))",
+        ),
+        (
+            "named",
+            InlineVariant::Named { point: point() },
+            "InlineVariant.named(InlineVariantNamedData(point: InlinePoint(x: 1, y: 2)))",
+        ),
+    ];
+    let holders = [(
+        "holder",
+        InlineHolder { point: point() },
+        "InlineHolder(point: InlinePoint(x: 1, y: 2))",
+    )];
+
+    let types = Types::default()
+        .register::<InlineVariant>()
+        .register::<InlineHolder>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        assert!(
+            exported.contains("    case point(InlinePoint)\n"),
+            "{mode}:\n{exported}"
+        );
+        let checks = [
+            round_trip_checks(&exported, &variants),
+            round_trip_checks(&exported, &holders),
+        ]
+        .concat();
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+
+    for (mode, format, types) in
+        phase_collections(Types::default().register::<InlineGenericVariant>())
+    {
+        let err = Swift::default().export(&types, format).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("`#[specta(inline)]` struct `InlineGeneric`"),
+            "{mode}: {err}"
+        );
+    }
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum SkippedTupleField {
+    /// A pair.
+    Pair(
+        /// First.
+        u32,
+        /// Skipped.
+        #[specta(skip)]
+        #[serde(skip)]
+        String,
+        /// Third.
+        bool,
+    ),
+    Trailing(
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+        String,
+    ),
+    Single(
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+    ),
+    Named {
+        a: u32,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum SkippedTupleFields {
+    Both(
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+    ),
+}
+
+/// A skipped tuple-variant field used to panic the exporter without a format.
+/// serde leaves it out of the array, and writes a newtype whose field is skipped
+/// like a unit variant. Tuple-field docs keep their declared position.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_skipped_tuple_variant_field_round_trip() {
+    use SkippedTupleField::*;
+
+    let cases = [
+        (
+            "pair",
+            Pair(1, String::new(), true),
+            "SkippedTupleField.pair(1, true)",
+        ),
+        (
+            "trailing",
+            Trailing(0, "x".into()),
+            r#"SkippedTupleField.trailing("x")"#,
+        ),
+        ("single", Single(0), "SkippedTupleField.single"),
+    ];
+    assert_eq!(
+        cases
+            .iter()
+            .map(|(_, value, _)| serde_json::to_string(value).unwrap())
+            .collect::<Vec<_>>(),
+        [
+            r#"{"Pair":[1,true]}"#,
+            r#"{"Trailing":["x"]}"#,
+            r#""Single""#
+        ]
+    );
+
+    let types = Types::default().register::<SkippedTupleField>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        let checks = round_trip_checks(&exported, &cases);
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+
+    let raw = Swift::default()
+        .export(
+            &Types::default().register::<SkippedTupleField>(),
+            IdentityFormat,
+        )
+        .unwrap();
+    assert!(
+        raw.contains(
+            "    /// A pair.\n    ///\n    /// - 0: First.\n    /// - 2: Third.\n    case pair(UInt32, Bool)\n"
+        ),
+        "{raw}"
+    );
+
+    // serde writes `{"Both":[]}`, which a case cannot carry.
+    for (mode, format, types) in
+        phase_collections(Types::default().register::<SkippedTupleFields>())
+    {
+        let err = Swift::default().export(&types, format).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("variant `Both` has a payload that Swift's `Codable` cannot encode"),
+            "{mode}: {err}"
+        );
+    }
+}
+
+/// A user type may be called `Indirect`: the generated wrapper is
+/// `SpectaIndirect`, so the names cannot collide.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct Indirect {
+    next: Option<Box<Indirect>>,
+}
+
+#[test]
+fn swift_user_type_named_indirect() {
+    let cases = [(
+        "indirect",
+        Indirect {
+            next: Some(Box::new(Indirect { next: None })),
+        },
+        "Indirect(next: Indirect(next: nil))",
+    )];
+    let exported = Swift::default()
+        .export(
+            &Types::default().register::<Indirect>(),
+            specta_serde::Format,
+        )
+        .unwrap();
+    assert!(
+        exported.contains("    @SpectaIndirect public private(set) var next: Indirect?\n"),
+        "{exported}"
+    );
+    let checks = round_trip_checks(&exported, &cases);
+    run_swift(
+        &exported,
+        &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+    );
 }

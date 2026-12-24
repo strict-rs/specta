@@ -211,7 +211,7 @@ struct TaskMetadata {
     created_by: u32,
     last_modified_by: u32,
     version: u32,
-    custom_fields: Vec<(String, String)>,
+    custom_fields: Vec<String>,
     attachments: Vec<Attachment>,
     watchers: Vec<u32>,
     dependencies: Vec<u32>,
@@ -387,7 +387,7 @@ fn main() {
         .register::<SystemMetrics>();
 
     // Export with default settings
-    let total_types = types.len();
+    let total_types = types.named_len();
     let swift = Swift::default();
     let output = swift.export(&types, specta_serde::Format).unwrap();
 

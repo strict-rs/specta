@@ -369,63 +369,77 @@ fn files_layout_requires_export_to() {
 #[test]
 fn reports_contextual_errors() {
     let mut invalid = Types::default();
-    NamedDataType::new("not-valid", &mut invalid, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("not-valid");
         ndt.module_path = "api".into();
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::bool));
-    });
+        invalid.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&invalid, Identity),
         Err(specta_rust::Error::InvalidIdentifier { name, .. }) if name == "not-valid"
     ));
 
     let mut underscore = Types::default();
-    NamedDataType::new("_", &mut underscore, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("_");
         ndt.ty = Some(Struct::unit().into());
-    });
+        underscore.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&underscore, Identity),
         Err(specta_rust::Error::InvalidIdentifier { name, .. }) if name == "_"
     ));
 
     let mut opaque = Types::default();
-    NamedDataType::new("Opaque", &mut opaque, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Opaque");
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(Reference::opaque("custom").into()))
                 .build(),
         );
-    });
+        opaque.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&opaque, Identity),
         Err(specta_rust::Error::UnsupportedOpaque { path, .. }) if path.ends_with("Opaque.value")
     ));
 
     let mut dependency_types = Types::default();
-    let dependency = NamedDataType::new("Dependency", &mut dependency_types, |_, ndt| {
+    let dependency = {
+        let mut ndt = NamedDataType::new("Dependency");
         ndt.ty = Some(Struct::unit().into());
-    });
+        dependency_types.declare(ndt)
+    };
     let mut dangling = Types::default();
-    NamedDataType::new("Container", &mut dangling, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Container");
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(dependency.reference(Vec::new()).into()))
                 .build(),
         );
-    });
+        dangling.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&dangling, Identity),
         Err(specta_rust::Error::DanglingReference { path, .. }) if path.ends_with("Container.value")
     ));
 
     let mut duplicate = Types::default();
-    NamedDataType::new("Same", &mut duplicate, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Same");
         ndt.module_path = "one".into();
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::u8));
-    });
-    NamedDataType::new("Same", &mut duplicate, |_, ndt| {
+        duplicate.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Same");
         ndt.module_path = "two".into();
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::u16));
-    });
+        duplicate.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&duplicate, Identity),
         Err(specta_rust::Error::DuplicateTypeName { name, .. }) if name == "Same"
@@ -436,23 +450,29 @@ fn reports_contextual_errors() {
         .unwrap();
 
     let mut collision = Types::default();
-    NamedDataType::new("api", &mut collision, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("api");
         ndt.module_path = "".into();
         ndt.ty = Some(Struct::unit().into());
-    });
-    NamedDataType::new("Thing", &mut collision, |_, ndt| {
+        collision.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Thing");
         ndt.module_path = "api".into();
         ndt.ty = Some(Struct::unit().into());
-    });
+        collision.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().layout(Layout::Modules).export(&collision, Identity),
         Err(specta_rust::Error::ModuleTypeCollision { name, .. }) if name == "api"
     ));
 
     let mut unstable = Types::default();
-    NamedDataType::new("Half", &mut unstable, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Half");
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::f16));
-    });
+        unstable.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&unstable, Identity),
         Err(specta_rust::Error::UnsupportedPrimitive {
@@ -462,17 +482,20 @@ fn reports_contextual_errors() {
     ));
 
     let mut unused = Types::default();
-    NamedDataType::new("Unused", &mut unused, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Unused");
         ndt.generics = vec![GenericDefinition::new("T".into(), None)].into();
         ndt.ty = Some(Struct::unit().into());
-    });
+        unused.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&unused, Identity),
         Err(specta_rust::Error::UnusedGeneric { name, .. }) if name == "T"
     ));
 
     let mut skipped_generic = Types::default();
-    NamedDataType::new("Skipped", &mut skipped_generic, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Skipped");
         ndt.generics = vec![GenericDefinition::new("T".into(), None)].into();
         let mut enm = Enum::default();
         enm.variants = vec![
@@ -486,7 +509,8 @@ fn reports_contextual_errors() {
             ("Visible".into(), Variant::unit()),
         ];
         ndt.ty = Some(enm.into());
-    });
+        skipped_generic.declare(ndt)
+    };
     assert!(matches!(
         Rust::default().export(&skipped_generic, Identity),
         Err(specta_rust::Error::UnusedGeneric { name, .. }) if name == "T"
@@ -536,7 +560,8 @@ fn formats_each_datatype_once() {
         .unwrap();
     assert!(output.contains("value: i16"), "{output}");
     assert!(!output.contains("value: i32"), "{output}");
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // The root reference, the declaration body, and its field.
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
 }
 
 #[test]
@@ -563,10 +588,12 @@ fn formats_the_top_level_named_datatype() {
     }
 
     let mut types = Types::default();
-    NamedDataType::new("Alias", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Alias");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::i8));
-    });
+        types.declare(ndt)
+    };
     let output = Rust::default().export(&types, Promote).unwrap();
     assert!(output.contains("pub type Alias = i16;"), "{output}");
 }
@@ -597,7 +624,8 @@ fn formats_generic_defaults_and_helper_type_graphs() {
     }
 
     let mut types = Types::default();
-    let alias = NamedDataType::new("Alias", &mut types, |_, ndt| {
+    let alias = {
+        let mut ndt = NamedDataType::new("Alias");
         ndt.module_path = "".into();
         ndt.generics = vec![GenericDefinition::new(
             "T".into(),
@@ -605,7 +633,8 @@ fn formats_generic_defaults_and_helper_type_graphs() {
         )]
         .into();
         ndt.ty = Some(Generic::new("T".into()).into());
-    });
+        types.declare(ndt)
+    };
     let output = Rust::default().export(&types, RenameGraph).unwrap();
     assert!(output.contains("Renamed<T = i16>"), "{output}");
     assert_eq!(
@@ -616,17 +645,59 @@ fn formats_generic_defaults_and_helper_type_graphs() {
     );
 }
 
+/// `inline` and `reference` render a datatype that is not part of the graph,
+/// so the caller's format must still be applied to it.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn inline_applies_the_format_to_the_datatype() {
+    struct Promote;
+
+    impl Format for Promote {
+        fn map_types<'a>(
+            &'a self,
+            types: &'a Types,
+        ) -> Result<Cow<'a, Types>, specta::FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            ty: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+            Ok(match ty {
+                DataType::Primitive(specta::datatype::Primitive::i8) => {
+                    Cow::Owned(DataType::Primitive(specta::datatype::Primitive::i16))
+                }
+                ty => Cow::Borrowed(ty),
+            })
+        }
+    }
+
+    let ty = DataType::Nullable(Box::new(DataType::Primitive(
+        specta::datatype::Primitive::i8,
+    )));
+    assert_eq!(
+        Rust::default()
+            .inline(&Types::default(), &ty, Promote)
+            .unwrap(),
+        "::std::option::Option<i16>"
+    );
+}
+
 #[test]
 fn opaque_renderer_and_inline_helpers() {
     let mut types = Types::default();
     let opaque = Reference::opaque("custom");
-    NamedDataType::new("Opaque", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Opaque");
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(opaque.clone().into()))
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
     let exporter = Rust::default().opaque_type(|_| Some("std::path::PathBuf".into()));
     assert!(
         exporter
@@ -702,7 +773,8 @@ fn custom_header_keeps_generated_marker() {
 #[test]
 fn exports_named_alias_with_generic_default() {
     let mut types = Types::default();
-    NamedDataType::new("Items", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Items");
         ndt.module_path = "".into();
         ndt.generics = vec![GenericDefinition::new(
             "T".into(),
@@ -710,7 +782,8 @@ fn exports_named_alias_with_generic_default() {
         )]
         .into();
         ndt.ty = Some(List::new(Generic::new("T".into()).into()).into());
-    });
+        types.declare(ndt)
+    };
     let output = Rust::default().export(&types, Identity).unwrap();
     assert!(
         output.contains("pub type Items<T = u8> = ::std::vec::Vec<T>;"),
@@ -722,7 +795,8 @@ fn exports_named_alias_with_generic_default() {
 #[test]
 fn generated_nonstandard_names_compile_with_denied_warnings() {
     let mut types = Types::default();
-    NamedDataType::new("TypeName", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("TypeName");
         ndt.module_path = "API".into();
         ndt.ty = Some(
             Struct::named()
@@ -732,7 +806,8 @@ fn generated_nonstandard_names_compile_with_denied_warnings() {
                 )
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
     let output = Rust::default()
         .layout(Layout::Modules)
         .export(&types, Identity)
@@ -982,6 +1057,107 @@ fn dropping_the_container_repr_changes_the_wire_shape() {
         serde_json::to_string(&WithoutRepr::Text("hi".into())).unwrap(),
         "{\"Text\":\"hi\"}",
         "without the container repr serde externally tags the payload"
+    );
+}
+
+/// A field or variant rename overrides the container rule, so it has to be
+/// carried into the generated source even though the container attributes alone
+/// were already emitted.
+#[test]
+fn field_and_variant_renames_are_emitted_for_serde_derives() {
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    struct SourceStruct {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    enum SourceEnum {
+        #[serde(rename = "left-side")]
+        Left {
+            #[serde(rename = "type")]
+            kind: String,
+        },
+        #[serde(rename(serialize = "right", deserialize = "right2"))]
+        Right,
+    }
+
+    let types = Types::default()
+        .register::<SourceStruct>()
+        .register::<SourceEnum>();
+    let output = Rust::default()
+        .derive("serde::Serialize")
+        .derive("serde::Deserialize")
+        .export(&types, Identity)
+        .unwrap();
+
+    assert!(
+        output.contains(r#"#[serde(rename = "type")]"#),
+        "field rename missing from generated source:\n{output}"
+    );
+    assert!(
+        output.contains(r#"#[serde(rename = "left-side")]"#),
+        "variant rename missing from generated source:\n{output}"
+    );
+    assert!(
+        output.contains(r#"#[serde(rename(serialize = "right", deserialize = "right2"))]"#),
+        "split variant rename missing from generated source:\n{output}"
+    );
+
+    // The generated declarations speak the same wire format as the source.
+    #[derive(Serialize)]
+    struct GeneratedStruct {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    #[derive(Serialize)]
+    enum GeneratedEnum {
+        #[serde(rename = "left-side")]
+        Left {
+            #[serde(rename = "type")]
+            kind: String,
+        },
+        #[serde(rename(serialize = "right", deserialize = "right2"))]
+        Right,
+    }
+
+    let source = serde_json::to_string(&SourceStruct { kind: "x".into() }).unwrap();
+    assert_eq!(source, r#"{"type":"x"}"#);
+    assert_eq!(
+        serde_json::to_string(&GeneratedStruct { kind: "x".into() }).unwrap(),
+        source
+    );
+    let source = serde_json::to_string(&SourceEnum::Left { kind: "x".into() }).unwrap();
+    assert_eq!(source, r#"{"left-side":{"type":"x"}}"#);
+    assert_eq!(
+        serde_json::to_string(&GeneratedEnum::Left { kind: "x".into() }).unwrap(),
+        source
+    );
+    assert_eq!(
+        serde_json::to_string(&SourceEnum::Right).unwrap(),
+        serde_json::to_string(&GeneratedEnum::Right).unwrap()
+    );
+}
+
+/// Renames are serde metadata; they must not leak into an export which does not
+/// derive serde.
+#[test]
+fn member_renames_are_left_alone_without_serde_derives() {
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    struct Renamed {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    let types = Types::default().register::<Renamed>();
+    let output = Rust::default().export(&types, Identity).unwrap();
+    assert!(
+        !output.contains("serde"),
+        "serde attributes leaked into a non-serde export:\n{output}"
     );
 }
 

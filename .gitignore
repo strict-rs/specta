@@ -37,6 +37,13 @@ cov/
 /mutants.out.old/
 **/*.bk
 Cargo.lock
+!/Cargo.lock
+!/stask/Cargo.lock
+/tests/effect-typecheck/generated
+/tests/kotlin-typecheck/generated
+/tests/kotlin-typecheck/lib
+/tests/kotlin-typecheck/build
+/specta-elm/.temp
 .idea/
 .vscode/
 *.swp

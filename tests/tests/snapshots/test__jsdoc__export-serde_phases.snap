@@ -77,19 +77,21 @@ UntaggedWithAlias: /**
 	*/
 
 Range<i32>: /**
+	* @template T
 	* @typedef {{
 	*		start: T,
 	*		end: T,
-	*	}} Range<T>
+	*	}} Range
 	* @property {T} start
 	* @property {T} end
 	*/
 
 RangeInclusive<i32>: /**
+	* @template T
 	* @typedef {{
 	*		start: T,
 	*		end: T,
-	*	}} RangeInclusive<T>
+	*	}} RangeInclusive
 	* @property {T} start
 	* @property {T} end
 	*/
@@ -107,7 +109,9 @@ Cow<'static, i32>:
 Vec<i32>: 
 Vec<MyEnum>: 
 Result<String, i32>: /**
-	* @typedef {({ Ok: T }) & { Err?: never } | ({ Err: E }) & { Ok?: never }} Result<T, E>
+	* @template T
+	* @template E
+	* @typedef {({ Ok: T }) & { Err?: never } | ({ Err: E }) & { Ok?: never }} Result
 	* @property {{ Ok: T }} Ok
 	* @property {{ Err: E }} Err
 	*/
@@ -190,16 +194,18 @@ InlinerStruct: /**
 	*/
 
 GenericStruct<i32>: /**
+	* @template T
 	* @typedef {{
 	*		arg: T,
-	*	}} GenericStruct<T>
+	*	}} GenericStruct
 	* @property {T} arg
 	*/
 
 GenericStruct<String>: /**
+	* @template T
 	* @typedef {{
 	*		arg: T,
-	*	}} GenericStruct<T>
+	*	}} GenericStruct
 	* @property {T} arg
 	*/
 
@@ -346,16 +352,18 @@ Issue281<'_>: /**
 	*/
 
 LifetimeGenericStruct<'_, i32>: /**
+	* @template T
 	* @typedef {{
 	*		borrowed: T[],
 	*		owned: T[],
-	*	}} LifetimeGenericStruct<T>
+	*	}} LifetimeGenericStruct
 	* @property {T[]} borrowed
 	* @property {T[]} owned
 	*/
 
 LifetimeGenericEnum<'_, i32>: /**
-	* @typedef {({ Borrowed: T }) & { Owned?: never } | ({ Owned: T }) & { Borrowed?: never }} LifetimeGenericEnum<T>
+	* @template T
+	* @typedef {({ Borrowed: T }) & { Owned?: never } | ({ Owned: T }) & { Borrowed?: never }} LifetimeGenericEnum
 	* @property {{ Borrowed: T }} Borrowed
 	* @property {{ Owned: T }} Owned
 	*/
@@ -431,7 +439,8 @@ ContainerTypeOverrideGeneric<Box<dyn Any>>: /**
 	*/
 
 ContainerTypeOverrideToGeneric<i32>: /**
-	* @typedef {T} ContainerTypeOverrideToGeneric<T>
+	* @template T
+	* @typedef {T} ContainerTypeOverrideToGeneric
 	*/
 
 ContainerTypeOverrideTuple: /**
@@ -439,7 +448,8 @@ ContainerTypeOverrideTuple: /**
 	*/
 
 ContainerTypeOverrideTupleGeneric<i32>: /**
-	* @typedef {[T, string]} ContainerTypeOverrideTupleGeneric<T>
+	* @template T
+	* @typedef {[T, string]} ContainerTypeOverrideTupleGeneric
 	*/
 
 InvalidToValidType: /**
@@ -459,7 +469,8 @@ TupleStructWithRep: /**
 	*/
 
 GenericTupleStruct<String>: /**
-	* @typedef {T} GenericTupleStruct<T>
+	* @template T
+	* @typedef {T} GenericTupleStruct
 	* @property {T} "0"
 	*/
 
@@ -666,17 +677,8 @@ DeprecatedTypeWithMsg2: /**
 DeprecatedFields: /**
 	* @typedef {{
 	*		a: number,
-	*		/**
-	*		 * @deprecated
-	*		 */
 	*		b: string,
-	*		/**
-	*		 * @deprecated This field is cringe!
-	*		 */
 	*		c: string,
-	*		/**
-	*		 * @deprecated This field is cringe!
-	*		 */
 	*		d: string,
 	*	}} DeprecatedFields
 	* @property {number} a
@@ -686,53 +688,17 @@ DeprecatedFields: /**
 	*/
 
 DeprecatedTupleVariant: /**
-	* @typedef {[
-	*	/**
-	*	 * @deprecated
-	*	 */
-	* string, 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* string, 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* number]} DeprecatedTupleVariant
+	* @typedef {[string, string, number]} DeprecatedTupleVariant
 	* @property {string} "0" - @deprecated
 	* @property {string} "1" - @deprecated Nope
 	* @property {number} "2" - @deprecated Nope
 	*/
 
 DeprecatedEnumVariants: /**
-	* @typedef {
-	*	/**
-	*	 * @deprecated
-	*	 */
-	* "A" | 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* "B" | 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* "C"} DeprecatedEnumVariants
-	* @property {
-	* /**
-	*  * @deprecated
-	*  */
-	* "A"} A - @deprecated
-	* @property {
-	* /**
-	*  * @deprecated Nope
-	*  */
-	* "B"} B - @deprecated Nope
-	* @property {
-	* /**
-	*  * @deprecated Nope
-	*  */
-	* "C"} C - @deprecated Nope
+	* @typedef {"A" | "B" | "C"} DeprecatedEnumVariants
+	* @property {"A"} A - @deprecated
+	* @property {"B"} B - @deprecated Nope
+	* @property {"C"} C - @deprecated Nope
 	*/
 
 CommentedStruct: /**
@@ -740,10 +706,6 @@ CommentedStruct: /**
 	*  Some more triple-slash comment
 	*
 	* @typedef {{
-	*		/**
-	*		 *  Some triple-slash comment
-	*		 *  Some more triple-slash comment
-	*		 */
 	*		a: number,
 	*	}} CommentedStruct
 	* @property {number} a - Some triple-slash comment Some more triple-slash comment
@@ -753,39 +715,11 @@ CommentedEnum: /**
 	*  Some triple-slash comment
 	*  Some more triple-slash comment
 	*
-	* @typedef {
-	*	/**
-	*	 *  Some triple-slash comment
-	*	 *  Some more triple-slash comment
-	*	 */
-	* ({ A: number }) & { B?: never } | 
-	*	/**
-	*	 *  Some triple-slash comment
-	*	 *  Some more triple-slash comment
-	*	 */
-	* ({ B: {
-	* 	/**
-	* 	 *  Some triple-slash comment
-	* 	 *  Some more triple-slash comment
-	* 	 */
+	* @typedef {({ A: number }) & { B?: never } | ({ B: {
 	* 	a: number,
 	* } }) & { A?: never }} CommentedEnum
-	* @property {
-	* /**
-	*  *  Some triple-slash comment
-	*  *  Some more triple-slash comment
-	*  */
-	* { A: number }} A - Some triple-slash comment Some more triple-slash comment
-	* @property {
-	* /**
-	*  *  Some triple-slash comment
-	*  *  Some more triple-slash comment
-	*  */
-	* { B: {
-	* 	/**
-	* 	 *  Some triple-slash comment
-	* 	 *  Some more triple-slash comment
-	* 	 */
+	* @property {{ A: number }} A - Some triple-slash comment Some more triple-slash comment
+	* @property {{ B: {
 	* 	a: number,
 	* } }} B - Some triple-slash comment Some more triple-slash comment
 	*/
@@ -793,66 +727,66 @@ CommentedEnum: /**
 SingleLineComment: /**
 	*  Some single-line comment
 	*
-	* @typedef {
-	*	/**  Some single-line comment */
-	* ({ A: number }) & { B?: never } | 
-	*	/**  Some single-line comment */
-	* ({ B: {
-	* 	/**  Some single-line comment */
+	* @typedef {({ A: number }) & { B?: never } | ({ B: {
 	* 	a: number,
 	* } }) & { A?: never }} SingleLineComment
-	* @property {
-	* /**  Some single-line comment */
-	* { A: number }} A - Some single-line comment
-	* @property {
-	* /**  Some single-line comment */
-	* { B: {
-	* 	/**  Some single-line comment */
+	* @property {{ A: number }} A - Some single-line comment
+	* @property {{ B: {
 	* 	a: number,
 	* } }} B - Some single-line comment
 	*/
 
 NonGeneric: /**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
 	*/
 
 HalfGenericA<u8>: /**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
 	*/
 
 HalfGenericB<bool>: /**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
 	*/
 
 FullGeneric<u8, bool>: /**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
 	*/
 
 Another<bool>: /**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
 	*/
@@ -861,9 +795,10 @@ MapA<u32>:
 MapB<u32>: 
 MapC<u32>: 
 AGenericStruct<u32>: /**
+	* @template T
 	* @typedef {{
 	*		field: Demo<T, boolean>,
-	*	}} AGenericStruct<T>
+	*	}} AGenericStruct
 	* @property {Demo<T, boolean>} field
 	*/
 
@@ -1122,10 +1057,10 @@ Issue221External: /**
 InternallyTaggedD: /**
 	* @typedef {{
 	* 	type: "A",
-	* } & { [key in string]: string }} InternallyTaggedD
+	* } & { [key in string]: string | "A" }} InternallyTaggedD
 	* @property {{
 	* 	type: "A",
-	* } & { [key in string]: string }} A
+	* } & { [key in string]: string | "A" }} A
 	*/
 
 InternallyTaggedE: /**
@@ -1336,28 +1271,31 @@ TupleNested: /**
 	*/
 
 Generic1<()>: /**
+	* @template T
 	* @typedef {{
 	*		value: T,
 	*		values: T[],
-	*	}} Generic1<T>
+	*	}} Generic1
 	* @property {T} value
 	* @property {T[]} values
 	*/
 
 GenericAutoBound<()>: /**
+	* @template T
 	* @typedef {{
 	*		value: T,
 	*		values: T[],
-	*	}} GenericAutoBound<T>
+	*	}} GenericAutoBound
 	* @property {T} value
 	* @property {T[]} values
 	*/
 
 GenericAutoBound2<()>: /**
+	* @template T
 	* @typedef {{
 	*		value: T,
 	*		values: T[],
-	*	}} GenericAutoBound2<T>
+	*	}} GenericAutoBound2
 	* @property {T} value
 	* @property {T[]} values
 	*/
@@ -1374,11 +1312,14 @@ Container1: /**
 	*/
 
 Generic2<(), String, i32>: /**
+	* @template A
+	* @template B
+	* @template C
 	* @typedef {({ A: A }) & { B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ B: [B, B, B] }) & { A?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ C: C[] }) & { A?: never; B?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ D: A[][][] }) & { A?: never; B?: never; C?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ E: {
 	* 	a: A,
 	* 	b: B,
 	* 	c: C,
-	* } }) & { A?: never; B?: never; C?: never; D?: never; X?: never; Y?: never; Z?: never } | ({ X: number[] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; Y?: never; Z?: never } | ({ Y: number }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Z?: never } | ({ Z: number[][] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never }} Generic2<A, B, C>
+	* } }) & { A?: never; B?: never; C?: never; D?: never; X?: never; Y?: never; Z?: never } | ({ X: number[] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; Y?: never; Z?: never } | ({ Y: number }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Z?: never } | ({ Z: number[][] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never }} Generic2
 	* @property {{ A: A }} A
 	* @property {{ B: [B, B, B] }} B
 	* @property {{ C: C[] }} C
@@ -1394,18 +1335,21 @@ Generic2<(), String, i32>: /**
 	*/
 
 GenericNewType1<()>: /**
-	* @typedef {T[][]} GenericNewType1<T>
+	* @template T
+	* @typedef {T[][]} GenericNewType1
 	* @property {T[][]} "0"
 	*/
 
 GenericTuple<()>: /**
-	* @typedef {[T, T[], T[][]]} GenericTuple<T>
+	* @template T
+	* @typedef {[T, T[], T[][]]} GenericTuple
 	* @property {T} "0"
 	* @property {T[]} "1"
 	* @property {T[][]} "2"
 	*/
 
 GenericStruct2<()>: /**
+	* @template T
 	* @typedef {{
 	*		a: T,
 	*		b: [T, T],
@@ -1415,7 +1359,7 @@ GenericStruct2<()>: /**
 	*		f: T[],
 	*		g: T[][],
 	*		h: ([([T, T]), ([T, T]), ([T, T])])[],
-	*	}} GenericStruct2<T>
+	*	}} GenericStruct2
 	* @property {T} a
 	* @property {[T, T]} b
 	* @property {[T, [T, T]]} c
@@ -1429,9 +1373,10 @@ GenericStruct2<()>: /**
 InlineGenericNewtype<String>: 
 InlineGenericNested<String>: 
 InlineFlattenGenericsG<()>: /**
+	* @template T
 	* @typedef {{
 	*		t: T,
-	*	}} InlineFlattenGenericsG<T>
+	*	}} InlineFlattenGenericsG
 	* @property {T} t
 	*/
 
@@ -1449,59 +1394,70 @@ InlineFlattenGenerics: /**
 	*/
 
 GenericDefault: /**
+	* @template [T=string]
 	* @typedef {{
 	*		value: T,
-	*	}} GenericDefault<T = string>
+	*	}} GenericDefault
 	* @property {T} value
 	*/
 
 ChainedGenericDefault: /**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
 	*/
 
 ChainedGenericDefault<String, String>: /**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
 	*/
 
 ChainedGenericDefault<i32>: /**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
 	*/
 
 ChainedGenericDefault<String, i32>: /**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
 	*/
 
 GenericDefaultSkipped: /**
+	* @template T
 	* @typedef {{
 	*		value: T,
-	*	}} GenericDefaultSkipped<T>
+	*	}} GenericDefaultSkipped
 	* @property {T} value
 	*/
 
 GenericDefaultSkippedNonType: /**
+	* @template T
 	* @typedef {{
 	*		value: number,
-	*	}} GenericDefaultSkippedNonType<T>
+	*	}} GenericDefaultSkippedNonType
 	* @property {number} value
 	*/
 

@@ -88,13 +88,10 @@ impl Remapper {
     /// Specta deliberately does not expose this as a global option. Calling this
     /// is you explicitly asserting — in the spirit of an `unsafe` block — that
     /// you accept that trade-off for these types, and only as a last resort.
-    /// Prefer:
-    ///
-    /// - leaving them as `bigint` (the default), which is lossless;
-    /// - a framework with lossless BigInt support, such as Tauri Specta or
-    ///   TauRPC, if you control the runtime;
-    /// - overriding a single type with `specta_typescript::Number`, rather than
-    ///   every integer at once.
+    /// Prefer the per-field fixes in the
+    /// [BigInt guidance](https://docs.rs/specta-typescript/latest/specta_typescript/struct.Error.html#bigint-forbidden):
+    /// a narrower integer, a string on the wire, or `specta_typescript::Number`
+    /// on a single field.
     ///
     /// As with any [`rule`](Self::rule), you must ensure Serde applies the same
     /// representation to the runtime data for the type contract to stay sound.
@@ -119,6 +116,19 @@ impl Remapper {
     /// original everywhere else.
     ///
     /// </div>
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use specta::Types;
+    /// use specta_util::Remapper;
+    ///
+    /// let types = Types::default();
+    /// let typescript_types = Remapper::new()
+    ///     .dangerous_bigints_as_number()
+    ///     .remap_types(types.clone());
+    /// # let _ = (types, typescript_types);
+    /// ```
     pub fn dangerous_bigints_as_number(mut self) -> Self {
         for signed in [Primitive::i64, Primitive::i128, Primitive::isize] {
             self = self.rule(
@@ -137,26 +147,34 @@ impl Remapper {
 
     /// Applies the remap operation to a datatype, returning the remapped datatype.
     pub fn remap_dt(&self, mut dt: DataType) -> DataType {
-        let active_rules = vec![false; self.rules.len()];
-        self.remap_internal(&mut dt, &active_rules);
+        self.remap_in_place(&mut dt);
         dt
     }
 
     /// Applies the remap operation to every datatype in a [`Types`] collection, returning the remapped collection.
     pub fn remap_types(&self, types: Types) -> Types {
-        types.map(|mut ndt| {
-            ndt.generics.to_mut().iter_mut().for_each(|generic| {
-                if let Some(dt) = &mut generic.default {
-                    let active_rules = vec![false; self.rules.len()];
-                    self.remap_internal(dt, &active_rules);
+        types
+            .map_roots(|mut dt| {
+                self.remap_in_place(&mut dt);
+                dt
+            })
+            .map(|mut ndt| {
+                ndt.generics
+                    .to_mut()
+                    .iter_mut()
+                    .filter_map(|generic| generic.default.as_mut())
+                    .for_each(|dt| self.remap_in_place(dt));
+                if let Some(dt) = &mut ndt.ty {
+                    self.remap_in_place(dt);
                 }
-            });
-            if let Some(dt) = &mut ndt.ty {
-                let active_rules = vec![false; self.rules.len()];
-                self.remap_internal(dt, &active_rules);
-            }
-            ndt
-        })
+                ndt
+            })
+    }
+
+    /// Remaps `dt` in place with a fresh rule-activation state.
+    fn remap_in_place(&self, dt: &mut DataType) {
+        let active_rules = vec![false; self.rules.len()];
+        self.remap_internal(dt, &active_rules);
     }
 
     fn remap_internal(&self, dt: &mut DataType, active_rules: &[bool]) {
@@ -305,14 +323,14 @@ mod tests {
     #[test]
     fn remaps_named_type_bodies() {
         let mut types = Types::default();
-        NamedDataType::new("User", &mut types, |_, ty| {
-            ty.ty = Some(
-                Struct::named()
-                    .field("id", Field::new(Primitive::u32.into()))
-                    .field("active", Field::new(Primitive::i32.into()))
-                    .build(),
-            );
-        });
+        let mut ty = NamedDataType::new("User");
+        ty.ty = Some(
+            Struct::named()
+                .field("id", Field::new(Primitive::u32.into()))
+                .field("active", Field::new(Primitive::i32.into()))
+                .build(),
+        );
+        types.declare(ty);
 
         let types = Remapper::new()
             .rule(Primitive::u32.into(), Primitive::str.into())
@@ -355,6 +373,29 @@ mod tests {
         assert_eq!(
             remapper.remap_dt(Primitive::f128.into()),
             Primitive::f128.into()
+        );
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use specta::{
+        Types,
+        datatype::{DataType, Primitive},
+    };
+
+    use super::Remapper;
+
+    #[test]
+    fn remaps_registered_roots() {
+        let types = Types::default().register::<u32>();
+        let remapped = Remapper::new()
+            .rule(Primitive::u32.into(), Primitive::str.into())
+            .remap_types(types);
+
+        assert_eq!(
+            remapped.roots().cloned().collect::<Vec<_>>(),
+            vec![DataType::Primitive(Primitive::str)]
         );
     }
 }

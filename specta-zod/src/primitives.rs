@@ -5,10 +5,9 @@ use std::{borrow::Cow, collections::HashSet, fmt::Write as _};
 use specta::{
     Types,
     datatype::{
-        DataType, Enum, Fields, GenericReference, List, Map, NamedDataType, NamedReference,
+        DataType, Enum, Fields, Generic, List, Map, NamedDataType, NamedReference,
         NamedReferenceType, OpaqueReference, Primitive, Reference, Struct, Tuple,
     },
-    markers::{OPTIONAL_FLATTEN_UNION_MARKER, STRICT_OBJECT_MARKER},
 };
 use specta_typescript::{Layout as TypescriptLayout, Typescript};
 
@@ -16,7 +15,7 @@ use crate::{Error, Layout, Zod, map_keys, opaque, reserved_names::RESERVED_TYPE_
 
 pub(crate) type TypeRenderStack = Vec<(Cow<'static, str>, Cow<'static, str>)>;
 
-fn named_reference_generics(r: &NamedReference) -> Result<&[(GenericReference, DataType)], Error> {
+fn named_reference_generics(r: &NamedReference) -> Result<&[(Generic, DataType)], Error> {
     match &r.inner {
         NamedReferenceType::Reference { generics, .. } => Ok(generics),
         NamedReferenceType::Inline { .. } => Ok(&[]),
@@ -148,7 +147,7 @@ fn export_single_internal(
                 );
             }
             for module_path in types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .map(|ndt| ndt.module_path.as_ref())
                 .filter(|path| !path.is_empty() && *path != ndt.module_path.as_ref())
                 .collect::<std::collections::BTreeSet<_>>()
@@ -165,7 +164,7 @@ fn export_single_internal(
             }
         } else if exporter.layout == Layout::Namespaces {
             let mut module_paths = types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .map(|ndt| ndt.module_path.as_ref())
                 .filter(|path| !path.is_empty())
                 .collect::<std::collections::BTreeSet<_>>()
@@ -515,7 +514,7 @@ fn typescript_alias_fields(fields: &mut Fields, types: &Types) {
 fn contains_zod_define(
     dt: &DataType,
     types: &Types,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     stack: &mut Vec<NamedReference>,
 ) -> bool {
     match dt {
@@ -582,7 +581,7 @@ fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
         fields: &Fields,
         types: &Types,
         map_key: bool,
-        generics: &[(GenericReference, DataType)],
+        generics: &[(Generic, DataType)],
         stack: &mut Vec<NamedReference>,
         result: &mut HashSet<String>,
     ) {
@@ -605,7 +604,7 @@ fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
         dt: &DataType,
         types: &Types,
         map_key: bool,
-        generics: &[(GenericReference, DataType)],
+        generics: &[(Generic, DataType)],
         stack: &mut Vec<NamedReference>,
         result: &mut HashSet<String>,
     ) {
@@ -744,7 +743,7 @@ fn named_map_key_parameters(ndt: &NamedDataType, types: &Types) -> HashSet<Strin
 fn fields_contain_zod_define(
     fields: &Fields,
     types: &Types,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     stack: &mut Vec<NamedReference>,
 ) -> bool {
     match fields {
@@ -883,7 +882,7 @@ pub(crate) fn datatype_with_inline_attr(
     types: &Types,
     dt: &DataType,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     inline: bool,
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
@@ -905,7 +904,7 @@ fn datatype(
     types: &Types,
     dt: &DataType,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     force_inline_ref: bool,
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
@@ -1061,6 +1060,18 @@ fn datatype(
     Ok(())
 }
 
+/// A Rust `String` is always valid UTF-8, so it can never contain a lone
+/// UTF-16 surrogate. JavaScript strings can, so both string schemas reject
+/// them. With the `u` flag the character class only matches unpaired
+/// surrogates, not the halves of a surrogate pair.
+const STR_SCHEMA: &str = r"z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))";
+
+/// A Rust `char` is one Unicode scalar value, so it is never a lone surrogate
+/// and never an empty string. `[...value].length` counts code points, so it
+/// alone accepts a single lone surrogate; the extra check rejects it.
+const CHAR_SCHEMA: &str =
+    r"z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))";
+
 fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
     use Primitive::*;
 
@@ -1077,8 +1088,8 @@ fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'sta
             return Err(Error::bigint_forbidden(location.join(".")));
         }
         Primitive::bool => "z.boolean()",
-        str => "z.string()",
-        char => "z.string().refine((value) => [...value].length === 1)",
+        str => STR_SCHEMA,
+        char => CHAR_SCHEMA,
     })
 }
 
@@ -1088,7 +1099,7 @@ fn list_dt(
     types: &Types,
     l: &List,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     let mut dt = String::new();
@@ -1125,7 +1136,7 @@ fn map_dt(
     types: &Types,
     m: &Map,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     let mut resolved_key = m.key_ty().clone();
@@ -1167,11 +1178,7 @@ fn map_dt(
     Ok(())
 }
 
-fn map_key_is_finite(
-    dt: &DataType,
-    types: &Types,
-    generics: &[(GenericReference, DataType)],
-) -> bool {
+fn map_key_is_finite(dt: &DataType, types: &Types, generics: &[(Generic, DataType)]) -> bool {
     match dt {
         DataType::Primitive(Primitive::bool) => true,
         DataType::Enum(enm) => enm
@@ -1224,14 +1231,12 @@ fn map_key_datatype(
     types: &Types,
     dt: &DataType,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(Primitive::str) => s.push_str("z.string()"),
-        DataType::Primitive(Primitive::char) => {
-            s.push_str("z.string().refine((value) => [...value].length === 1)")
-        }
+        DataType::Primitive(Primitive::str) => s.push_str(STR_SCHEMA),
+        DataType::Primitive(Primitive::char) => s.push_str(CHAR_SCHEMA),
         DataType::Primitive(Primitive::bool) => s.push_str(r#"z.enum(["true", "false"])"#),
         DataType::Primitive(Primitive::i8) => s.push_str(
             r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -128 && Number(value) <= 127)",
@@ -1362,7 +1367,13 @@ fn map_key_datatype(
             }
         }
         DataType::Reference(Reference::Named(reference)) => {
-            crate::references::track_nr(reference);
+            // Inline references (e.g. `std::string::String`) have no declaration
+            // to import; their definition is rendered in place below. Tracking one
+            // here would emit a dangling `import * as std$string from "./std/string"`
+            // in `Layout::Files`. `reference_named_dt` guards the same way.
+            if !matches!(reference.inner, NamedReferenceType::Inline { .. }) {
+                crate::references::track_nr(reference);
+            }
             let ty = named_reference_ty(types, reference)?;
             let reference_generics = resolved_reference_generics(reference, generics)?;
             map_key_datatype(
@@ -1408,8 +1419,8 @@ fn map_key_datatype(
 
 fn resolved_reference_generics(
     reference: &NamedReference,
-    outer_generics: &[(GenericReference, DataType)],
-) -> Result<Vec<(GenericReference, DataType)>, Error> {
+    outer_generics: &[(Generic, DataType)],
+) -> Result<Vec<(Generic, DataType)>, Error> {
     named_reference_generics(reference).map(|generics| {
         generics
             .iter()
@@ -1422,7 +1433,7 @@ fn resolved_reference_generics(
     })
 }
 
-fn substitute_generics(dt: &mut DataType, generics: &[(GenericReference, DataType)]) {
+fn substitute_generics(dt: &mut DataType, generics: &[(Generic, DataType)]) {
     match dt {
         DataType::Generic(generic) => {
             if let Some((_, replacement)) =
@@ -1464,7 +1475,7 @@ fn substitute_generics(dt: &mut DataType, generics: &[(GenericReference, DataTyp
     }
 }
 
-fn substitute_field_generics(fields: &mut Fields, generics: &[(GenericReference, DataType)]) {
+fn substitute_field_generics(fields: &mut Fields, generics: &[(Generic, DataType)]) {
     match fields {
         Fields::Unit => {}
         Fields::Unnamed(fields) => fields
@@ -1486,7 +1497,7 @@ fn tuple_dt(
     types: &Types,
     t: &Tuple,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match t.elements.as_slice() {
@@ -1521,7 +1532,7 @@ fn struct_dt(
     types: &Types,
     st: &Struct,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match &st.fields {
@@ -1631,7 +1642,7 @@ fn struct_dt(
 fn object_field_keys(
     dt: &DataType,
     types: &Types,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     visiting: &mut HashSet<NamedReference>,
 ) -> Option<HashSet<String>> {
     match dt {
@@ -1702,7 +1713,7 @@ fn object_field_keys(
 fn object_field_keys_for_fields(
     fields: &Fields,
     types: &Types,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     visiting: &mut HashSet<NamedReference>,
 ) -> Option<HashSet<String>> {
     match fields {
@@ -1732,11 +1743,13 @@ fn enum_dt(
     types: &Types,
     e: &Enum,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
     allowed_object_keys: &[&str],
 ) -> Result<(), Error> {
-    let optional_flatten_union = e.attributes.contains_key(OPTIONAL_FLATTEN_UNION_MARKER);
+    let optional_flatten_union = e
+        .attributes
+        .contains_key("specta_serde:optional_flatten_union");
     let entries = e
         .variants
         .iter()
@@ -1757,7 +1770,7 @@ fn enum_dt(
     let variants = entries
         .into_iter()
         .map(|(name, variant, keys)| -> Result<Option<String>, Error> {
-            let strict_object = variant.attributes.contains_key(STRICT_OBJECT_MARKER);
+            let strict_object = variant.attributes.contains_key("specta:strict_object");
             let rendered = enum_variant_dt(
                 exporter,
                 types,
@@ -1823,7 +1836,7 @@ fn enum_variant_dt(
     variant: &specta::datatype::Variant,
     strict_object: bool,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
     allowed_object_keys: &[&str],
 ) -> Result<Option<String>, Error> {
@@ -1957,7 +1970,7 @@ fn reference_dt(
     types: &Types,
     r: &Reference,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match r {
@@ -1968,7 +1981,7 @@ fn reference_dt(
     }
 }
 
-fn generic_dt(s: &mut String, g: &GenericReference) {
+fn generic_dt(s: &mut String, g: &Generic) {
     s.push_str(g.name());
 }
 
@@ -1999,7 +2012,7 @@ fn reference_named_dt(
     types: &Types,
     r: &NamedReference,
     location: Vec<Cow<'static, str>>,
-    generics: &[(GenericReference, DataType)],
+    generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     let ndt = types
@@ -2120,7 +2133,14 @@ pub(crate) fn exported_type_name(exporter: &Zod, ndt: &NamedDataType) -> Cow<'st
     match exporter.layout {
         Layout::Namespaces | Layout::FlatFile | Layout::Files => ndt.name.clone(),
         Layout::ModulePrefixedName => {
-            let mut s = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
+            // `module_path!()` keeps the `r#` prefix of a raw identifier, which
+            // is not a valid TypeScript identifier.
+            let mut s = ndt
+                .module_path
+                .split("::")
+                .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+                .collect::<Vec<_>>()
+                .join("_");
             if !s.is_empty() {
                 s.push('_');
             }

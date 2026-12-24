@@ -196,6 +196,107 @@ struct InnerPayload {
     value: String,
 }
 
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "context", content = "data", rename_all = "camelCase")]
+enum ApiError {
+    Auth(AuthApiError),
+    RateLimited,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "reason", content = "params", rename_all = "camelCase")]
+enum AuthApiError {
+    CredentialsInvalid,
+    SignInRemoved { cause: SignInRemovalCause },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "snake_case")]
+enum SignInRemovalCause {
+    Remote,
+    AccountDeleted,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "camelCase")]
+enum RouteSessionType {
+    Anonymous,
+    SignupOnboarding,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InternallyTagged {
+    Empty,
+    Named { cause: SignInRemovalCause },
+    NewType(InternalPayload),
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct InternalPayload {
+    value: i32,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(untagged)]
+enum UntaggedPayload {
+    Unit,
+    Text(String),
+}
+
+/// An all-unit enum with an internal tag still encodes as `{"kind": "..."}`, not a bare
+/// string, so it needs the generated serializer rather than a Kotlinx string enum.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AllUnitInternal {
+    Empty,
+    Second,
+}
+
+/// Serde writes nullable payloads as `null` even when it also tolerates them being absent.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind", content = "data")]
+enum AdjacentOptional {
+    Value(Option<String>),
+    Named { maybe: Option<String> },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+enum DefaultedFields {
+    Named {
+        #[serde(default)]
+        defaulted: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted: Option<u8>,
+    },
+}
+
+/// A Kotlin keyword as a type name must still be able to own generated helper declarations.
+#[derive(Type, Serialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind", content = "data")]
+enum Package {
+    A { value: i32 },
+}
+
+#[derive(Type, Serialize)]
+#[specta(collect = false)]
+#[serde(rename = "object", tag = "kind", content = "data")]
+enum ReservedNameAdjacent {
+    A { value: i32 },
+}
+
 #[derive(Type)]
 #[specta(collect = false)]
 enum SelfNamedRawVariant {
@@ -253,8 +354,9 @@ fn kotlin_raw_enum_keeps_self_named_field() {
 #[test]
 fn kotlin_rejects_non_exportable_named_references() {
     let mut types = Types::default();
-    let hidden = specta::datatype::NamedDataType::new("Hidden", &mut types, |_, _| {});
-    specta::datatype::NamedDataType::new("UsesHidden", &mut types, |_, datatype| {
+    let hidden = types.declare(specta::datatype::NamedDataType::new("Hidden"));
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("UsesHidden");
         datatype.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -263,7 +365,8 @@ fn kotlin_rejects_non_exportable_named_references() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     let error = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -278,21 +381,26 @@ fn kotlin_rejects_non_exportable_named_references() {
 #[test]
 fn kotlin_rejects_recursive_aliases_and_preserves_literal_payloads() {
     let mut recursive = Types::default();
-    specta::datatype::NamedDataType::new("RecursiveAlias", &mut recursive, |_, datatype| {
-        let reference = datatype.reference(vec![]);
-        datatype.ty = Some(DataType::Reference(reference));
-    });
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("RecursiveAlias");
+        let self_ref = recursive.declare(datatype.clone());
+        datatype.ty = Some(DataType::Reference(self_ref.reference(vec![])));
+        *recursive.get_mut(&self_ref).expect("declared above") = datatype;
+        self_ref
+    };
     let error = Kotlin::default()
         .export(&recursive, IdentityFormat)
         .expect_err("recursive Kotlin aliases must be rejected");
     assert!(error.to_string().contains("recursive Kotlin typealiases"));
 
     let mut indirect = Types::default();
-    let alias_a = specta::datatype::NamedDataType::new("AliasA", &mut indirect, |_, _| {});
-    let alias_b = specta::datatype::NamedDataType::new("AliasB", &mut indirect, |_, datatype| {
+    let alias_a = indirect.declare(specta::datatype::NamedDataType::new("AliasA"));
+    let alias_b = {
+        let mut datatype = specta::datatype::NamedDataType::new("AliasB");
         datatype.ty = Some(DataType::Reference(alias_a.reference(vec![])));
-    });
-    indirect.iter_mut(|datatype| {
+        indirect.declare(datatype)
+    };
+    indirect.for_each_named_mut(|datatype| {
         if datatype.name == "AliasA" {
             datatype.ty = Some(DataType::Reference(alias_b.reference(vec![])));
         }
@@ -349,10 +457,12 @@ fn kotlin_rejects_generics_that_shadow_their_declaration() {
     use specta::datatype::{GenericDefinition, NamedDataType, Struct};
 
     let mut types = Types::default();
-    NamedDataType::new("Node", &mut types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("Node");
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("Node"), None)]);
         datatype.ty = Some(DataType::Struct(Struct::unit()));
-    });
+        types.declare(datatype)
+    };
 
     assert!(matches!(
         Kotlin::default().export(&types, IdentityFormat),
@@ -365,7 +475,8 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     use specta::datatype::{Enum, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("Collision", &mut types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("Collision");
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("T"), None)]);
         let mut enm = Enum::default();
         for variant in ["Collision", "T", "TVariant"] {
@@ -373,7 +484,8 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
                 .push((Cow::Owned(variant.to_owned()), Variant::unit()));
         }
         datatype.ty = Some(DataType::Enum(enm));
-    });
+        types.declare(datatype)
+    };
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -383,7 +495,8 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     assert!(output.contains("class TVariantVariant<T>"));
 
     let mut root_types = Types::default();
-    NamedDataType::new("RootVariants", &mut root_types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("RootVariants");
         let mut enm = Enum::default();
         enm.variants.push((
             Cow::Borrowed("Kotlin"),
@@ -394,7 +507,8 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
                 .build(),
         ));
         datatype.ty = Some(DataType::Enum(enm));
-    });
+        root_types.declare(datatype)
+    };
     let output = Kotlin::default()
         .naming(NamingConvention::SnakeCase)
         .export(&root_types, IdentityFormat)
@@ -402,12 +516,14 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     assert!(output.contains("class kotlinVariant"));
 
     let mut keyword_types = Types::default();
-    NamedDataType::new("KeywordVariants", &mut keyword_types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("KeywordVariants");
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("when"), None)]);
         let mut enm = Enum::default();
         enm.variants.push((Cow::Borrowed("When"), Variant::unit()));
         datatype.ty = Some(DataType::Enum(enm));
-    });
+        keyword_types.declare(datatype)
+    };
     let output = Kotlin::default()
         .naming(NamingConvention::SnakeCase)
         .export(&keyword_types, IdentityFormat)
@@ -415,12 +531,14 @@ fn kotlin_renames_enum_variants_that_shadow_parent_scope() {
     assert!(output.contains("class whenVariant<`when`>"));
 
     let mut modifier_types = Types::default();
-    NamedDataType::new("ModifierVariants", &mut modifier_types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("ModifierVariants");
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("out"), None)]);
         let mut enm = Enum::default();
         enm.variants.push((Cow::Borrowed("Out"), Variant::unit()));
         datatype.ty = Some(DataType::Enum(enm));
-    });
+        modifier_types.declare(datatype)
+    };
     let output = Kotlin::default()
         .naming(NamingConvention::SnakeCase)
         .export(&modifier_types, IdentityFormat)
@@ -435,13 +553,15 @@ fn kotlin_rejects_declarations_that_shadow_generic_modifiers() {
     for modifier in ["out", "reified"] {
         let mut types = Types::default();
         let declaration = if modifier == "out" { "Out" } else { modifier };
-        NamedDataType::new(declaration, &mut types, |_, datatype| {
+        {
+            let mut datatype = NamedDataType::new(declaration);
             datatype.generics = Cow::Owned(vec![GenericDefinition::new(
                 Cow::Owned(modifier.to_owned()),
                 None,
             )]);
             datatype.ty = Some(DataType::Struct(Struct::unit()));
-        });
+            types.declare(datatype)
+        };
 
         let exporter = Kotlin::default().naming(if modifier == "out" {
             NamingConvention::SnakeCase
@@ -461,10 +581,12 @@ fn kotlin_wraps_bare_generic_aliases_in_value_classes() {
 
     let mut types = Types::default();
     let generic = Generic::new(Cow::Borrowed("T"));
-    let identity = NamedDataType::new("Identity", &mut types, |_, datatype| {
+    let identity = {
+        let mut datatype = NamedDataType::new("Identity");
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("T"), None)]);
         datatype.ty = Some(DataType::Generic(generic.clone()));
-    });
+        types.declare(datatype)
+    };
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -484,7 +606,8 @@ fn kotlin_wraps_bare_generic_aliases_in_value_classes() {
         .expect_err("mutable generic wrappers cannot preserve scalar Kotlinx encoding");
     assert!(error.to_string().contains("generic wrappers"));
 
-    NamedDataType::new("UsesIdentity", &mut types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("UsesIdentity");
         datatype.ty = Some(
             Struct::named()
                 .field(
@@ -496,7 +619,8 @@ fn kotlin_wraps_bare_generic_aliases_in_value_classes() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
     let output = Kotlin::default()
         .serialization(Serialization::Kotlinx)
         .export(&types, IdentityFormat)
@@ -513,11 +637,13 @@ fn optional_nullable_fallbacks_do_not_get_duplicate_markers() {
     struct UnsupportedOpaque;
 
     let mut types = Types::default();
-    NamedDataType::new("OpaqueContainer", &mut types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("OpaqueContainer");
         let mut field = Field::new(Reference::opaque(UnsupportedOpaque).into());
         field.optional = true;
         datatype.ty = Some(Struct::named().field("value", field).build());
-    });
+        types.declare(datatype)
+    };
 
     let output = Kotlin::default()
         .unknown_types(UnknownType::Any)
@@ -532,10 +658,12 @@ fn kotlin_rejects_generics_that_shadow_root_namespaces() {
     use specta::datatype::{GenericDefinition, NamedDataType, Struct};
 
     let mut types = Types::default();
-    NamedDataType::new("GenericRoot", &mut types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("GenericRoot");
         datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("kotlin"), None)]);
         datatype.ty = Some(DataType::Struct(Struct::unit()));
-    });
+        types.declare(datatype)
+    };
 
     assert!(matches!(
         Kotlin::default().export(&types, IdentityFormat),
@@ -567,15 +695,18 @@ fn kotlin_rejects_unknown_and_duplicate_generic_arguments() {
 
     for (arguments, expected) in cases {
         let mut types = Types::default();
-        let target = NamedDataType::new("GenericTarget", &mut types, |_, datatype| {
+        let target = {
+            let mut datatype = NamedDataType::new("GenericTarget");
             datatype.generics = Cow::Owned(vec![GenericDefinition::new(Cow::Borrowed("T"), None)]);
             datatype.ty = Some(
                 Struct::named()
                     .field("value", Field::new(DataType::Generic(generic.clone())))
                     .build(),
             );
-        });
-        NamedDataType::new("GenericUser", &mut types, |_, datatype| {
+            types.declare(datatype)
+        };
+        {
+            let mut datatype = NamedDataType::new("GenericUser");
             datatype.ty = Some(
                 Struct::named()
                     .field(
@@ -584,7 +715,8 @@ fn kotlin_rejects_unknown_and_duplicate_generic_arguments() {
                     )
                     .build(),
             );
-        });
+            types.declare(datatype)
+        };
 
         let error = Kotlin::default()
             .export(&types, IdentityFormat)
@@ -600,7 +732,8 @@ fn kotlin_escapes_generic_modifier_keywords() {
     let out = Generic::new(Cow::Borrowed("out"));
     let reified = Generic::new(Cow::Borrowed("reified"));
     let mut types = Types::default();
-    NamedDataType::new("ContextualGenerics", &mut types, |_, datatype| {
+    {
+        let mut datatype = NamedDataType::new("ContextualGenerics");
         datatype.generics = Cow::Owned(vec![
             GenericDefinition::new(Cow::Borrowed("out"), None),
             GenericDefinition::new(Cow::Borrowed("reified"), None),
@@ -611,7 +744,8 @@ fn kotlin_escapes_generic_modifier_keywords() {
                 .field("second", Field::new(DataType::Generic(reified)))
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -633,6 +767,242 @@ fn kotlin_export_serde() {
             .export(&raw_types(), specta_serde::Format)
             .expect("Serde-formatted Kotlin export should succeed")
     );
+}
+
+/// The reporter's shapes from specta-rs/specta#630: adjacently tagged enums with unit and
+/// struct variants, serde renames and an internally tagged enum whose newtype variant must be
+/// flattened. `unknown_variants` adds the fallback a newer producer needs.
+#[test]
+fn kotlin_export_kotlinx_tagged_enums() {
+    insta::assert_snapshot!(
+        "kotlin-export-kotlinx-tagged-enums",
+        Kotlin::default()
+            .package("dev.specta.generated")
+            .serialization(Serialization::Kotlinx)
+            .unknown_variants(true)
+            .export(
+                &Types::default()
+                    .register::<ApiError>()
+                    .register::<AuthApiError>()
+                    .register::<SignInRemovalCause>()
+                    .register::<RouteSessionType>()
+                    .register::<InternallyTagged>()
+                    .register::<InternalPayload>(),
+                specta_serde::Format
+            )
+            .expect("tagged enums should export with a generated Kotlinx serializer")
+    );
+}
+
+#[test]
+fn kotlin_unknown_variants_are_opt_in() {
+    let types = Types::default().register::<ApiError>();
+
+    let plain = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(&types, specta_serde::Format)
+        .expect("a tagged enum exports without unknown variants");
+    assert!(!plain.contains("data class Unknown"), "{plain}");
+    assert!(
+        plain.contains(
+            "throw kotlinx.serialization.SerializationException(\"Unknown ApiError tag: \" + tag)"
+        ),
+        "{plain}"
+    );
+
+    let fallback = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .unknown_variants(true)
+        .export(&types, specta_serde::Format)
+        .expect("a tagged enum exports with unknown variants");
+    assert!(
+        fallback.contains("public data class Unknown(\n        public val tag: kotlin.String,\n        public val content: kotlinx.serialization.json.JsonElement? = null,"),
+        "{fallback}"
+    );
+    assert!(
+        fallback
+            .contains("else -> ApiError.Unknown(tag, if (payload.isEmpty()) null else payload)"),
+        "{fallback}"
+    );
+}
+
+#[test]
+fn kotlin_none_hoists_inline_payloads_and_drops_the_tag() {
+    let output = Kotlin::default()
+        .export(
+            &Types::default()
+                .register::<ApiError>()
+                .register::<AuthApiError>()
+                .register::<SignInRemovalCause>()
+                .register::<RouteSessionType>(),
+            specta_serde::Format,
+        )
+        .expect("plain declarations should model every payload field");
+
+    // An adjacent struct payload is a named class instead of `Map<String, Any?>`.
+    assert!(
+        output.contains(
+            "public data class AuthApiErrorSignInRemovedData(\n    public val cause: SignInRemovalCause\n)"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("public val params: AuthApiErrorSignInRemovedData"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("Map<kotlin.String, kotlin.Any?>"),
+        "{output}"
+    );
+
+    // The variant name already carries the tag, so it is not repeated as a field.
+    assert!(!output.contains("public val reason:"), "{output}");
+    assert!(!output.contains("public val context:"), "{output}");
+
+    // Serde's wire spelling is recorded for plain enums.
+    assert!(
+        output.contains(
+            "public enum class SignInRemovalCause(public val wireValue: kotlin.String) {\n    Remote(\"remote\"),\n    AccountDeleted(\"account_deleted\")\n}"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains(
+            "public enum class RouteSessionType(public val wireValue: kotlin.String) {\n    Anonymous(\"anonymous\"),\n    SignupOnboarding(\"signupOnboarding\")\n}"
+        ),
+        "{output}"
+    );
+}
+
+#[test]
+fn kotlin_kotlinx_tagged_unit_enums_keep_their_object_envelope() {
+    let output = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default().register::<AllUnitInternal>(),
+            specta_serde::Format,
+        )
+        .expect("an all-unit internally tagged enum still encodes as an object");
+
+    // A Kotlinx string enum would write `"empty"`, while Serde writes `{"kind":"empty"}`.
+    assert!(
+        output.contains(
+            "@kotlinx.serialization.Serializable(with = AllUnitInternalSerializer::class)"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("public object AllUnitInternalSerializer"),
+        "{output}"
+    );
+    assert!(
+        output.contains("put(\"kind\", kotlinx.serialization.json.JsonPrimitive(\"empty\"))"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("public enum class AllUnitInternal"),
+        "{output}"
+    );
+
+    // Externally tagged all-unit enums are bare strings, so they stay Kotlinx string enums.
+    let external = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default().register::<SignInRemovalCause>(),
+            specta_serde::Format,
+        )
+        .expect("an externally tagged all-unit enum is a string enum");
+    assert!(
+        external.contains("public enum class SignInRemovalCause"),
+        "{external}"
+    );
+}
+
+#[test]
+fn kotlin_kotlinx_keeps_defaulted_optionals_on_the_wire() {
+    let output = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default()
+                .register::<AdjacentOptional>()
+                .register::<DefaultedFields>(),
+            specta_serde::Format,
+        )
+        .expect("optional nullable payloads must stay encodable");
+
+    // Serde writes a nil `Option` as `null`, even where it also accepts a missing key: a
+    // nullable adjacent payload and a `#[serde(default)]` field both need `@EncodeDefault`.
+    for property in [
+        "@kotlinx.serialization.EncodeDefault\n        public val data: kotlin.String? = null",
+        "@kotlinx.serialization.EncodeDefault\n    public val maybe: kotlin.String? = null",
+        "@kotlinx.serialization.EncodeDefault\n        public val defaulted: kotlin.UByte? = null",
+    ] {
+        assert!(output.contains(property), "{output}");
+    }
+
+    // `skip_serializing_if` really may omit the key, so it keeps the Kotlin default.
+    assert!(
+        output.contains("\n        public val omitted: kotlin.UByte? = null"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("@kotlinx.serialization.EncodeDefault\n        public val omitted"),
+        "{output}"
+    );
+}
+
+#[test]
+fn kotlin_backticked_names_do_not_break_generated_declarations() {
+    let kotlinx = Kotlin::default()
+        .naming(NamingConvention::SnakeCase)
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default().register::<Package>(),
+            specta_serde::Format,
+        )
+        .expect("a keyword type name must still be able to own a serializer");
+    assert!(
+        kotlinx.contains("public sealed interface `package`"),
+        "{kotlinx}"
+    );
+    assert!(
+        kotlinx.contains("public object packageSerializer"),
+        "{kotlinx}"
+    );
+    assert!(kotlinx.contains("packageAData"), "{kotlinx}");
+
+    let plain = Kotlin::default()
+        .export(
+            &Types::default().register::<ReservedNameAdjacent>(),
+            specta_serde::Format,
+        )
+        .expect("a keyword type name must still be able to own a hoisted payload");
+    assert!(
+        plain.contains("public sealed interface `object`"),
+        "{plain}"
+    );
+    assert!(plain.contains("public data class objectAData("), "{plain}");
+}
+
+#[test]
+fn kotlin_kotlinx_rejects_representations_without_a_discriminator() {
+    let untagged = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default().register::<UntaggedPayload>(),
+            specta_serde::Format,
+        )
+        .expect_err("untagged enums have no tag to dispatch on");
+    assert!(untagged.to_string().contains("untagged"), "{untagged}");
+
+    let generic = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default().register::<Event<String>>(),
+            specta_serde::Format,
+        )
+        .expect_err("a generic enum needs a per-instantiation serializer");
+    assert!(generic.to_string().contains("generic enums"), "{generic}");
 }
 
 #[test]
@@ -720,13 +1090,14 @@ fn kotlinx_is_opt_in_and_rejects_incompatible_wire_shapes() {
         )
         .expect("generated names must not shadow fully qualified Kotlinx annotations");
     assert!(!supported.contains("import kotlinx.serialization"));
+    assert!(!supported.contains("InternalSerializationApi"));
     assert!(supported.contains("@file:kotlin.OptIn"));
     assert!(supported.contains("@kotlinx.serialization.Serializable"));
     assert!(supported.contains("@kotlinx.serialization.EncodeDefault"));
     assert!(supported.contains("@kotlin.jvm.JvmInline"));
 
     let mut deprecated_types = Types::default().register::<OptIn>();
-    deprecated_types.iter_mut(|datatype| {
+    deprecated_types.for_each_named_mut(|datatype| {
         datatype.deprecated = Some(specta::datatype::Deprecated::new());
     });
     let supported = Kotlin::default()
@@ -734,17 +1105,40 @@ fn kotlinx_is_opt_in_and_rejects_incompatible_wire_shapes() {
         .expect("deprecation annotations should be namespace-safe");
     assert!(supported.contains("@kotlin.Deprecated"));
 
-    let error = Kotlin::default()
+    let supported = Kotlin::default()
         .serialization(Serialization::Kotlinx)
         .export(
-            &Types::default().register::<Event<String>>(),
+            &Types::default().register::<KeywordEnum>(),
             specta_serde::Format,
         )
-        .expect_err("payload enums require a representation-aware custom serializer");
+        .expect("unit-only enums encode exactly like a Kotlinx string enum");
     assert!(
-        error
-            .to_string()
-            .contains("cannot preserve every Serde enum representation")
+        supported.contains("public enum class KeywordEnum"),
+        "{supported}"
+    );
+    assert!(
+        supported.contains("@kotlinx.serialization.SerialName(\"when\")"),
+        "{supported}"
+    );
+
+    let supported = Kotlin::default()
+        .serialization(Serialization::Kotlinx)
+        .export(
+            &Types::default()
+                .register::<SelfNamedRawVariant>()
+                .register::<InnerPayload>(),
+            specta_serde::Format,
+        )
+        .expect("payload enums require and receive a representation-aware custom serializer");
+    assert!(
+        supported.contains(
+            "@kotlinx.serialization.Serializable(with = SelfNamedRawVariantSerializer::class)"
+        ),
+        "{supported}"
+    );
+    assert!(
+        supported.contains("public object SelfNamedRawVariantSerializer"),
+        "{supported}"
     );
 
     let mutable_newtype = Kotlin::default()
@@ -784,7 +1178,8 @@ fn kotlinx_is_opt_in_and_rejects_incompatible_wire_shapes() {
 #[test]
 fn kotlin_qualifies_builtins_that_generated_types_can_shadow() {
     let mut types = Types::default();
-    specta::datatype::NamedDataType::new("String", &mut types, |_, datatype| {
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("String");
         datatype.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -795,7 +1190,8 @@ fn kotlin_qualifies_builtins_that_generated_types_can_shadow() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     let output = Kotlin::default()
         .export(&types, IdentityFormat)
@@ -808,9 +1204,11 @@ fn kotlin_qualifies_builtins_that_generated_types_can_shadow() {
 fn kotlin_rejects_names_that_shadow_root_namespaces() {
     for name in ["kotlin", "kotlinx", "java"] {
         let mut types = Types::default();
-        specta::datatype::NamedDataType::new(name, &mut types, |_, datatype| {
+        {
+            let mut datatype = specta::datatype::NamedDataType::new(name);
             datatype.ty = Some(DataType::Struct(specta::datatype::Struct::unit()));
-        });
+            types.declare(datatype)
+        };
         assert!(matches!(
             Kotlin::default().export(&types, IdentityFormat),
             Err(Error::ReservedNamespace { name: actual, .. }) if actual == name
@@ -895,9 +1293,11 @@ fn kotlin_export_to_creates_parent_directories() {
 #[test]
 fn kotlin_rejects_unsafe_filenames_and_member_collisions() {
     let mut unsafe_types = Types::default();
-    specta::datatype::NamedDataType::new("../../escape", &mut unsafe_types, |_, datatype| {
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("../../escape");
         datatype.ty = Some(DataType::Struct(specta::datatype::Struct::unit()));
-    });
+        unsafe_types.declare(datatype)
+    };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
     std::fs::create_dir_all(&root).expect("temporary workspace directory should be creatable");
     let temp = TempDir::new_in(root).expect("temporary export directory should be creatable");
@@ -911,7 +1311,8 @@ fn kotlin_rejects_unsafe_filenames_and_member_collisions() {
     ));
 
     let mut collision_types = Types::default();
-    specta::datatype::NamedDataType::new("Collision", &mut collision_types, |_, datatype| {
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("Collision");
         datatype.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -928,7 +1329,8 @@ fn kotlin_rejects_unsafe_filenames_and_member_collisions() {
                 )
                 .build(),
         );
-    });
+        collision_types.declare(datatype)
+    };
     assert!(matches!(
         Kotlin::default()
             .naming(NamingConvention::CamelCase)
@@ -943,7 +1345,7 @@ fn kotlin_exports_shared_type_corpus() {
     // `crate::types()` adds a synthetic `Primitives` record whose stringify-based field names
     // intentionally contain duplicates. It is useful to TypeScript's structural snapshots but
     // cannot be a Kotlin constructor, so exercise the actual collected named corpus here.
-    types.iter_mut(|datatype| {
+    types.for_each_named_mut(|datatype| {
         if datatype.name == "Primitives" {
             datatype.ty = None;
         }
@@ -991,4 +1393,26 @@ fn kotlin_renders_an_uninhabited_element_type_as_never() {
         )
         .expect("an uninhabited element type should export");
     assert!(output.contains("kotlin.Never"), "{output}");
+}
+
+/// Kotlin's bare-identifier grammar is narrower than `char::is_alphanumeric`:
+/// a superscript digit is alphanumeric, but Kotlin only accepts it inside
+/// backticks.
+#[derive(Type, Serialize)]
+#[specta(collect = false)]
+struct SuperscriptUnit {
+    #[serde(rename = "m²")]
+    meters: i32,
+}
+
+#[test]
+fn kotlin_backticks_identifiers_it_cannot_parse_bare() {
+    let output = Kotlin::default()
+        .export(
+            &Types::default().register::<SuperscriptUnit>(),
+            specta_serde::Format,
+        )
+        .expect("a superscript field name should export");
+    assert!(output.contains("`m²`"), "{output}");
+    assert!(!output.contains("val m²"), "{output}");
 }

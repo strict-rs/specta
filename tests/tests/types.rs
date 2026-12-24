@@ -40,9 +40,11 @@ macro_rules! types {
 
         // This allows us to end-to-end test primitives.
         // Many types won't be directly added to the `Types`, as they are not named.
-        specta::datatype::NamedDataType::new("Primitives", &mut types, |_, ndt| {
-            ndt.ty = Some(s.build());
-        });
+        {
+let mut ndt = specta::datatype::NamedDataType::new("Primitives");
+ndt.ty = Some(s.build());
+types.declare(ndt)
+};
 
         // Test `selection!`
         {
@@ -82,6 +84,7 @@ macro_rules! types {
     }};
 }
 
+/// The primitive types paired with the wire representation they export as.
 #[rustfmt::skip]
 pub fn types() -> (Types, Vec<(&'static str, DataType)>) {
     types!(
@@ -415,6 +418,7 @@ pub fn types() -> (Types, Vec<(&'static str, DataType)>) {
     )
 }
 
+/// Types whose wire representation differs between the serde phases.
 #[rustfmt::skip]
 pub fn types_phased() -> (Types, Vec<(&'static str, DataType)>) {
     let mut types = Types::default();
@@ -949,9 +953,11 @@ struct InvalidToValidType {
 #[specta(collect = false, transparent)]
 struct TupleStruct(String);
 
+// repr(transparent) is a layout attribute; the wire shape comes from the
+// explicit specta(transparent).
 #[repr(transparent)]
 #[derive(Type)]
-#[specta(collect = false)]
+#[specta(collect = false, transparent)]
 struct TupleStructWithRep(String);
 
 #[derive(Type)]
@@ -2657,7 +2663,7 @@ fn transparent_wrappers_have_distinct_ids() {
     let id_a = TransparentA::definition(&mut types);
     let id_b = TransparentB::definition(&mut types);
     let names = types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .map(|ndt| ndt.name.as_ref())
         .collect::<Vec<_>>();
 
@@ -2671,7 +2677,7 @@ fn struct_collects_all_transparent_field_types() {
     let mut types = Types::default();
     UsesTransparent::definition(&mut types);
     let names = types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .map(|ndt| ndt.name.as_ref())
         .collect::<Vec<_>>();
 
@@ -2738,4 +2744,268 @@ fn phased_mixed_untagged_variants_split_per_phase() {
         .expect("typescript export should succeed");
 
     insta::assert_snapshot!("serde-mixed-untagged-phased-typescript", ts);
+}
+
+#[test]
+fn variant_builder_field_mut_borrows_the_builder() {
+    let mut named = specta::datatype::Variant::named();
+    named.field_mut(
+        "value",
+        specta::datatype::Field::new(specta::datatype::Primitive::str.into()),
+    );
+    assert!(matches!(
+        named.build().fields,
+        specta::datatype::Fields::Named(fields) if fields.fields.len() == 1
+    ));
+
+    let mut unnamed = specta::datatype::Variant::unnamed();
+    unnamed.field_mut(specta::datatype::Field::new(
+        specta::datatype::Primitive::bool.into(),
+    ));
+    assert!(matches!(
+        unnamed.build().fields,
+        specta::datatype::Fields::Unnamed(fields) if fields.fields.len() == 1
+    ));
+}
+
+#[derive(Type)]
+#[specta(type = &'static str)]
+struct TypeOverrideReference;
+
+#[test]
+fn type_override_accepts_reference_types_with_explicit_lifetimes() {
+    let mut types = Types::default();
+    let DataType::Reference(specta::datatype::Reference::Named(reference)) =
+        <TypeOverrideReference as Type>::definition(&mut types)
+    else {
+        panic!("the override should be exported as a named type");
+    };
+    assert_eq!(
+        types.get(&reference).and_then(|ndt| ndt.ty.as_ref()),
+        Some(&DataType::Primitive(specta::datatype::Primitive::str))
+    );
+}
+
+#[derive(Type)]
+enum SkippedVariantOverride {
+    #[specta(skip, type = NotAType)]
+    Hidden(NotAType),
+    Visible,
+}
+
+struct NotAType;
+
+#[test]
+fn skipped_variant_does_not_resolve_its_type_override() {
+    let mut types = Types::default();
+    let DataType::Reference(specta::datatype::Reference::Named(reference)) =
+        <SkippedVariantOverride as Type>::definition(&mut types)
+    else {
+        panic!("the enum should be exported as a named type");
+    };
+    let Some(DataType::Enum(enumeration)) = types.get(&reference).and_then(|ndt| ndt.ty.as_ref())
+    else {
+        panic!("the definition should be an enum");
+    };
+    let (_, hidden) = enumeration
+        .variants
+        .iter()
+        .find(|(name, _)| name == "Hidden")
+        .expect("the skipped variant should remain in the graph");
+    assert!(hidden.skip);
+    let specta::datatype::Fields::Unnamed(fields) = &hidden.fields else {
+        panic!("the skipped variant should keep its Rust payload layout");
+    };
+    assert_eq!(fields.fields.len(), 1);
+    assert!(fields.fields[0].ty.is_none());
+}
+
+#[test]
+fn named_type_mutation_preserves_graph_identity() {
+    use specta::datatype::{NamedDataType, Primitive};
+
+    let mut types = Types::default();
+    let a = {
+        let mut ndt = NamedDataType::new("A");
+        ndt.ty = Some(Primitive::str.into());
+        types.declare(ndt)
+    };
+    let b = {
+        let mut ndt = NamedDataType::new("B");
+        ndt.ty = Some(Primitive::u32.into());
+        types.declare(ndt)
+    };
+    assert_eq!(types.named_len(), 2);
+
+    let mut types = types.map(|mut ndt| {
+        ndt.docs = "mapped".into();
+        ndt
+    });
+    assert_eq!(types.get(&a).map(|ndt| ndt.docs.as_ref()), Some("mapped"));
+
+    // The callback may replace each value wholesale. Identity is the key,
+    // not part of the value, so each entry keeps its own and every
+    // reference still resolves.
+    let a_contents = types.get(&a).expect("A is registered").clone();
+    types.for_each_named_mut(|ndt| *ndt = a_contents.clone());
+    assert_eq!(types.named_len(), 2);
+
+    assert_eq!(types.get(&a).expect("A is registered").name, "A");
+    assert_eq!(
+        types.get(&b).expect("B is registered").name,
+        "A",
+        "the callback replaced the contents"
+    );
+    assert_ne!(a, b, "the entries did not merge");
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct DefaultReferencesSkipped<T, U = T> {
+    #[specta(skip)]
+    marker: std::marker::PhantomData<T>,
+    value: U,
+}
+
+#[test]
+fn generic_defaults_do_not_reference_erased_parameters() {
+    let mut types = Types::default();
+    let DataType::Reference(specta::datatype::Reference::Named(reference)) =
+        <DefaultReferencesSkipped<String> as Type>::definition(&mut types)
+    else {
+        panic!("the outer type should be a named reference");
+    };
+    let ndt = types.get(&reference).expect("the named type should exist");
+    assert_eq!(ndt.generics.len(), 1);
+    assert_eq!(ndt.generics[0].name, "U");
+    assert!(
+        ndt.generics[0].default.is_none(),
+        "a default referencing an erased parameter must be dropped"
+    );
+}
+
+#[derive(Type, Serialize)]
+#[specta(collect = false)]
+struct SerdeSkippedNewtype<T: Serialize>(#[serde(skip)] T);
+
+#[test]
+fn serde_ignored_newtype_skip_still_requires_type_on_its_parameter() {
+    let mut types = Types::default();
+    let DataType::Reference(specta::datatype::Reference::Named(reference)) =
+        <SerdeSkippedNewtype<String> as Type>::definition(&mut types)
+    else {
+        panic!("the newtype should be a named reference");
+    };
+    let Some(DataType::Struct(structure)) = types.get(&reference).and_then(|ndt| ndt.ty.as_ref())
+    else {
+        panic!("the newtype definition should be a struct");
+    };
+    let specta::datatype::Fields::Unnamed(fields) = &structure.fields else {
+        panic!("the newtype definition should have an unnamed field");
+    };
+    assert_eq!(fields.fields.len(), 1);
+    assert!(fields.fields[0].ty.is_some());
+}
+
+#[derive(Type)]
+struct AliasPair<A, B> {
+    a: A,
+    b: B,
+}
+
+type FlippedPair<X, Y> = AliasPair<Y, X>;
+
+#[derive(Type)]
+struct UsesFlippedAlias<T, U> {
+    pair: FlippedPair<T, U>,
+}
+
+#[test]
+fn generic_aliases_keep_parameter_meaning_when_reordered() {
+    let output = specta_typescript::Typescript::default()
+        .export(
+            &Types::default().register::<UsesFlippedAlias<String, bool>>(),
+            specta_serde::Format,
+        )
+        .expect("the alias should export");
+
+    assert!(
+        output.contains("pair: AliasPair<U, T>"),
+        "the alias flips the arguments, so Pair's parameters must flip too:\n{output}"
+    );
+}
+
+fn register_local_a(types: &mut Types) {
+    #[derive(Type)]
+    struct Local {
+        a: String,
+    }
+    types.register_mut::<Local>();
+}
+
+fn register_local_b(types: &mut Types) {
+    #[derive(Type)]
+    struct Local {
+        b: bool,
+    }
+    types.register_mut::<Local>();
+}
+
+#[test]
+fn same_named_types_in_different_function_scopes_stay_distinct() {
+    let mut types = Types::default();
+    register_local_a(&mut types);
+    register_local_b(&mut types);
+
+    let fields = types
+        .iter_sorted()
+        .filter(|ndt| ndt.name == "Local")
+        .map(|ndt| {
+            let Some(DataType::Struct(structure)) = &ndt.ty else {
+                panic!("both locals should be structs");
+            };
+            match &structure.fields {
+                specta::datatype::Fields::Named(fields) => fields.fields[0].0.to_string(),
+                _ => panic!("both locals should have named fields"),
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(fields, ["a", "b"]);
+}
+
+/// named_len counts declarations only; is_empty follows the usual collection
+/// meaning and has_roots answers whether anything was registered for export.
+#[test]
+fn named_len_and_has_roots_describe_different_things() {
+    let types = Types::default();
+    assert_eq!(types.named_len(), 0);
+    assert!(types.is_empty());
+    assert!(!types.has_roots());
+
+    let types = Types::default().register::<bool>();
+    assert_eq!(
+        types.named_len(),
+        0,
+        "an anonymous root adds no named datatype"
+    );
+    assert_eq!(types.roots().len(), 1);
+    assert!(types.is_empty(), "is_empty counts named datatypes only");
+    assert!(types.has_roots());
+
+    // A named declaration without a root is not empty either.
+    let mut types = Types::default();
+    let _ = <SimpleStruct as Type>::definition(&mut types);
+    assert!(types.named_len() > 0);
+    assert_eq!(types.roots().len(), 0);
+    assert!(!types.is_empty());
+    assert!(!types.has_roots());
+
+    // A container-inline declaration (Vec resolves to an entry with no body)
+    // counts as an entry and keeps the graph non-empty, even though it has no
+    // standalone declaration.
+    let mut types = Types::default();
+    let _ = <Vec<u8> as Type>::definition(&mut types);
+    assert!(types.named_len() > 0);
+    assert_eq!(types.roots().len(), 0);
+    assert!(!types.is_empty());
 }

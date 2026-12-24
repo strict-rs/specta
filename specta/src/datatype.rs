@@ -3,7 +3,6 @@
 mod attributes;
 mod r#enum;
 mod fields;
-mod function;
 mod generic;
 mod list;
 mod map;
@@ -16,11 +15,10 @@ mod tuple;
 pub use attributes::Attributes;
 pub use r#enum::{Enum, Variant, VariantBuilder};
 pub use fields::{Field, Fields, NamedFields, StructBuilder, UnnamedFields};
-pub use function::Function;
-pub use generic::{Generic, Generic as GenericReference, GenericDefinition};
+pub use generic::{Generic, GenericDefinition};
 pub use list::List;
-// pub use literal::Literal;
 pub use map::Map;
+pub(crate) use named::named_type_path;
 pub use named::{Deprecated, NamedDataType, inline};
 pub use primitive::Primitive;
 pub use reference::{

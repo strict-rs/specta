@@ -149,6 +149,104 @@ where
     a: &'a Wrapper<T>,
 }
 
+// --- a lifetime-carrying trait bound that a field type requires ---
+//
+// `build` is a nested fn, so it used to drop every bound naming a lifetime
+// because it could not name the container's lifetime parameters. A field whose
+// own type declaration requires that bound then failed to compile: `Borrowed`
+// below declares `T: Borrow<'a>`, so `Borrowed<'a, T>` is only well-formed when
+// the enclosing `build` keeps `T: Borrow<'a>`. `build` now declares the
+// container's lifetimes itself and keeps the bound verbatim.
+pub trait Borrow<'a> {}
+
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct Borrowed<'a, T: Borrow<'a>> {
+    value: T,
+    marker: &'a (),
+}
+
+impl<'a> Borrow<'a> for Impl {}
+
+// A reference to a parameter keeps an inferred lifetime: writing `&'a T` would
+// copy the field's implied `T: 'a` onto `build`, which its `where` clause does
+// not declare.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct ReferenceWithLifetimeBound<'a, T: Borrow<'a>> {
+    value: &'a T,
+}
+
+// Inline bound form.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct InlineBorrow<'a, T: Borrow<'a>> {
+    inner: Borrowed<'a, T>,
+}
+
+// `#[specta(bound = "...")]` form.
+#[derive(Type)]
+#[specta(bound = "T: Borrow<'a> + Type", collect = false)]
+pub struct CustomBorrow<'a, T: Borrow<'a>> {
+    inner: Borrowed<'a, T>,
+}
+
+// `where` clause form.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct WhereBorrow<'a, T>
+where
+    T: Borrow<'a>,
+{
+    inner: Borrowed<'a, T>,
+}
+
+// Multiple lifetimes in one bound.
+pub trait Relate<'a, 'b> {}
+
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct Related<'a, 'b, T: Relate<'a, 'b>> {
+    value: T,
+    marker: (&'a (), &'b ()),
+}
+
+impl<'a, 'b> Relate<'a, 'b> for Impl {}
+
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct MultiLifetime<'a, 'b, T: Relate<'a, 'b>> {
+    inner: Related<'a, 'b, T>,
+}
+
+// `RelatedOutlives` declares `'a: 'b`, so the outlives bound has to survive
+// onto `build` for its field type to be well-formed.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct RelatedOutlives<'a: 'b, 'b, T: Relate<'a, 'b>> {
+    value: T,
+    first: &'a (),
+    second: &'b (),
+}
+
+// An inline outlives bound between the container's lifetimes.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct InlineOutlives<'a: 'b, 'b, T: Relate<'a, 'b>> {
+    inner: RelatedOutlives<'a, 'b, T>,
+}
+
+// The same outlives bound in a `where` clause.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct WhereOutlives<'a, 'b, T>
+where
+    'a: 'b,
+    T: Relate<'a, 'b>,
+{
+    inner: RelatedOutlives<'a, 'b, T>,
+}
+
 // --- `#[specta(bound = "...")]` combined with a field requiring that bound ---
 #[derive(Type)]
 #[specta(collect = false)]
@@ -362,7 +460,7 @@ fn nested_bounded_wrapper_keeps_named_identity_and_generic_argument() {
     let _ = A::<Impl>::definition(&mut types);
 
     let a = types
-        .into_sorted_iter()
+        .iter_sorted()
         .find(|ndt| ndt.name == "A")
         .expect("A declaration should be registered");
     let a = a.ty.as_ref().expect("A is exported as a named type");
@@ -376,7 +474,7 @@ fn nested_bounded_wrapper_keeps_named_identity_and_generic_argument() {
     );
 
     let wrapper = types
-        .into_sorted_iter()
+        .iter_sorted()
         .find(|ndt| ndt.name == "Wrapper")
         .expect("Wrapper declaration should be registered");
     assert!(wrapper.ty.is_some());
@@ -413,7 +511,7 @@ fn recursive_definition_shares_identity() {
     let _ = Recursive::<Impl>::definition(&mut types);
 
     let recursive = types
-        .into_sorted_iter()
+        .iter_sorted()
         .find(|ndt| ndt.name == "Recursive")
         .expect("Recursive declaration should be registered");
     let recursive = recursive.ty.as_ref().expect("Recursive is exported");
@@ -436,7 +534,7 @@ fn multi_parameter_generics_keep_distinct_placeholders() {
     let _ = GenericMap::<Impl, OtherImpl>::definition(&mut types);
 
     let map = types
-        .into_sorted_iter()
+        .iter_sorted()
         .find(|ndt| ndt.name == "GenericMap")
         .expect("GenericMap declaration should be registered");
     let map = map.ty.as_ref().expect("GenericMap is exported");
@@ -469,6 +567,38 @@ fn mixed_where_predicate_keeps_non_lifetime_bounds() {
     let mut types = specta::Types::default();
     let _ = MixedWhere::<'_, Impl>::definition(&mut types);
     let _ = MixedWhereTwo::<'_, Impl>::definition(&mut types);
+}
+
+#[test]
+fn lifetime_trait_bound_on_a_required_field_type_compiles() {
+    let mut types = specta::Types::default();
+    let _ = InlineBorrow::<'static, Impl>::definition(&mut types);
+    let _ = WhereBorrow::<'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn custom_bound_with_a_lifetime_compiles() {
+    let mut types = specta::Types::default();
+    let _ = CustomBorrow::<'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn reference_to_a_lifetime_bound_parameter_compiles() {
+    let mut types = specta::Types::default();
+    let _ = ReferenceWithLifetimeBound::<'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn multiple_lifetimes_in_a_required_bound_compile() {
+    let mut types = specta::Types::default();
+    let _ = MultiLifetime::<'static, 'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn outlives_bounds_with_a_required_lifetime_bound_compile() {
+    let mut types = specta::Types::default();
+    let _ = InlineOutlives::<'static, 'static, Impl>::definition(&mut types);
+    let _ = WhereOutlives::<'static, 'static, Impl>::definition(&mut types);
 }
 
 #[test]
@@ -664,7 +794,7 @@ fn enclosing_parameters_do_not_leak_into_a_nested_declaration() {
 
 fn assert_concrete_items(types: &specta::Types, context: &str) {
     let page = types
-        .into_sorted_iter()
+        .iter_sorted()
         .find(|ndt| ndt.name == "Page")
         .and_then(|ndt| ndt.ty.as_ref())
         .unwrap_or_else(|| panic!("{context}: Page not exported"));
@@ -701,7 +831,7 @@ fn concrete_field_is_stable_regardless_of_resolution_order() {
 
 fn find_exported<'a>(types: &'a specta::Types, name: &str) -> &'a DataType {
     types
-        .into_sorted_iter()
+        .iter_sorted()
         .find(|ndt| ndt.name == name)
         .and_then(|ndt| ndt.ty.as_ref())
         .unwrap_or_else(|| panic!("{name} not exported"))

@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
@@ -10,7 +9,6 @@ use specta::{
         DataType, Deprecated, Field, Fields, NamedDataType, NamedReference, NamedReferenceType,
         Primitive, Reference, Variant,
     },
-    markers::ENUM_REPR_REWRITTEN_MARKER,
 };
 
 use crate::{CSharp, Error, Layout};
@@ -23,11 +21,13 @@ pub(crate) fn export(
     types: &Types,
     format: &dyn Format,
 ) -> Result<String, Error> {
-    let types = format_types(types, format)?;
+    let types = types
+        .format(format)
+        .map_err(|err| Error::format("type graph formatter failed", err))?;
     validate_names(exporter, &types)?;
     validate_non_object_roots(&types)?;
     let ndts = types
-        .into_sorted_iter()
+        .iter_sorted()
         .filter(|ndt| is_emitted_named(ndt))
         .collect::<Vec<_>>();
 
@@ -57,13 +57,15 @@ pub(crate) fn export_to(
         return std::fs::write(path, output).map_err(|err| Error::io(path, err));
     }
 
-    let types = format_types(types, format)?;
+    let types = types
+        .format(format)
+        .map_err(|err| Error::format("type graph formatter failed", err))?;
     validate_names(exporter, &types)?;
     validate_non_object_roots(&types)?;
 
     let mut files = Vec::new();
     let mut case_folded_paths = HashMap::new();
-    for ndt in types.into_sorted_iter().filter(|ndt| is_emitted_named(ndt)) {
+    for ndt in types.iter_sorted().filter(|ndt| is_emitted_named(ndt)) {
         let module = module_segments(ndt);
         let mut file_path = module
             .iter()
@@ -929,7 +931,7 @@ fn render_property(
     path: &str,
 ) -> Result<(), Error> {
     xml_docs(out, indent, &field.docs);
-    obsolete(out, indent, field.deprecated.as_ref());
+    obsolete(out, indent, field.deprecated.as_deref());
     out.push_str(indent);
     out.push_str("[global::System.Text.Json.Serialization.JsonPropertyName(\"");
     out.push_str(&escape_csharp_string(wire_name));
@@ -1015,7 +1017,7 @@ fn render_simple_enum(
     let mut mappings = Vec::new();
     for (wire_name, variant) in enm.variants.iter().filter(|(_, variant)| !variant.skip) {
         xml_docs(out, &indent, &variant.docs);
-        obsolete(out, &indent, variant.deprecated.as_ref());
+        obsolete(out, &indent, variant.deprecated.as_deref());
         let member = unique_identifier(property_name(wire_name), &mut used);
         out.push_str(&indent);
         out.push_str(&member);
@@ -1171,7 +1173,7 @@ fn render_variant(
     path: &str,
 ) -> Result<(), Error> {
     xml_docs(out, indent, &variant.docs);
-    obsolete(out, indent, variant.deprecated.as_ref());
+    obsolete(out, indent, variant.deprecated.as_deref());
     out.push_str(indent);
     out.push_str("public sealed record ");
     out.push_str(variant_name);
@@ -1358,7 +1360,8 @@ fn is_simple_enum(enm: &specta::datatype::Enum) -> bool {
 }
 
 fn is_rewritten_string_enum(enm: &specta::datatype::Enum) -> bool {
-    enm.attributes.contains_key(ENUM_REPR_REWRITTEN_MARKER)
+    enm.attributes
+        .contains_key("specta_serde:enum_repr_rewritten")
         && enm
             .variants
             .iter()
@@ -1375,7 +1378,9 @@ fn is_rewritten_string_enum(enm: &specta::datatype::Enum) -> bool {
                 };
                 let mut literal_variants =
                     literal.variants.iter().filter(|(_, variant)| !variant.skip);
-                literal.attributes.contains_key(ENUM_REPR_REWRITTEN_MARKER)
+                literal
+                    .attributes
+                    .contains_key("specta_serde:enum_repr_rewritten")
                     && matches!(
                         (literal_variants.next(), literal_variants.next()),
                         (Some((literal_name, variant)), None)
@@ -1920,137 +1925,10 @@ fn reference_name(out: &mut String, exporter: &CSharp, ndt: &NamedDataType) {
     }
 }
 
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    let mapped = format
-        .map_types(types)
-        .map_err(|err| Error::format("type graph formatter failed", err))?;
-    let source = mapped.as_ref();
-    let mut mapped_types = source.clone();
-    let mut failure = None;
-    mapped_types.iter_mut(|ndt| {
-        if failure.is_some() {
-            return;
-        }
-        let Some(ty) = ndt.ty.as_ref() else {
-            return;
-        };
-        match map_datatype(format, source, ty, &rust_path(ndt)) {
-            Ok(ty) => ndt.ty = Some(ty),
-            Err(err) => failure = Some(err),
-        }
-    });
-    failure.map_or_else(|| Ok(Cow::Owned(mapped_types)), Err)
-}
-
-fn map_datatype(
-    format: &dyn Format,
-    types: &Types,
-    ty: &DataType,
-    path: &str,
-) -> Result<DataType, Error> {
-    if matches!(ty, DataType::Generic(_)) {
-        return Ok(ty.clone());
-    }
-    let mut ty = format
-        .map_type(types, ty)
-        .map_err(|err| Error::format_at("datatype formatter failed", path, err))?
-        .into_owned();
-    map_children(format, types, &mut ty, path)?;
-    Ok(ty)
-}
-
-fn map_children(
-    format: &dyn Format,
-    types: &Types,
-    ty: &mut DataType,
-    path: &str,
-) -> Result<(), Error> {
-    match ty {
-        DataType::Primitive(_)
-        | DataType::Generic(_)
-        | DataType::Reference(Reference::Opaque(_)) => {}
-        DataType::List(list) => {
-            *list.ty = map_datatype(format, types, &list.ty, &format!("{path}.<list_item>"))?
-        }
-        DataType::Map(map) => {
-            map.set_key_ty(map_datatype(
-                format,
-                types,
-                map.key_ty(),
-                &format!("{path}.<map_key>"),
-            )?);
-            map.set_value_ty(map_datatype(
-                format,
-                types,
-                map.value_ty(),
-                &format!("{path}.<map_value>"),
-            )?);
-        }
-        DataType::Nullable(inner) => **inner = map_datatype(format, types, inner, path)?,
-        DataType::Tuple(tuple) => {
-            for (index, ty) in tuple.elements.iter_mut().enumerate() {
-                *ty = map_datatype(format, types, ty, &format!("{path}.{index}"))?;
-            }
-        }
-        DataType::Intersection(types_) => {
-            for (index, ty) in types_.iter_mut().enumerate() {
-                *ty = map_datatype(format, types, ty, &format!("{path}.<intersection_{index}>"))?;
-            }
-        }
-        DataType::Struct(strct) => map_fields(format, types, &mut strct.fields, path)?,
-        DataType::Enum(enm) => {
-            for (name, variant) in &mut enm.variants {
-                map_fields(
-                    format,
-                    types,
-                    &mut variant.fields,
-                    &format!("{path}.{name}"),
-                )?;
-            }
-        }
-        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            NamedReferenceType::Inline { dt, .. } => **dt = map_datatype(format, types, dt, path)?,
-            NamedReferenceType::Reference { generics, .. } => {
-                for (generic, ty) in generics {
-                    *ty = map_datatype(format, types, ty, &format!("{path}.<{}>", generic.name()))?;
-                }
-            }
-            NamedReferenceType::Recursive(_) => {}
-        },
-    }
-    Ok(())
-}
-
-fn map_fields(
-    format: &dyn Format,
-    types: &Types,
-    fields: &mut Fields,
-    path: &str,
-) -> Result<(), Error> {
-    match fields {
-        Fields::Unit => {}
-        Fields::Unnamed(fields) => {
-            for (index, field) in fields.fields.iter_mut().enumerate() {
-                if let Some(ty) = &mut field.ty {
-                    *ty = map_datatype(format, types, ty, &format!("{path}.{index}"))?;
-                }
-            }
-        }
-        Fields::Named(fields) => {
-            for (name, field) in &mut fields.fields {
-                if let Some(ty) = &mut field.ty {
-                    *ty = map_datatype(format, types, ty, &format!("{path}.{name}"))?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn validate_names(exporter: &CSharp, types: &Types) -> Result<(), Error> {
     validate_namespace(exporter.namespace.as_ref())?;
     let ndts = types
-        .into_sorted_iter()
+        .iter_sorted()
         .filter(|ndt| is_emitted_named(ndt))
         .collect::<Vec<_>>();
     if matches!(
@@ -2276,7 +2154,7 @@ fn unique_type_identifier(
 
 fn reserved_type_names(exporter: &CSharp, types: &Types) -> HashSet<String> {
     types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .filter(|ndt| match exporter.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => true,
             Layout::Namespaces | Layout::Files => {

@@ -1,9 +1,12 @@
 [package]
 name = "selection-no-direct-deps"
 version = "0.0.0"
-edition = { workspace = true }
+edition.workspace = true
 publish = false
-rust-version = { workspace = true }
+rust-version.workspace = true
 
 [dependencies]
-specta-util = { workspace = true, features = ["serde"] }
+specta-util = { path = "../../specta-util", features = ["serde"] }
+
+[lints]
+workspace = true

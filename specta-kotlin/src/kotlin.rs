@@ -9,7 +9,12 @@ use crate::{Error, render};
 pub enum Serialization {
     /// Add standard `@Serializable` and `@SerialName` annotations.
     ///
-    /// Shapes whose standard Kotlinx encoding would differ from Serde are rejected.
+    /// Serde's external, internal and adjacent enum representations are reproduced by a
+    /// generated `KSerializer`. That serializer works on JSON trees, so generated enums only
+    /// support `kotlinx-serialization-json` and require it alongside
+    /// `kotlinx-serialization-core`; other Kotlinx formats such as CBOR or ProtoBuf are not
+    /// supported. Shapes whose wire encoding cannot be expressed this way are rejected
+    /// instead of generating a codec that silently disagrees with Rust.
     Kotlinx,
     /// Generate plain Kotlin declarations without serialization annotations.
     #[default]
@@ -83,6 +88,8 @@ pub struct Kotlin {
     pub naming: NamingConvention,
     /// Serialization integration.
     pub serialization: Serialization,
+    /// Whether Kotlinx enums gain a fallback variant for tags they do not know.
+    pub unknown_variants: bool,
     /// Whether generated constructor properties use `var` instead of `val`.
     pub mutable_properties: bool,
     /// Policy for unknown exporter-specific opaque types.
@@ -101,6 +108,7 @@ impl Default for Kotlin {
             indent: IndentStyle::default(),
             naming: NamingConvention::default(),
             serialization: Serialization::None,
+            unknown_variants: false,
             mutable_properties: false,
             unknown_types: UnknownType::Error,
             raw: Vec::new(),
@@ -162,6 +170,17 @@ impl Kotlin {
         self
     }
 
+    /// Whether Kotlinx enums gain an `Unknown` variant for tags the exporter does not know.
+    ///
+    /// Without this, decoding an enum variant a newer producer added fails the whole value.
+    /// Enabling it turns every enum into a sealed interface with a `Unknown(tag, content)`
+    /// fallback so newer wire values survive a round trip. It has no effect unless
+    /// [`Serialization::Kotlinx`] is selected.
+    pub fn unknown_variants(mut self, enabled: bool) -> Self {
+        self.unknown_variants = enabled;
+        self
+    }
+
     /// Configures how unknown exporter-specific opaque references are rendered.
     pub fn unknown_types(mut self, policy: UnknownType) -> Self {
         self.unknown_types = policy;
@@ -179,8 +198,11 @@ impl Kotlin {
         if self.layout == Layout::Files {
             return Err(Error::ExportRequiresExportTo(self.layout));
         }
-        let types = format_types(types, &format)?;
-        render::render_file(self, types.as_ref(), Some(&format), render::Selection::All)
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+
+        render::render_file(self, &types, render::Selection::All)
     }
 
     /// Exports types to a file, or to a directory for [`Layout::Files`].
@@ -191,11 +213,14 @@ impl Kotlin {
         format: impl Format,
     ) -> Result<(), Error> {
         let path = path.as_ref();
-        let types = format_types(types, &format)?;
-        let types = types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+
+        let types = &types;
 
         if self.layout != Layout::Files {
-            let source = render::render_file(self, types, Some(&format), render::Selection::All)?;
+            let source = render::render_file(self, types, render::Selection::All)?;
             if let Some(parent) = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -218,15 +243,14 @@ impl Kotlin {
         let mut filenames = BTreeSet::new();
         let mut casefolded_filenames = BTreeSet::new();
         let mut files = Vec::new();
-        for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+        for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
             let filename = format!("{}.kt", render::filename(self, &ndt.name)?);
             if !filenames.insert(filename.clone())
                 || !casefolded_filenames.insert(filename.to_lowercase())
             {
                 return Err(Error::DuplicateTypeName { name: filename });
             }
-            let source =
-                render::render_file(self, types, Some(&format), render::Selection::One(ndt))?;
+            let source = render::render_file(self, types, render::Selection::One(ndt))?;
             files.push((filename, source));
         }
 
@@ -236,8 +260,7 @@ impl Kotlin {
                     name: "Specta.kt".into(),
                 });
             }
-            let source =
-                render::render_file(self, types, Some(&format), render::Selection::RawOnly)?;
+            let source = render::render_file(self, types, render::Selection::RawOnly)?;
             filenames.insert("Specta.kt".into());
             files.push(("Specta.kt".into(), source));
         }
@@ -299,12 +322,6 @@ impl Kotlin {
             IndentStyle::Tabs => "\t".repeat(depth),
         }
     }
-}
-
-fn format_types<'a>(types: &'a Types, format: &'a dyn Format) -> Result<Cow<'a, Types>, Error> {
-    format
-        .map_types(types)
-        .map_err(|source| Error::format("type graph formatter failed", source))
 }
 
 impl fmt::Display for Layout {

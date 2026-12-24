@@ -1,5 +1,6 @@
 [workspace]
-members = ["specta", "specta-*", "tests", "examples/*", "stask"]
+members = ["specta", "specta-*", "tests", "examples/*"]
+exclude = ["stask"]
 resolver = "3"
 
 [workspace.lints.rust]
@@ -28,11 +29,14 @@ similar.opt-level = 3
 [patch."https://github.com/specta-rs/specta"]
 example-basic-ts = { path = "examples/basic-ts" }
 example-collect = { path = "examples/collect" }
+example-readme = { path = "examples/readme" }
 example-scratchpad = { path = "examples/scratchpad" }
 selection-no-direct-deps = { path = "examples/selection-no-direct-deps" }
 serde-metadata-no-direct-deps = { path = "examples/serde-metadata-no-direct-deps" }
 specta = { path = "specta" }
 specta-csharp = { path = "specta-csharp" }
+specta-effect = { path = "specta-effect" }
+specta-elm = { path = "specta-elm" }
 specta-go = { path = "specta-go" }
 specta-java = { path = "specta-java" }
 specta-jsonschema = { path = "specta-jsonschema" }
@@ -50,15 +54,6 @@ specta-util = { path = "specta-util" }
 specta-valibot = { path = "specta-valibot" }
 specta-zod = { path = "specta-zod" }
 [workspace.dependencies]
-# Panic-free test vocabulary, consumed as an external git crate, tracking the
-# crate's main branch. The version requirement (kept in sync with the crate's own
-# version) keeps it off cargo-deny's wildcard ban; `Cargo.lock` records the
-# resolved commit, refreshed by `just update`.
-strict-test-support = { version = "0.1.1", git = "https://github.com/earthlings-dev/strict-test-support-rs.git", branch = "main"}
-# Generic extension capabilities and the consumer-compiled `x` registry.
-template-core = { version = "0.3.2", git = "https://github.com/earthlings-dev/template-rs.git", branch = "main"}
-template-stask = { version = "0.3.2", git = "https://github.com/earthlings-dev/template-rs.git", branch = "main"}
-Inflector = { version = "0.11", default-features = false }
 arrayvec = { version = ">=0.6, <0.8", default-features = false}
 bevy_ecs = { version = "0.20", default-features = false, features = ["std"] }
 bevy_input = { version = "0.20", default-features = false, features = [
@@ -79,40 +74,33 @@ camino = { version = "1", default-features = false }
 error-stack = { version = "0.8", default-features = false }
 geojson = { version = "1.0", default-features = false }
 glam = { version = "0.34", default-features = false, features = ["std", "all-types"] }
-heapless = { version = ">=0.7, <0.10", default-features = false}
+heapless = { version = "0.9", default-features = false }
 indexmap = { version = "2", default-features = false, features = [
   "std",
 ] } # TODO: Don't require `std`
 ipnetwork = { version = "0.21", default-features = false}
-jiff = { version = "0.2", default-features = false }
+jiff = { version = "1.1", default-features = false }
 mac_address = { version = "1", default-features = false}
 ordered-float = { version = ">=3, <6", default-features = false }
-paste = { version = "1"}
-proc-macro2 = { version = "1", features = ["span-locations"] }
-quote = "1"
+either = { version = "1.19", default-features = false }
+insta = "1.49.0"
+thiserror = { version = "2.1.2", registry = "cargo-upgrade" }
+trybuild = "1.0.128"
+proc-macro2 = { version = "1.0.111", registry = "cargo-upgrade", features = ["span-locations"] }
+quote = { version = "1.0.50", registry = "cargo-upgrade" }
 rust_decimal = { version = "1", default-features = false}
 rustc_version = "0.4.1"
-rustix = { version = "1.1.5", features = ["fs"] }
+rustix = { version = "1.1.7", features = ["fs"] }
 semver = { version = "1", default-features = false}
-serde_repr = "0.1.21"
-serde_with = { version = "3", features = ["macros"] }
 small_ctor = { version = "0.1.2"}
 smallvec = { version = "1", default-features = false}
 smol_str = { version = "0.3", default-features = false}
-specta-csharp = { path = "specta-csharp" , version = "0.0.5" }
-specta-go = { path = "specta-go" , version = "0.0.5" }
-specta-java = { path = "specta-java" , version = "0.0.3" }
-specta-kotlin = { path = "specta-kotlin" , version = "0.0.5" }
-specta-macros = { version = "=2.0.0-rc.27", path = "specta-macros" }
-specta-openapi = { path = "specta-openapi" , version = "0.0.5" }
-specta-python = { path = "specta-python" , version = "0.0.3" }
-specta-rust = { path = "specta-rust" , version = "0.0.2" }
-specta-swift = { path = "specta-swift" , version = "0.0.5" }
-specta-util = { path = "specta-util", version = "0.0.14" }
-specta-valibot = { path = "specta-valibot", features = ["serde"] , version = "0.0.5" }
-specta-zod = { path = "specta-zod", features = ["serde"] , version = "0.0.5" }
-specta_serde = { package = "specta-serde", version = "=0.0.14", path = "specta-serde" }
-syn = { version = "3", default-features = false, features = [
+specta = { path = "specta", version = "=2.0.1-rc.1", registry = "cargo-upgrade" }
+specta-macros = { path = "specta-macros", version = "=2.0.1-rc.1", registry = "cargo-upgrade" }
+specta-serde = { path = "specta-serde", version = "=0.1.0", registry = "cargo-upgrade" }
+specta-typescript = { path = "specta-typescript", version = "=0.1.0", registry = "cargo-upgrade" }
+specta_serde = { package = "specta-serde", path = "specta-serde", version = "=0.1.0", registry = "cargo-upgrade" }
+syn = { version = "3.0.13", registry = "cargo-upgrade", default-features = false, features = [
   "clone-impls",
   "derive",
   "parsing",
@@ -129,14 +117,27 @@ unicode-general-category = "1.1.0"
 unicode-ident = "1"
 unicode-normalization = "0.1"
 url = { version = "2", default-features = false }
-wasm-bindgen = "0.2.129"
-jsonschema = { version = "0.60.1", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
+
+[patch.crates-io]
+js-sys = { version = "0.3.109", registry = "cargo-upgrade" }
+lock_api = { version = "0.5.3", registry = "cargo-upgrade" }
+parking_lot = { version = "0.13.4", registry = "cargo-upgrade" }
+parking_lot_core = { version = "0.10.3", registry = "cargo-upgrade" }
+proc-macro2 = { version = "1.0.111", registry = "cargo-upgrade" }
+quote = { version = "1.0.50", registry = "cargo-upgrade" }
+syn = { version = "3.0.13", registry = "cargo-upgrade" }
+thiserror = { version = "2.1.3", registry = "cargo-upgrade" }
+wasm-bindgen = { version = "0.2.132", registry = "cargo-upgrade" }
+wasm-bindgen-futures = { version = "0.4.82", registry = "cargo-upgrade" }
+web-sys = { version = "0.3.109", registry = "cargo-upgrade" }
+
 [workspace.package]
-repository = "https://github.com/specta-rs/specta"
-authors = ["Takumi Shimada <hello@takumi.earth>"]
+repository = "https://github.com/strict-rs/specta"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
-license-file = "LICENSE"
+license = "MIT"
 publish = false
 readme = "README.md"
-version = "0.1.0"
-rust-version = "1.99.1"
+version = "2.0.1-rc.1"
+rust-version = "1.100.1"

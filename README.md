@@ -17,7 +17,6 @@
 ## Features
 
 - Export structs and enums to multiple languages
-- Get function types to use in libraries like [tauri-specta](https://github.com/specta-rs/tauri-specta)
 - Supports wide range of common crates in Rust ecosystem
 - Supports type inference - can determine type of `fn demo() -> impl Type`
 
@@ -27,6 +26,7 @@
 | --------------- | ------------------- | ----------------------------------------------------------------- | ------------------------------------------------- |
 | **TypeScript**  | ✅ **Stable**       | [`specta-typescript`](https://crates.io/crates/specta-typescript) | Full type support, generics, unions               |
 | **Swift**       | ✅ **Stable**       | [`specta-swift`](https://crates.io/crates/specta-swift)           | Idiomatic Swift, custom Codable, Duration support |
+| **Elm**         | 🧪 **Experimental** | [`specta-elm`](https://crates.io/crates/specta-elm)               | Single-file modules, structs and Serde enums; no generics or recursion |
 | **Rust**        | 🧪 **Experimental** | [`specta-rust`](https://crates.io/crates/specta-rust)             | Rust source, modules, generics; structural wire-only shapes error |
 | **OpenAPI**     | 🧪 **Experimental** | [`specta-openapi`](https://crates.io/crates/specta-openapi)       | OpenAPI 3.1 schemas by default (3.0 opt-in), generics, JSON and YAML |
 | **Go**          | 🧪 **Experimental** | [`specta-go`](https://crates.io/crates/specta-go)                 | Structs, generics, string enums, layouts, Serde   |
@@ -34,6 +34,7 @@
 | **JSON Schema** | 🧪 **Experimental** | [`specta-jsonschema`](https://crates.io/crates/specta-jsonschema) | Draft 7/2019-09/2020-12, generics, Serde          |
 | **Zod**         | 🧪 **Experimental** | [`specta-zod`](https://crates.io/crates/specta-zod)               | Zod 4 schemas, inferred types, generics, layouts  |
 | **Valibot**     | 🧪 **Experimental** | [`specta-valibot`](https://crates.io/crates/specta-valibot)       | Valibot schemas, inferred types, generics, layouts |
+| **Effect**      | 🧪 **Experimental** | [`specta-effect`](https://crates.io/crates/specta-effect)         | Effect 4.1 Schema values, generics, Serde, layouts  |
 | **Python**      | 🧪 **Experimental** | [`specta-python`](./specta-python)                                | Python 3.13 TypedDicts and type hints             |
 | **C#**          | 🧪 **Experimental** | `specta-csharp`                                                   | Records, enums, generics, namespaces, file layouts |
 | **Java**        | 🧪 **Experimental** | `specta-java`                                                     | Java 17 records, enums, and sealed interfaces     |
@@ -57,36 +58,30 @@ Specta can be used in your application either directly or through a library whic
 
 ## Usage
 
-Add the [`specta`](https://docs.rs/specta) crate along with any Specta language exporter crate:
+Use Rust `1.100.1` or newer with the `cargo-upgrade` registry configured. Add the core and the Serde formatter, then select TypeScript, Zod, or both.
 
-```bash
-# Core Specta library
-cargo add specta
-
-# Language exporters (choose one or more)
-cargo add specta_typescript  # TypeScript (stable)
-cargo add specta_swift       # Swift (stable)
-cargo add specta_rust        # Rust (experimental)
-cargo add specta_openapi     # OpenAPI 3.1 schemas by default, 3.0 opt-in (JSON or YAML)
-cargo add specta_java        # Java 17 (experimental)
-cargo add specta_go           # Go (experimental)
-cargo add specta-python      # Python 3.13 type hints (experimental)
-cargo add specta_kotlin       # Kotlin (experimental)
-cargo add specta_jsonschema   # JSON Schema (experimental)
-cargo add specta_zod          # Zod schemas (experimental)
-cargo add specta-valibot      # Valibot schemas (experimental)
-cargo add specta-csharp       # C# (experimental)
+```toml
+[dependencies]
+specta = { version = "2.0.1-rc.1", registry = "cargo-upgrade", features = ["derive"] }
+specta-serde = { version = "0.1.0", registry = "cargo-upgrade" }
+specta-typescript = { version = "0.1.0", registry = "cargo-upgrade" }
+specta-zod = { version = "0.1.0", registry = "cargo-upgrade" }
+serde = { version = "1", features = ["derive"] }
 ```
 
-Then you can use Specta like following:
+The other exporters are workspace packages. Run the Effect and multi-language examples from the repository with `cargo run -p example-readme --bin effect` and `cargo run -p example-readme --bin multi_language`.
 
-### TypeScript Example
+### TypeScript example
 
-```rust
+`export` takes the formatter to apply. Use `specta_serde::Format` when the
+types derive Serde, so renames and other Serde behaviour reach the output.
+
+~~~rust
+use serde::Serialize;
 use specta::{Type, Types};
 use specta_typescript::Typescript;
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub struct TypeOne {
     pub a: String,
     pub b: GenericType<i32>,
@@ -94,119 +89,134 @@ pub struct TypeOne {
     pub c: MyEnum,
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub struct GenericType<A> {
     pub my_field: String,
     pub generic: A,
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub enum MyEnum {
     A,
     B,
     C,
 }
 
-fn main() {
-    let types = Types::default()
-        // You don't need to specify `GenericType` or `MyEnum` because they are referenced by `TypeOne`
-        .register::<TypeOne>();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // GenericType and MyEnum do not need registering: resolving TypeOne
+    // registers every named type it references.
+    let types = Types::default().register::<TypeOne>();
 
     Typescript::default()
-        .export_to("./bindings.ts", &types)
-        .unwrap();
+        .export_to("./bindings.ts", &types, specta_serde::Format)?;
 
-    // if you need more control over file saving
-    assert_eq!(
-        Typescript::default().export(&types).unwrap(),
-        r#"// This file has been generated by Specta. DO NOT EDIT.
+    Ok(())
+}
+~~~
 
-export type GenericType<A> = { my_field: string; generic: A };
+### Effect Schema example
 
-export type MyEnum = "A" | "B" | "C";
+~~~rust
+use serde::Serialize;
+use specta::{Type, Types};
+use specta_effect::Effect;
 
-export type TypeOne = { a: string; b: GenericType<number>; cccccc: MyEnum };
-
-"#
-    );
+#[derive(Type, Serialize)]
+pub struct User {
+    pub id: u32,
+    pub name: String,
 }
 
-```
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let types = Types::default().register::<User>();
+    Effect::default()
+        .export_to("./schemas.ts", &types, specta_serde::Format)?;
 
-### Multi-Language Export Example
+    Ok(())
+}
+~~~
 
-You can export the same types to multiple languages:
+This emits Effect Schema values such as `UserSchema`, without generating a
+separate set of TypeScript type declarations. Infer the TypeScript type with
+`Schema.Schema.Type<typeof UserSchema>` when needed.
 
-```rust
+### Export the same types to several languages
+
+~~~rust
+use serde::Serialize;
 use specta::{Type, Types};
-use specta_typescript::Typescript;
 use specta_swift::Swift;
+use specta_typescript::Typescript;
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub struct User {
     pub id: u32,
     pub name: String,
     pub email: Option<String>,
 }
 
-fn main() {
-    let types = Types::default()
-        .register::<User>();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let types = Types::default().register::<User>();
 
-    // Export to TypeScript (stable)
     Typescript::default()
-        .export_to("./types.ts", &types)
-        .unwrap();
+        .export_to("./types.ts", &types, specta_serde::Format)?;
 
-    // Export to Swift (stable)
     Swift::default()
-        .export_to("./Types.swift", &types)
-        .unwrap();
+        .export_to("./Types.swift", &types, specta_serde::Format)?;
 
-    // Note: Other exporters are in development
+    Ok(())
 }
+~~~
+
+### Export every derived type
+
+Enable the `collect` feature and use `specta::collect()`. Collection is
+opt-out per type with `#[specta(collect = false)]`. It only sees
+non-generic declarations that are linked into the binary, so libraries should
+register the instantiations they export instead.
+
+```toml
+specta = { version = "2.0.1-rc.1", registry = "cargo-upgrade", features = ["derive", "collect"] }
 ```
 
-A common use case is to export all types for which `specta::Type` is derived into a single file:
-
-```rust
-//! NOTE: This example requires the `export` feature on the `specta` crate
+~~~rust
+use serde::Serialize;
 use specta::Type;
 use specta_typescript::Typescript;
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub enum MyEither<L, R> {
     Left(L),
     Right(R),
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub struct GenericType<A> {
     pub my_field: String,
     pub generic: A,
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub enum MyEnum {
     A,
     B,
     C,
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 #[specta(collect = false)]
 pub struct DontExportMe {
     field: String,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let types = specta::collect();
     Typescript::default()
-        .export_to("./bindings.ts", &specta::export())
-        .unwrap();
-}
-```
+        .export_to("./bindings.ts", &types, specta_serde::Format)?;
 
-Check out the [docs](https://docs.rs/specta) for more information.
+    Ok(())
+}
+~~~
 
 ## Motivation
 
@@ -217,52 +227,6 @@ A huge thanks to [Brendonovich](https://github.com/brendonovich) for doing a hea
 
 ## Releasing
 
-Publishing to [crates.io](https://crates.io/crates/specta) uses
-[crates.io trusted publishing](https://crates.io/docs/trusted-publishing): the
-`release` workflow exchanges its GitHub OIDC identity for a short-lived crates.io
-token, so **no long-lived `CARGO_REGISTRY_TOKEN` is stored** in this repository or
-in Actions secrets.
+Publish `specta-macros` and `specta` at matching versions on `cargo-upgrade`, in that order. After the core is available, publish `specta-serde` and `specta-typescript`, then `specta-zod`. Select each package explicitly with `cargo publish --registry cargo-upgrade -p <package>`. Keep the private runner, tests, examples, and other exporters out of the release set.
 
-**One-time setup** — a crate owner adds a trusted publisher in the crates.io UI
-(the crate's **Settings → Trusted Publishing**) for every crate in the workspace.
-These values must match `.github/workflows/release.yml` exactly, or the token
-exchange is refused:
-
-| Field | Value |
-| --- | --- |
-| Owner | `specta-rs` |
-| Repository | `specta` |
-| Workflow filename | `release.yml` |
-| Environment | `release` |
-
-The workflow publishes the whole workspace, so each of the following crates needs
-its own trusted publisher: `specta`, `specta-macros`, `specta-serde`,
-`specta-util`, `specta-typescript`, `specta-swift`, `specta-openapi`,
-`specta-jsonschema`, `specta-kotlin`, `specta-csharp`, `specta-go`,
-`specta-python`, `specta-java`, `specta-zod`, `specta-valibot`, `specta-rust` and
-`specta-rescript`.
-
-A trusted publisher can only be configured once a crate exists on crates.io, and
-the initial publish requires an API token. `specta-valibot`, `specta-rust` and
-`specta-rescript` have never been released, so publish each of them once from your
-machine before adding its trusted publisher.
-
-Adding required reviewers to the `release` GitHub environment is recommended: it
-turns publishing into an approved action rather than something any tag push does.
-
-**Cutting a release:**
-
-1. Bump the `version` of every workspace crate (the tag names the `specta` crate
-   version) and merge to `main`. The exporters pin `specta` to an exact version,
-   so each one has to be republished whenever `specta` changes, and Cargo refuses
-   to publish a version that already exists on crates.io.
-2. Tag the merge commit and push the tag:
-
-   ```bash
-   git tag v2.0.0-rc.27
-   git push origin v2.0.0-rc.27
-   ```
-
-The `release` workflow then verifies the release (the tag matches the `specta`
-crate version, and the workspace builds and tests), publishes every crate to
-crates.io, and creates the GitHub release.
+Keep development edges from the core to the exporters, TypeScript to Serde, and Zod to the utility crate local and versionless. Run the complete workspace tests with those paths. Check the published runtime edges in an independent consumer.

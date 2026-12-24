@@ -26,13 +26,30 @@ pub enum OptionalStyle {
     Optional,
 }
 
+/// Controls the Java language level the generated source targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JavaVersion {
+    /// Java 11: structs become final classes with a canonical constructor,
+    /// accessors, `equals`, `hashCode`, and `toString`; data-carrying enums
+    /// become abstract classes with a private constructor and one nested final
+    /// subclass per variant.
+    Java11,
+    /// Java 17: structs become records and data-carrying enums become sealed
+    /// interfaces.
+    #[default]
+    Java17,
+}
+
 impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
     }
 }
 
-/// Java 17 language exporter.
+/// Java language exporter.
+///
+/// Output targets Java 17 unless [`Java::java_version`] says otherwise.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Java {
@@ -44,6 +61,7 @@ pub struct Java {
     pub(crate) class_name: Cow<'static, str>,
     pub(crate) raw: Vec<Cow<'static, str>>,
     pub(crate) optionals: OptionalStyle,
+    pub(crate) java_version: JavaVersion,
 }
 
 impl Default for Java {
@@ -57,6 +75,7 @@ impl Default for Java {
             class_name: Cow::Borrowed("Bindings"),
             raw: Vec::new(),
             optionals: OptionalStyle::Nullable,
+            java_version: JavaVersion::Java17,
         }
     }
 }
@@ -97,6 +116,13 @@ impl Java {
         self
     }
 
+    /// Configure the Java language level of the generated source.
+    /// Output targets Java 17 unless told otherwise; see [`JavaVersion`].
+    pub fn java_version(mut self, java_version: JavaVersion) -> Self {
+        self.java_version = java_version;
+        self
+    }
+
     /// Append raw Java source to the generated wrapper or the files-layout base-package helper.
     pub fn with_raw(mut self, raw: impl Into<Cow<'static, str>>) -> Self {
         self.raw.push(raw.into());
@@ -108,7 +134,9 @@ impl Java {
         if self.layout == Layout::Files {
             return Err(Error::export_requires_export_to(self.layout));
         }
-        let types = format_types(types, &format)?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         render::flat_file(self, &types)
     }
 
@@ -119,11 +147,12 @@ impl Java {
         datatype: &DataType,
         format: impl Format,
     ) -> Result<String, Error> {
-        let formatted_types = format
-            .map_types(types)
-            .map_err(|source| Error::format("type graph formatter failed", source))?;
-        let datatype = map_datatype(formatted_types.as_ref(), &format, datatype)?;
-        render::inline(self, formatted_types.as_ref(), &datatype)
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        // `datatype` is not part of the graph, so `Types::format` did not see it.
+        let datatype = map_datatype(&types, &format, datatype)?;
+        render::inline(self, &types, &datatype)
     }
 
     /// Export types to a file or directory, depending on [`Layout`].
@@ -133,7 +162,9 @@ impl Java {
         types: &Types,
         format: impl Format,
     ) -> Result<(), Error> {
-        let types = format_types(types, &format)?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         match self.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => {
                 let path = path.as_ref();
@@ -159,32 +190,6 @@ impl Java {
     }
 }
 
-fn format_types(types: &Types, format: &dyn Format) -> Result<Types, Error> {
-    let types = format
-        .map_types(types)
-        .map_err(|source| Error::format("type graph formatter failed", source))?;
-    map_datatypes(types, format)
-}
-
-fn map_datatypes(types: Cow<'_, Types>, format: &dyn Format) -> Result<Types, Error> {
-    let original = types.as_ref();
-    let mut mapped = original.clone();
-    let mut error = None;
-    mapped.iter_mut(|ndt| {
-        if error.is_some() {
-            return;
-        }
-        let Some(ty) = &ndt.ty else { return };
-        match map_datatype(original, format, ty) {
-            Ok(ty) => ndt.ty = Some(ty),
-            Err(err) => {
-                error = Some(err.with_path(ndt.name.to_string()).with_named_datatype(ndt));
-            }
-        }
-    });
-    error.map_or_else(|| Ok(mapped), Err)
-}
-
 fn map_datatype(
     types: &Types,
     format: &dyn Format,
@@ -192,10 +197,24 @@ fn map_datatype(
 ) -> Result<specta::datatype::DataType, Error> {
     use specta::datatype::{DataType, Fields, NamedReferenceType, Reference};
 
-    let mut dt = format
+    // A generic is substituted by its declaration, never formatted.
+    if matches!(dt, DataType::Generic(_)) {
+        return Ok(dt.clone());
+    }
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
+    let mut dt = match format
         .map_type(types, dt)
         .map_err(|source| Error::format("datatype formatter failed", source))?
-        .into_owned();
+    {
+        Cow::Owned(mapped) if mapped != *dt => return Ok(mapped),
+        Cow::Borrowed(mapped) if !std::ptr::eq(mapped, dt) && *mapped != *dt => {
+            return Ok(mapped.clone());
+        }
+        _ => dt.clone(),
+    };
     let map_fields = |fields: &mut Fields| -> Result<(), Error> {
         match fields {
             Fields::Unit => Ok(()),

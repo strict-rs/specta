@@ -1,15 +1,17 @@
 [package]
 name = "specta-macros"
+publish = ["cargo-upgrade"]
+readme = "README.md"
+rust-version.workspace = true
 description = "Macros for specta. Don't use directly!"
-version = "2.0.0-rc.27"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = { workspace = true }
-license = "MIT"
-repository = { workspace = true }
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-rust-version = { workspace = true }
 
 [lib]
 proc-macro = true
@@ -21,13 +23,11 @@ default = []
 serde = []
 # These will be enabled by `specta` or `specta-util` automatically as required. They depend on certain exports of it so enabling them manually is not useful.
 DO_NOT_USE_collect = []
-DO_NOT_USE_function = ["syn/full"]
 
 [lints]
 workspace = true
 
 [dependencies]
-proc-macro2 = { workspace = true }
-quote = { workspace = true }
-syn = { workspace = true, default-features = false }
-Inflector = { workspace = true, default-features = false }
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

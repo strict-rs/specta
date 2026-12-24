@@ -12,10 +12,11 @@ macro_rules! _impl_tuple {
     ( impl $($i:ident),* ) => {
         #[allow(non_snake_case)]
         impl<$($i: Type),*> Type for ($($i,)*) {
-            fn definition(_types: &mut Types) -> DataType {
-                DataType::Tuple(datatype::Tuple {
-                    elements: vec![$(_types.define::<$i>()),*],
-                })
+            fn definition(types: &mut Types) -> DataType {
+                $crate::r#type::impls::tuple(
+                    types,
+                    &[$((::std::any::type_name::<$i>(), <$i as Type>::definition)),*],
+                )
             }
         }
     };
@@ -260,19 +261,17 @@ macro_rules! _impl_ndt {
 
     // Base implementation. Providing a where clause opts out of automatic Type bounds so
     // callers can use non-Specta impl generics.
-    ($inline:literal, $container:literal $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
+    ($inline:tt, $container:tt $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
         impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $ty $(< $( $lifetime, )* $( $generic ),* >)?
         where
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                use $crate::datatype;
-
                 impl_ndt!(@definition_body false stringify!($ty $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
             }
         }
     };
-    ($inline:literal, $container:literal $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
+    ($inline:tt, $container:tt $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
         impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $ty $(< $( $lifetime, )* $( $generic ),* >)?
         where
             $(
@@ -280,25 +279,21 @@ macro_rules! _impl_ndt {
             )?
         {
             fn definition(types: &mut Types) -> DataType {
-                use $crate::datatype;
-
                 impl_ndt!(@definition_body true stringify!($ty $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
             }
         }
     };
-    ($inline:literal, $container:literal $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
+    ($inline:tt, $container:tt $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
         impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)?
         where
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                use $crate::datatype;
-
                 impl_ndt!(@definition_body false stringify!($head::$( $tail )::+ $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
             }
         }
     };
-    ($inline:literal, $container:literal $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
+    ($inline:tt, $container:tt $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
         impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)?
         where
             $(
@@ -306,8 +301,6 @@ macro_rules! _impl_ndt {
             )?
         {
             fn definition(types: &mut Types) -> DataType {
-                use $crate::datatype;
-
                 impl_ndt!(@definition_body true stringify!($head::$( $tail )::+ $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
             }
         }
@@ -315,109 +308,135 @@ macro_rules! _impl_ndt {
 
     // Base implementation for types with const generics. Const generics are part of the Rust
     // implementation but not Specta generic definitions.
-    ($inline:literal, $container:literal [$($generic:ident),*] [$($impl_generics:tt)*] [$($ty:tt)*] [$($specta_generics:tt)*] [$($ty_generics:tt)*] where { $($bounds:tt)* } as $as_ty:ty) => {
+    ($inline:tt, $container:tt [$($generic:ident),*] [$($impl_generics:tt)*] [$($ty:tt)*] [$($specta_generics:tt)*] [$($ty_generics:tt)*] where { $($bounds:tt)* } as $as_ty:ty) => {
         impl<$($impl_generics)*> Type for $($ty)* $($ty_generics)*
         where
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                use $crate::datatype;
-
                 impl_ndt!(@definition_body_const false stringify!($($ty)* $($ty_generics)*), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
-    ($inline:literal, $container:literal [$($generic:ident),*] [$($impl_generics:tt)*] [$($ty:tt)*] [$($specta_generics:tt)*] [$($ty_generics:tt)*] as $as_ty:ty) => {
+    ($inline:tt, $container:tt [$($generic:ident),*] [$($impl_generics:tt)*] [$($ty:tt)*] [$($specta_generics:tt)*] [$($ty_generics:tt)*] as $as_ty:ty) => {
         impl<$($impl_generics)*> Type for $($ty)* $($ty_generics)*
         where
             $($generic: Type,)*
         {
             fn definition(types: &mut Types) -> DataType {
-                use $crate::datatype;
-
                 impl_ndt!(@definition_body_const true stringify!($($ty)* $($ty_generics)*), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
 
-    (@definition_body $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:literal, $container:literal, $as_ty:ty, $types:ident) => {{
+    (@definition_body $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
         impl_ndt!(@definition_body_inner false, $typed_generics $sentinel, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
     }};
-    (@definition_body_const $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:literal, $container:literal, $as_ty:ty, $types:ident) => {{
+    (@definition_body_const $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
         impl_ndt!(@definition_body_inner true, $typed_generics $sentinel, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
     }};
 
     // Helpers for determining NDT name
-    (@definition_body_inner $has_const_param:literal, $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:literal, $container:literal, $as_ty:ty, $types:ident) => {{
-        static SENTINEL: &str = $sentinel;
-        static GENERICS: &[datatype::GenericDefinition] = &[
-            $(
-                datatype::GenericDefinition::new(
-                    ::std::borrow::Cow::Borrowed(stringify!($generic)),
-                    None,
-                ),
-            )*
-        ];
+    (@definition_body_inner $has_const_param:literal, $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+        // Everything that does not depend on the concrete arguments, shared by
+        // every monomorphisation of this `definition`: a static inside a generic
+        // function is one item, so a generic type has one identity across all of
+        // its instantiations while two expansions of a `macro_rules!` that emits
+        // an impl get distinct statics and never merge. Each instantiation passes
+        // one reference to it instead of all of its fields individually, and the
+        // embedded `Id` (`AtomicU8`) avoids a `TypeId::of` monomorphisation.
+        static __SPECTA_DECLARATION: $crate::types::BuiltinDeclaration =
+            $crate::types::BuiltinDeclaration {
+                id: $crate::__internal::Id::new($sentinel),
+                name: impl_ndt!(@type_name $($type_name)*),
+                module_path: $module_path,
+                generics: &[
+                    $(
+                        $crate::datatype::GenericDefinition::new(
+                            ::std::borrow::Cow::Borrowed(stringify!($generic)),
+                            None,
+                        ),
+                    )*
+                ],
+                has_const_param: $has_const_param,
+                inline: $inline,
+                passthrough: $container,
+            };
 
-        let definition = |types: &mut Types| {
-            let __specta_generic_base = types.generic_substitution_cursor();
-            let __specta_instantiation_generics = &[
-                $(
-                    (
-                        datatype::Generic::new(::std::borrow::Cow::Borrowed(stringify!($generic))),
-                        impl_ndt!(@generic_dt $typed_generics $inline $generic types),
-                    ),
-                )*
-            ];
-            let __specta_generic_after = types.generic_substitution_cursor();
+        let (__specta_build_ty, __specta_build_reference_ty) =
+            impl_ndt!(@builders $inline, $container [$($generic),*] $as_ty);
 
-            let reference = datatype::NamedDataType::init_with_sentinel(
-                SENTINEL,
-                __specta_instantiation_generics,
-                &[$(::std::any::type_name::<$generic>()),*],
-                $has_const_param,
-                $container,
-                __specta_generic_base,
-                types,
-                |types, ndt| {
-                    ndt.name = ::std::borrow::Cow::Borrowed(impl_ndt!(@type_name $($type_name)*));
-                    ndt.module_path = ::std::borrow::Cow::Borrowed($module_path);
-                    ndt.generics = ::std::borrow::Cow::Borrowed(GENERICS);
-                    if !$inline && !$container {
-                        $(
-                            #[allow(dead_code)]
-                            pub(crate) struct $generic;
-                            impl Type for $generic {
-                                fn definition(_: &mut Types) -> DataType {
-                                    datatype::Generic::new(
-                                        ::std::borrow::Cow::Borrowed(stringify!($generic))
-                                    ).into()
-                                }
-                            }
-                        )*
-                        ndt.ty = Some(types.define::<$as_ty>());
-                    }
-                },
-                |types| types.define::<$as_ty>(),
-            );
-
-            types.set_generic_substitution_cursor(__specta_generic_after);
-
-            DataType::Reference(reference)
-        };
-
-        if $inline {
-            datatype::inline($types, definition)
-        } else {
-            definition($types)
-        }
+        // Everything except the concrete `define` calls is shared by every
+        // instantiation, so it lives in `Types::define_builtin` instead of being
+        // monomorphised once per concrete argument.
+        $types.define_builtin(
+            &__SPECTA_DECLARATION,
+            impl_ndt!(@params $typed_generics, $inline [$($generic),*]),
+            $crate::types::BuiltinBody::Custom(__specta_build_ty, __specta_build_reference_ty),
+        )
     }};
-    (@generic_dt $typed_generics:tt $inline:literal $generic:ident $types:ident) => {
-        if $inline && !$typed_generics {
-            datatype::Generic::new(::std::borrow::Cow::Borrowed(stringify!($generic))).into()
-        } else {
-            $types.define_param::<$generic>()
-        }
+
+    // The instantiation values of an implementation's parameters.
+    //
+    // An `inline` implementation with a `where` clause (only `Cow` today) does
+    // not resolve its parameters at all: its reference always reports the
+    // declaration's own `Generic` placeholders. The two flags arrive in the
+    // order `typed_generics, inline`.
+    (@params false, true [$($generic:ident),*]) => {
+        &[$($crate::__internal::BuiltinParam::Generic(
+            stringify!($generic),
+            ::std::any::type_name::<$generic>,
+        )),*]
+    };
+    (@params $typed_generics:tt, $inline:tt [$($generic:ident),*]) => {
+        &[$($crate::__internal::BuiltinParam::Resolved(
+            stringify!($generic),
+            ::std::any::type_name::<$generic>,
+            <$generic as $crate::Type>::definition,
+        )),*]
+    };
+
+    // The two datatype builders: the one used for inline expansion resolves the
+    // concrete arguments, and the one filling the canonical `NamedDataType::ty`
+    // of a named definition resolves them through placeholder types that shadow
+    // the parameters of the generated `definition` (and so must be in their own
+    // scope).
+    //
+    // Non-generic declarations (`[]`) call `<$as_ty as Type>::definition` directly
+    // instead of monomorphising `Types::define::<$as_ty>`.
+    (@builders $inline:tt, $container:tt [] $as_ty:ty) => {
+        (<$as_ty as $crate::Type>::definition, <$as_ty as $crate::Type>::definition)
+    };
+    (@builders false, false [$($generic:ident),*] $as_ty:ty) => {
+        // Both are the function item `Types::define::<..>` rather than a closure
+        // around it: the method is monomorphised either way (it is what resolves the
+        // datatype), and the function item adds no closure body or `call_once` shim
+        // of its own.
+        (
+            $crate::Types::define::<$as_ty>,
+            {
+                $(
+                    #[allow(dead_code)]
+                    pub(crate) struct $generic;
+                    impl Type for $generic {
+                        fn definition(_: &mut Types) -> DataType {
+                            $crate::datatype::Generic::new(
+                                ::std::borrow::Cow::Borrowed(stringify!($generic))
+                            ).into()
+                        }
+                    }
+                )*
+
+                $crate::Types::define::<$as_ty>
+            },
+        )
+    };
+    (@builders $inline:tt, $container:tt [$($generic:ident),*] $as_ty:ty) => {
+        // Inline and passthrough definitions use the same datatype for both the
+        // inline expansion and the reference (the named kind above is the one
+        // that needs a placeholder-scoped second body), so one function serves
+        // both arguments.
+        ($crate::Types::define::<$as_ty>, $crate::Types::define::<$as_ty>)
     };
 
     // Helpers for determining NDT name
@@ -441,8 +460,74 @@ macro_rules! _impl_ndt {
     };
 }
 
+macro_rules! _impl_passthrough {
+    (
+        $(
+            $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ >
+            $( where { $($bounds:tt)* } )?
+            = $kind:ident
+        );+ $(;)?
+    ) => {
+        $(
+            impl_passthrough!(@one $head :: $( $tail )::+ < $( $generic ),+ > $( where { $($bounds)* } )? = $kind);
+        )+
+    };
+    (@one $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ > where { $($bounds:tt)* } = $kind:ident) => {
+        impl<$( $generic ),+> Type for $head :: $( $tail )::+ < $( $generic ),+ >
+        where
+            $($bounds)*
+        {
+            fn definition(types: &mut Types) -> DataType {
+                impl_passthrough!(@body $head :: $( $tail )::+ < $( $generic ),+ >, $kind, types)
+            }
+        }
+    };
+    (@one $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ > = $kind:ident) => {
+        impl<$( $generic: Type ),+> Type for $head :: $( $tail )::+ < $( $generic ),+ > {
+            fn definition(types: &mut Types) -> DataType {
+                impl_passthrough!(@body $head :: $( $tail )::+ < $( $generic ),+ >, $kind, types)
+            }
+        }
+    };
+    (@body $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ >, $kind:ident, $types:ident) => {{
+        static __SPECTA_DECLARATION: $crate::types::BuiltinDeclaration =
+            $crate::types::BuiltinDeclaration {
+                id: $crate::__internal::Id::new(stringify!($head::$( $tail )::+ < $( $generic ),+ >)),
+                name: impl_ndt!(@type_name $head :: $( $tail )::+ < $( $generic ),+ >),
+                module_path: impl_ndt!(@module_path $head :: $( $tail )::+),
+                generics: &[
+                    $(
+                        $crate::datatype::GenericDefinition::new(
+                            ::std::borrow::Cow::Borrowed(stringify!($generic)),
+                            None,
+                        ),
+                    )+
+                ],
+                has_const_param: false,
+                inline: false,
+                passthrough: true,
+            };
+
+        $types.define_builtin(
+            &__SPECTA_DECLARATION,
+            &[$($crate::__internal::BuiltinParam::Resolved(
+                stringify!($generic),
+                ::std::any::type_name::<$generic>,
+                <$generic as $crate::Type>::definition,
+            )),+],
+            impl_passthrough!(@kind $kind),
+        )
+    }};
+    (@kind list) => { $crate::types::BuiltinBody::List { unique: false } };
+    (@kind set) => { $crate::types::BuiltinBody::List { unique: true } };
+    (@kind map) => { $crate::types::BuiltinBody::Map };
+    (@kind wrapper) => { $crate::types::BuiltinBody::Wrapper };
+}
+
 #[allow(unused_imports)]
 pub(crate) use _impl_ndt as impl_ndt;
+#[allow(unused_imports)]
+pub(crate) use _impl_passthrough as impl_passthrough;
 pub(crate) use _impl_primitives as impl_primitives;
 pub(crate) use _impl_tuple as impl_tuple;
 

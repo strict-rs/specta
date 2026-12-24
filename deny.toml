@@ -1,23 +1,11 @@
-# cargo-deny configuration.
-#
-# See https://embarkstudios.github.io/cargo-deny/ for the full schema. This
-# template configures strict-but-reasonable defaults:
-#   - workspace crates have `publish = false` and carry the repo's ARR LICENSE,
-#     which is not SPDX-expressible; ignore the license check for them.
-#   - allow the permissive licenses commonly found on crates.io; reject anything
-#     else so copyleft dependencies surface before they ship.
-#   - ban non-crates.io sources and duplicate versions.
-
-# Audit the no-defaults + all-features graph so direct native engine dependencies
-# (`proptest` / `trybuild`) and the temporary `snapbox` adapter are genuinely
-# exercised instead of reported as unmatched in `[sources].allow-git`.
+# Public upgrade packages remain subject to the license policy.
 [graph]
 all-features        = true
 no-default-features = true
 
 [licenses]
 confidence-threshold = 0.9
-private = { ignore = true }
+private = { ignore = true, registries = ["cargo-strict", "strict"] }
 allow = [
   "MIT",
   "MIT-0",
@@ -46,6 +34,9 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = [
   "https://github.com/rust-lang/crates.io-index",
+  "https://cargo-upgrade.snoogans.dev/api/v1/crates/",
+  "https://cargo-strict.snoogans.dev/api/v1/crates/",
+  "https://cargo.snoogans.dev/api/v1/crates/",
 ]
 allow-git = [
   "https://github.com/earthlings-dev/strict-standard-rs.git",
