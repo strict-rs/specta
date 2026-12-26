@@ -120,6 +120,7 @@ url = { version = "2", default-features = false }
 jsonschema = { version = "0.67.0", default-features = false }
 
 [patch.crates-io]
+chrono = { version = "0.4.47", registry = "cargo-upgrade" }
 js-sys = { version = "0.3.109", registry = "cargo-upgrade" }
 lock_api = { version = "0.5.3", registry = "cargo-upgrade" }
 parking_lot = { version = "0.13.4", registry = "cargo-upgrade" }

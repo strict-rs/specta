@@ -1,4 +1,4 @@
-schema-version = "0.4.2"
+schema-version = "0.4.5"
 
 [template]
 id = "rust-template"
@@ -13,3 +13,8 @@ regenerate = true
 
 [repository]
 stage = "upgrade"
+
+# The chrono04 adapter implements Type for the caller's Chrono types.
+[[interaction.rules]]
+selector = { surface = "cargo-dependency-source", package = "chrono" }
+behavior = "preserve-native"
