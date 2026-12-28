@@ -69,15 +69,25 @@ impl_ndt!(
     arrayvec::ArrayVec<T> <T, const N: usize> as [T] = passthrough;
 );
 
+/// Reflects `SmallVec<[T; N]>` as a list of the array's items. The inline capacity `N` places no upper bound on the number of values.
 #[cfg(feature = "smallvec1")]
 #[cfg_attr(docsrs, doc(cfg(feature = "smallvec1")))]
-impl<T> Type for smallvec::SmallVec<T>
+impl<T> Type for smallvec1::SmallVec<T>
 where
-    T: smallvec::Array,
+    T: smallvec1::Array,
     T::Item: Type,
 {
     fn definition(types: &mut Types) -> DataType {
         types.define::<[T::Item]>()
+    }
+}
+
+/// Reflects `SmallVec<T, N, A>` as a list of `T`. The inline capacity and allocator affect storage only, so the allocator needs no [`Type`] implementation.
+#[cfg(feature = "smallvec2")]
+#[cfg_attr(docsrs, doc(cfg(feature = "smallvec2")))]
+impl<T: Type, const N: usize, A: core::alloc::Allocator> Type for smallvec::SmallVec<T, N, A> {
+    fn definition(types: &mut Types) -> DataType {
+        types.define::<[T]>()
     }
 }
 

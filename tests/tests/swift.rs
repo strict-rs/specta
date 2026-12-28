@@ -2697,7 +2697,8 @@ struct DuplicateFieldNames {
 #[serde(rename_all = "camelCase")]
 enum DuplicateVariantNames {
     FooBar,
-    Foo_Bar,
+    #[serde(rename = "foo_Bar")]
+    WithUnderscore,
 }
 
 #[test]

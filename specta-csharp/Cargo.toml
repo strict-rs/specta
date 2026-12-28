@@ -4,7 +4,7 @@ description = "Export your Rust types to C#"
 version = "0.0.7"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
-rust-version = "1.95"
+rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/specta-rs/specta"
 documentation = "https://docs.rs/specta-csharp/latest/specta-csharp"
@@ -22,7 +22,7 @@ workspace = true
 specta = { version = "=2.0.0-rc.29", path = "../specta" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
+rustix = { version = "1.1.7", features = ["fs"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

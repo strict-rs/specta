@@ -15,7 +15,8 @@ use specta::{
     datatype::{DataType, Fields, NamedDataType, Primitive, Reference},
 };
 use specta_typescript::{
-    ErrorTraceFrame, Exporter, Layout, Typescript, primitives, semantic::Configuration,
+    ErrorTraceFrame, Exporter, Layout, ObjectDeclaration, Typescript, primitives,
+    semantic::Configuration,
 };
 use tempfile::TempDir;
 
@@ -2488,4 +2489,98 @@ fn jsdoc_renders_branded_types() {
         output.contains("@property {number & { readonly __brand: \"id\" }} number"),
         "{output}"
     );
+}
+
+#[test]
+fn typescript_object_declaration_writes_an_interface_only_for_an_object_with_fields() {
+    #[derive(Type, serde::Serialize)]
+    #[specta(collect = false)]
+    struct InterfacePoint {
+        x: i32,
+        y: i32,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct InterfaceBox<T> {
+        value: T,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct InterfaceNewtype(String);
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    enum InterfaceChoice {
+        Yes,
+        No,
+    }
+
+    #[derive(Type, serde::Serialize)]
+    #[specta(collect = false)]
+    struct InterfaceFlattened {
+        id: i32,
+        #[serde(flatten)]
+        point: InterfacePoint,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct InterfaceEmpty {
+        #[specta(skip)]
+        hidden: i32,
+    }
+
+    let types = Types::default()
+        .register::<InterfacePoint>()
+        .register::<InterfaceBox<String>>()
+        .register::<InterfaceNewtype>()
+        .register::<InterfaceChoice>()
+        .register::<InterfaceFlattened>()
+        .register::<InterfaceEmpty>();
+
+    let interfaces = Typescript::default()
+        .object_declaration(ObjectDeclaration::Interface)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(
+        interfaces.contains("export interface InterfacePoint {\n\tx: number,\n\ty: number,\n}\n"),
+        "{interfaces}"
+    );
+    assert!(
+        interfaces.contains("export interface InterfaceBox<T> {\n\tvalue: T,\n}\n"),
+        "{interfaces}"
+    );
+    assert!(
+        interfaces.contains("export type InterfaceNewtype = string;"),
+        "{interfaces}"
+    );
+    assert!(
+        interfaces.contains("export type InterfaceChoice = \"Yes\" | \"No\";"),
+        "{interfaces}"
+    );
+    assert!(
+        interfaces.contains("export type InterfaceFlattened = "),
+        "{interfaces}"
+    );
+    assert!(
+        interfaces.contains("export type InterfaceEmpty = Record<string, never>;"),
+        "{interfaces}"
+    );
+
+    let aliases = Typescript::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(
+        aliases.contains("export type InterfacePoint = {\n\tx: number,\n\ty: number,\n};\n"),
+        "{aliases}"
+    );
+    assert!(!aliases.contains("export interface"), "{aliases}");
+
+    let mut jsdoc = specta_typescript::JSDoc::default();
+    jsdoc.as_mut().object_declaration = ObjectDeclaration::Interface;
+    let typedefs = jsdoc.export(&types, specta_serde::Format).unwrap();
+    assert!(typedefs.contains("@typedef"), "{typedefs}");
+    assert!(!typedefs.contains("export interface"), "{typedefs}");
 }

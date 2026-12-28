@@ -461,15 +461,16 @@ macro_rules! _impl_ndt {
 }
 
 macro_rules! _impl_passthrough {
+    // In `HashMap<K, V; S>`, the hash builder belongs in the Rust impl but never appears on the wire. Only K and V need a `Type` bound and a slot in the descriptor.
     (
         $(
-            $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ >
+            $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ $(; $storage:ident)? >
             $( where { $($bounds:tt)* } )?
             = $kind:ident
         );+ $(;)?
     ) => {
         $(
-            impl_passthrough!(@one $head :: $( $tail )::+ < $( $generic ),+ > $( where { $($bounds)* } )? = $kind);
+            impl_passthrough!(@one $head :: $( $tail )::+ < $( $generic ),+ $(; $storage)? > $( where { $($bounds)* } )? = $kind);
         )+
     };
     (@one $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ > where { $($bounds:tt)* } = $kind:ident) => {
@@ -482,8 +483,8 @@ macro_rules! _impl_passthrough {
             }
         }
     };
-    (@one $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ > = $kind:ident) => {
-        impl<$( $generic: Type ),+> Type for $head :: $( $tail )::+ < $( $generic ),+ > {
+    (@one $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ $(; $storage:ident)? > = $kind:ident) => {
+        impl<$( $generic: Type ),+ $(, $storage)?> Type for $head :: $( $tail )::+ < $( $generic ),+ $(, $storage)? > {
             fn definition(types: &mut Types) -> DataType {
                 impl_passthrough!(@body $head :: $( $tail )::+ < $( $generic ),+ >, $kind, types)
             }

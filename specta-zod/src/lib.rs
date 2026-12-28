@@ -30,11 +30,14 @@ mod opaque;
 pub mod primitives;
 mod references;
 mod reserved_names;
+mod schema_names;
 mod types;
 mod zod;
 
 pub use error::Error;
 pub use opaque::define;
 pub use references::collect_references;
+pub use schema_names::SchemaNames;
+pub use specta_typescript::ObjectDeclaration;
 pub use types::{Any, Never, Unknown};
 pub use zod::{FrameworkExporter, Layout, Zod};

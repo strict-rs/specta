@@ -3,6 +3,7 @@ name = "serde-metadata-no-direct-deps"
 version = "0.0.0"
 edition = "2024"
 publish = false
+rust-version.workspace = true
 
 # Deliberately no `specta-serde` dependency. See `src/main.rs` for why.
 [dependencies]

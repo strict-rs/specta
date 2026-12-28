@@ -17,6 +17,8 @@ static TYPES: OnceLock<Mutex<Vec<fn(&mut Types)>>> = OnceLock::new();
 /// Rust type may not satisfy. Register each instantiation you export with
 /// [`Types::register`](crate::Types::register) instead.
 ///
+/// Each call builds a fresh registry from the registrations present at the start of the call. If a [`Type::definition`] registers another type during collection, that registration takes effect on the next call.
+///
 /// # Example
 ///
 /// ```no_run
@@ -92,4 +94,40 @@ pub mod internal {
     // We expose this for the macros
     #[cfg(feature = "collect")]
     pub use small_ctor;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Once;
+
+    use super::{Type, Types, collect, internal::register};
+    use crate::datatype::{DataType, Primitive};
+
+    #[test]
+    fn registrations_during_collection_are_visible_on_the_next_call() {
+        struct Parent;
+
+        impl Type for Parent {
+            fn definition(_: &mut Types) -> DataType {
+                static CHILD: Once = Once::new();
+                CHILD.call_once(register::<u32>);
+                Primitive::u8.into()
+            }
+        }
+
+        let original = collect();
+        register::<Parent>();
+        let first = collect();
+        let second = collect();
+        assert!(
+            first
+                .roots()
+                .eq(original.roots().chain([&Primitive::u8.into()]))
+        );
+        assert!(
+            second
+                .roots()
+                .eq(first.roots().chain([&Primitive::u32.into()]))
+        );
+    }
 }

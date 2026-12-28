@@ -26,7 +26,7 @@ that protect generated output.
   there when behavior crosses crate boundaries or exercises exported output.
 - `examples/` contains small usage examples and scratchpads for manual checks.
 
-The workspace uses Rust 2024 edition throughout.
+The workspace uses Rust edition 2024 and requires Rust `1.101.0` or later.
 
 ## Design Notes
 

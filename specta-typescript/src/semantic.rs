@@ -599,7 +599,6 @@ impl Configuration {
             generic_scopes: Vec::new(),
             error: None,
             recursion_cut: false,
-            current: None,
         };
         let result = self.apply_inner(&mut walk, dt, js_ident);
         // A recursive struct is cut by the cycle stack just like an enum. If
@@ -675,20 +674,17 @@ impl Configuration {
                         let ndt = walk.types.get(r)?;
 
                         let ty = ndt.ty.as_ref()?;
-                        let key = (ndt.name.clone(), ndt.module_path.clone());
-                        if walk.stack.contains(&key) {
+                        if walk.stack.iter().any(|&active| std::ptr::eq(active, ndt)) {
                             walk.recursion_cut = true;
                             return None;
                         }
-                        walk.stack.push(key);
-                        let previous = walk.current.replace(ndt);
+                        walk.stack.push(ndt);
                         walk.generic_scopes
                             .push(named_reference_generics(r).to_vec());
                         let result = self
                             .apply_inner(walk, ty, js_ident)
                             .map(|(_, runtime)| (None, runtime));
                         walk.generic_scopes.pop();
-                        walk.current = previous;
                         walk.stack.pop();
                         result
                     }
@@ -968,7 +964,8 @@ impl Configuration {
             return None;
         }
 
-        let cut_before = walk.recursion_cut;
+        // An earlier field may already have reached a recursive type. Track this enum separately so a second cycle reports the enum that needs a recursive transform.
+        let cut_before = std::mem::take(&mut walk.recursion_cut);
 
         let mut branches = Vec::with_capacity(active.len());
         let mut changed = false;
@@ -986,10 +983,11 @@ impl Configuration {
         // A recursive expansion is cut short by the cycle stack, so the single
         // expression we could emit would leave the nested values untransformed
         // while the exported type claims otherwise. Report it instead.
-        if walk.recursion_cut && !cut_before {
+        if walk.recursion_cut {
             self.record_unsupported(walk, RECURSIVE_ENUM_REASON);
             return None;
         }
+        walk.recursion_cut = cut_before;
 
         let build = |branches: &mut Vec<(Option<Fields>, String)>| -> Option<DataType> {
             if !changed {
@@ -1064,7 +1062,7 @@ impl Configuration {
         }
 
         let mut error = Error::unsupported_semantic_transform(reason);
-        if let Some(ndt) = walk.current {
+        if let Some(ndt) = walk.stack.last() {
             error = error.with_named_datatype(ndt);
         }
         walk.error = Some(error);
@@ -1424,15 +1422,14 @@ struct Walk<'a> {
     remap_bigint: fn() -> DataType,
     types: &'a Types,
     /// Named types currently being expanded, used to cut recursive cycles.
-    stack: Vec<(Cow<'static, str>, Cow<'static, str>)>,
+    /// Comparing registry entries lets two same-named types each apply their own conversions. The last entry supplies the source location for an error.
+    stack: Vec<&'a NamedDataType>,
     /// Concrete generic environments of the named references being expanded.
     generic_scopes: Vec<Vec<(specta::datatype::Generic, DataType)>>,
     /// The first unsupported construct encountered, if any.
     error: Option<Error>,
     /// Set when a recursive reference was cut short by [`Walk::stack`].
     recursion_cut: bool,
-    /// The named type currently being expanded, used to name errors.
-    current: Option<&'a NamedDataType>,
 }
 
 const UNSUPPORTED_ENUM_REASON: &str = "the enum's wire shape cannot be discriminated without guessing (for example overlapping `#[serde(untagged)]` variants); use a tagged representation or apply the rule to a non-ambiguous position";

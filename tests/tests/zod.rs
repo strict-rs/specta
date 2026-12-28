@@ -7,7 +7,9 @@ use specta::{
 };
 use specta_typescript::Typescript;
 use specta_util::Remapper;
-use specta_zod::{Any, Layout, Never, Unknown, Zod, define, primitives};
+use specta_zod::{
+    Any, Layout, Never, ObjectDeclaration, SchemaNames, Unknown, Zod, define, primitives,
+};
 use tempfile::TempDir;
 
 macro_rules! for_bigint_types {
@@ -1676,4 +1678,219 @@ fn zod_layout_files_string_keyed_map_has_no_dangling_import() {
         "inline string key must not produce an import: {output}"
     );
     assert!(output.contains("z.record(z.string()"), "{output}");
+}
+
+#[test]
+fn zod_schema_names_by_declaration_name_constants_and_functions() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct NamedInner {
+        value: String,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct NamedWrapper<T> {
+        value: T,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct NamedOuter {
+        inner: NamedInner,
+        wrapped: NamedWrapper<NamedInner>,
+    }
+
+    let types = Types::default().register::<NamedOuter>();
+    let out = Zod::default()
+        .schema_names(SchemaNames::ByDeclaration)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+
+    assert!(
+        out.contains("export const NAMED_INNER_SCHEMA: z.ZodType<NamedInner> = "),
+        "{out}"
+    );
+    assert!(
+        out.contains("export const NAMED_OUTER_SCHEMA: z.ZodType<NamedOuter> = "),
+        "{out}"
+    );
+    assert!(
+        out.contains("export const namedWrapperSchema = <T extends z.ZodType>(T: T) => "),
+        "{out}"
+    );
+    assert!(out.contains("z.lazy(() => NAMED_INNER_SCHEMA)"), "{out}");
+    assert!(out.contains("z.lazy(() => namedWrapperSchema("), "{out}");
+    assert!(!out.contains("NamedInnerSchema"), "{out}");
+    assert!(!out.contains("NamedWrapperSchema"), "{out}");
+
+    let default = Zod::default().export(&types, specta_serde::Format).unwrap();
+    assert!(
+        default.contains("export const NamedInnerSchema: z.ZodType<NamedInner> = "),
+        "{default}"
+    );
+    assert!(
+        default.contains("export const NamedWrapperSchema = <T extends z.ZodType>(T: T) => "),
+        "{default}"
+    );
+    assert!(
+        default.contains("z.lazy(() => NamedInnerSchema)"),
+        "{default}"
+    );
+    assert!(!default.contains("_SCHEMA"), "{default}");
+}
+
+#[test]
+fn zod_schema_names_by_declaration_follow_every_layout() {
+    fn types() -> Types {
+        let mut types = Types::default();
+        let root = {
+            let mut ndt = NamedDataType::new("RootReference");
+            ndt.module_path = "".into();
+            ndt.ty = Some(Primitive::str.into());
+            types.declare(ndt)
+        };
+        {
+            let mut ndt = NamedDataType::new("UsesRoot");
+            ndt.module_path = "other".into();
+            ndt.ty = Some(DataType::Reference(root.reference(vec![])));
+            types.declare(ndt)
+        };
+        types
+    }
+
+    let namespaces = Zod::default()
+        .layout(Layout::Namespaces)
+        .schema_names(SchemaNames::ByDeclaration)
+        .export(&types(), specta_serde::Format)
+        .unwrap();
+    assert!(
+        namespaces.contains("export import ROOT_REFERENCE_SCHEMA = $s$.ROOT_REFERENCE_SCHEMA;"),
+        "{namespaces}"
+    );
+    assert!(
+        namespaces.contains("z.lazy(() => $s$.ROOT_REFERENCE_SCHEMA)"),
+        "{namespaces}"
+    );
+    assert!(
+        namespaces.contains("export const USES_ROOT_SCHEMA: z.ZodType<UsesRoot> = "),
+        "{namespaces}"
+    );
+    assert!(!namespaces.contains("RootReferenceSchema"), "{namespaces}");
+
+    let module_prefixed = Zod::default()
+        .layout(Layout::ModulePrefixedName)
+        .schema_names(SchemaNames::ByDeclaration)
+        .export(&types(), specta_serde::Format)
+        .unwrap();
+    assert!(
+        module_prefixed.contains(
+            "export const OTHER_USES_ROOT_SCHEMA: z.ZodType<other_UsesRoot> = z.lazy(() => ROOT_REFERENCE_SCHEMA);"
+        ),
+        "{module_prefixed}"
+    );
+
+    let temp = temp_dir();
+    let path = temp.path().join("zod-schema-names-files");
+    Zod::default()
+        .layout(Layout::Files)
+        .schema_names(SchemaNames::ByDeclaration)
+        .export_to(&path, &types(), specta_serde::Format)
+        .unwrap();
+    let module = std::fs::read_to_string(path.join("other.ts")).unwrap();
+    assert!(
+        module.contains(
+            "export const USES_ROOT_SCHEMA: z.ZodType<UsesRoot> = z.lazy(() => $root.ROOT_REFERENCE_SCHEMA);"
+        ),
+        "{module}"
+    );
+}
+
+#[test]
+fn zod_schema_names_by_declaration_reject_two_types_with_one_schema_name() {
+    let mut types = Types::default();
+    for mut ndt in [
+        NamedDataType::new("UserProfile"),
+        NamedDataType::new("User_Profile"),
+    ] {
+        ndt.module_path = "".into();
+        ndt.ty = Some(Primitive::str.into());
+        types.declare(ndt);
+    }
+
+    let error = |err: specta_zod::Error| {
+        let message = err.to_string();
+        assert!(message.contains("USER_PROFILE_SCHEMA"), "{message}");
+        assert_eq!(message.matches("zod.rs:").count(), 2, "{message}");
+    };
+    let exporter = Zod::default().schema_names(SchemaNames::ByDeclaration);
+    for layout in [
+        Layout::FlatFile,
+        Layout::ModulePrefixedName,
+        Layout::Namespaces,
+    ] {
+        error(
+            exporter
+                .clone()
+                .layout(layout)
+                .export(&types, specta_serde::Format)
+                .unwrap_err(),
+        );
+    }
+    let temp = temp_dir();
+    let path = temp.path().join("duplicate-schemas");
+    error(
+        exporter
+            .layout(Layout::Files)
+            .export_to(&path, &types, specta_serde::Format)
+            .unwrap_err(),
+    );
+    assert!(!path.join("index.ts").exists());
+
+    let default = Zod::default()
+        .export(&types, specta_serde::Format)
+        .expect("the default schema names of the two types differ");
+    assert!(default.contains("UserProfileSchema"), "{default}");
+    assert!(default.contains("User_ProfileSchema"), "{default}");
+}
+
+#[test]
+fn zod_object_declaration_writes_an_interface_for_an_object_type() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct InterfaceDemo {
+        id: u32,
+        name: String,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct InterfaceAlias(String);
+
+    let types = Types::default()
+        .register::<InterfaceDemo>()
+        .register::<InterfaceAlias>();
+    let out = Zod::default()
+        .object_declaration(ObjectDeclaration::Interface)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(
+        out.contains("export interface InterfaceDemo {\n\tid: number,\n\tname: string,\n}\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("export const InterfaceDemoSchema: z.ZodType<InterfaceDemo> = "),
+        "{out}"
+    );
+    assert!(
+        out.contains("export type InterfaceAlias = string;"),
+        "{out}"
+    );
+
+    let default = Zod::default().export(&types, specta_serde::Format).unwrap();
+    assert!(
+        default.contains("export type InterfaceDemo = {"),
+        "{default}"
+    );
+    assert!(!default.contains("export interface"), "{default}");
 }

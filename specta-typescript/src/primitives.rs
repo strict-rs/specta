@@ -18,8 +18,8 @@ use specta::{
 };
 
 use crate::{
-    Branded, BrandedTypeExporter, Error, Exporter, Layout, branded, map_keys, opaque,
-    reserved_names::RESERVED_TYPE_NAMES,
+    Branded, BrandedTypeExporter, Error, Exporter, Layout, ObjectDeclaration, branded, map_keys,
+    opaque, reserved_names::RESERVED_TYPE_NAMES,
 };
 
 const STRING: &str = "string";
@@ -365,7 +365,7 @@ pub(crate) fn deprecated_details(typ: &Deprecated) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Generate a group of `export Type = ...` Typescript string for a specific [`NamedDataType`].
+/// Render a batch of named declarations using the exporter's layout and [`ObjectDeclaration`] setting.
 ///
 /// This method leaves the following up to the implementer:
 ///  - Ensuring all referenced types are exported
@@ -381,6 +381,7 @@ pub(crate) fn deprecated_details(typ: &Deprecated) -> Option<String> {
 /// should map both the full [`Types`] graph and any top-level [`DataType`] values with matching
 /// helpers first.
 ///
+/// Prefer declarations borrowed from `types`. If a caller supplies an edited copy of a recursive alias, references back to it still point into the registry. Two entries with the copy's module path and name make that target ambiguous and cause an error.
 pub fn export<'a>(
     exporter: &dyn AsRef<Exporter>,
     types: &Types,
@@ -538,13 +539,28 @@ fn export_single_internal(
         }
     }
 
-    s.push_str(indent);
-    s.push_str("export type ");
-    s.push_str(name);
-    write_generic_parameters(s, exporter, types, Location::named(ndt), &ndt.generics)?;
-    s.push_str(" = ");
-
+    let mut generics = String::new();
+    write_generic_parameters(
+        &mut generics,
+        exporter,
+        types,
+        Location::named(ndt),
+        &ndt.generics,
+    )?;
     let body = resolve_named_export_body(types, ndt, alias_cycles)?;
+    let interface =
+        exporter.object_declaration == ObjectDeclaration::Interface && is_object_with_fields(&body);
+
+    s.push_str(indent);
+    s.push_str(if interface {
+        "export interface "
+    } else {
+        "export type "
+    });
+    s.push_str(name);
+    s.push_str(&generics);
+    s.push_str(if interface { " " } else { " = " });
+
     datatype(
         s,
         exporter,
@@ -557,9 +573,24 @@ fn export_single_internal(
         Default::default(),
     )
     .map_err(|err| err.with_named_datatype(ndt))?;
-    s.push_str(";\n");
+    s.push_str(if interface { "\n" } else { ";\n" });
 
     Ok(())
+}
+
+/// Reports whether `dt` renders as an object type with members, which an interface can declare.
+///
+/// A struct whose named fields are all skipped renders as `Record<string, never>`, and the
+/// Serde format turns a struct with flattened fields into an intersection. Neither can be the
+/// body of an interface.
+fn is_object_with_fields(dt: &DataType) -> bool {
+    match dt {
+        DataType::Struct(strct) => match &strct.fields {
+            Fields::Named(named) => named.fields.iter().any(|(_, field)| field.ty.is_some()),
+            Fields::Unit | Fields::Unnamed(_) => false,
+        },
+        _ => false,
+    }
 }
 
 /// Generate an anonymous Typescript string for a specific [`DataType`].
@@ -2613,20 +2644,16 @@ fn enum_variant_datatype(
     }
 }
 
-/// Identity used to detect Serde `#[serde(untagged)]` alias cycles among
-/// named exports (see [`collapse_untagged_alias_cycle`]). Two named types
-/// are treated as "the same" if they share a Rust path, mirroring the
-/// identity `rust_type_path` already uses for name-collision detection
-/// elsewhere in this module.
+/// Identifies one declaration during a single immutable export. Two declarations can share a name, module path, and source location while contributing different members to a union. The registry keeps their addresses stable for the walk. We only compare the pointers.
 ///
 /// Generic arguments are deliberately ignored: TypeScript's alias-cycle
 /// check (TS2456) is declaration-level, so `GenP<T>` referencing `GenQ<T>`
 /// referencing `GenP<U>` back is a cycle no matter how the parameters are
 /// instantiated along the way.
-type AliasId = (Cow<'static, str>, Cow<'static, str>);
+type AliasId = *const NamedDataType;
 
 fn alias_id(ndt: &NamedDataType) -> AliasId {
-    (ndt.module_path.clone(), ndt.name.clone())
+    std::ptr::from_ref(ndt)
 }
 
 /// Substitution from a cycle member's generic parameter names to the
@@ -2762,21 +2789,25 @@ fn transparent_export_hop<'t, 'r>(
 /// cached across roots.
 #[derive(Default)]
 struct AliasCycles {
-    // All declarations remain borrowed/alive throughout `export_internal` (or
-    // the single `typedef_internal` call). Pointer identity avoids conflating
-    // distinct declarations with equal names supplied to primitives::export.
-    // The pointers are never dereferenced and this cache never escapes a batch.
-    outcomes: HashMap<*const NamedDataType, bool>,
-    identities: HashMap<AliasId, *const NamedDataType>,
+    outcomes: HashMap<AliasId, bool>,
 }
 
 impl AliasCycles {
-    fn may_cycle<'a>(&mut self, types: &'a Types, root: &'a NamedDataType) -> bool {
+    /// Return the declaration that a back edge must reach to close a cycle through `root`.
+    ///
+    /// `None` skips the more expensive substitution walk. A candidate can still be acyclic, for example when a generic argument resolves to a primitive.
+    fn cycle_root(
+        &mut self,
+        types: &Types,
+        root: &NamedDataType,
+        body: &DataType,
+    ) -> Result<Option<AliasId>, Error> {
         let Some(enm) = node_enum(root) else {
-            return false;
+            return Ok(None);
         };
-        if let Some(&outcome) = self.outcomes.get(&std::ptr::from_ref(root)) {
-            return outcome;
+        let id = alias_id(root);
+        if let Some(&outcome) = self.outcomes.get(&id) {
+            return Ok(outcome.then_some(id));
         }
 
         // Under the root's identity substitution a bare generic stays generic.
@@ -2788,25 +2819,33 @@ impl AliasCycles {
             .filter(|(_, variant)| !variant.skip)
             .find_map(|(_, variant)| transparent_variant_hop(types, variant))
         else {
-            return false;
+            return Ok(None);
         };
-        // A direct self-cycle needs the full collapse, not another graph walk.
-        if !root.generics.is_empty()
-            || (hop.target.module_path == root.module_path && hop.target.name == root.name)
-        {
-            return true;
+        // Zod and framework callbacks can supply an edited copy. Follow back edges to the original declaration, but analyze the copy's body because its edges can differ.
+        // Only a unique registry entry can identify the original. Caching a result for the copy would also outlive its borrow.
+        if !types.is_declaration_body(body) {
+            let mut matches = types
+                .iter_unsorted()
+                .filter(|ndt| ndt.module_path == root.module_path && ndt.name == root.name);
+            let Some(original) = matches.next() else {
+                return Ok(None);
+            };
+            if let Some(other) = matches.next() {
+                return Err(Error::duplicate_type_name(
+                    root.name.clone(),
+                    original.location,
+                    other.location,
+                )
+                .with_named_datatype(root));
+            }
+            return Ok(Some(alias_id(original)));
         }
-        // primitives::export can supply a modified clone whose alias identity
-        // matches a declaration inside a previously proved tail. Reusing that
-        // tail would hide a back edge to the clone under the legacy name-based
-        // cycle rules. Only reuse proofs under the same root identity/body.
-        if let Some(&previous) = self.identities.get(&alias_id(root))
-            && previous != std::ptr::from_ref(root)
-        {
-            return true;
+        // A direct self-cycle needs the full collapse, not another graph walk.
+        if !root.generics.is_empty() || std::ptr::eq(hop.target, root) {
+            return Ok(Some(id));
         }
 
-        let mut indices = HashMap::from([((root.module_path.as_ref(), root.name.as_ref()), 0)]);
+        let mut indices = HashMap::from([(id, 0)]);
         let mut nodes = vec![root];
         let mut reverse = vec![Vec::new()];
         let mut pending = vec![0_usize];
@@ -2815,29 +2854,21 @@ impl AliasCycles {
 
         while cursor < nodes.len() {
             let ndt = nodes[cursor];
-            let cached = self.outcomes.get(&std::ptr::from_ref(ndt)).copied();
+            let cached = self.outcomes.get(&alias_id(ndt)).copied();
             if let Some(outcome) = cached {
                 barriers[cursor] |= outcome;
             } else if !ndt.generics.is_empty() {
                 barriers[cursor] = true;
             } else {
-                let mut add_edge = |target: &'a NamedDataType| {
-                    let index = *indices
-                        .entry((target.module_path.as_ref(), target.name.as_ref()))
-                        .or_insert_with(|| {
-                            let index = nodes.len();
-                            nodes.push(target);
-                            reverse.push(Vec::new());
-                            pending.push(0);
-                            barriers.push(false);
-                            index
-                        });
-                    // The legacy collapse identifies aliases by module/name.
-                    // If those collide, retain its analysis rather than prove
-                    // anything using a different declaration's body.
-                    if !std::ptr::eq(nodes[index], target) {
-                        barriers[index] = true;
-                    }
+                let mut add_edge = |target| {
+                    let index = *indices.entry(alias_id(target)).or_insert_with(|| {
+                        let index = nodes.len();
+                        nodes.push(target);
+                        reverse.push(Vec::new());
+                        pending.push(0);
+                        barriers.push(false);
+                        index
+                    });
                     reverse[index].push(cursor);
                     pending[cursor] += 1;
                 };
@@ -2863,8 +2894,7 @@ impl AliasCycles {
             .filter_map(|(i, &count)| (count == 0 && !barriers[i]).then_some(i))
             .collect::<Vec<_>>();
         while let Some(index) = sinks.pop() {
-            self.outcomes
-                .insert(std::ptr::from_ref(nodes[index]), false);
+            self.outcomes.insert(alias_id(nodes[index]), false);
             for &source in &reverse[index] {
                 pending[source] -= 1;
                 if pending[source] == 0 && !barriers[source] {
@@ -2873,21 +2903,11 @@ impl AliasCycles {
             }
         }
         for (index, ndt) in nodes.iter().enumerate() {
-            let pointer = std::ptr::from_ref(*ndt);
-            self.identities
-                .entry(alias_id(ndt))
-                .and_modify(|previous| {
-                    if *previous != pointer {
-                        // Neither declaration may reuse this ambiguous identity.
-                        *previous = std::ptr::null();
-                    }
-                })
-                .or_insert(pointer);
             if pending[index] != 0 || barriers[index] {
-                self.outcomes.insert(pointer, true);
+                self.outcomes.insert(alias_id(ndt), true);
             }
         }
-        self.outcomes[&std::ptr::from_ref(root)]
+        Ok((pending[0] != 0 || barriers[0]).then_some(id))
     }
 }
 
@@ -3315,6 +3335,7 @@ fn substitute_fields_generics(
 fn collapse_untagged_alias_cycle(
     types: &Types,
     root: &NamedDataType,
+    root_id: AliasId,
 ) -> Result<Option<Enum>, Cow<'static, str>> {
     // Only enum exports assemble a union that can be collapsed. Passthrough
     // exports inside a cycle (see `transparent_export_hop`) keep their bare
@@ -3323,8 +3344,6 @@ fn collapse_untagged_alias_cycle(
     if node_enum(root).is_none() {
         return Ok(None);
     }
-    let root_id = alias_id(root);
-
     let identity: GenericSubst = root
         .generics
         .iter()
@@ -3349,7 +3368,7 @@ fn collapse_untagged_alias_cycle(
     // the merge walk hits the same substitution error and fails honestly.
     let mut nodes: HashMap<AliasId, AliasNode<'_>> = HashMap::new();
     nodes.insert(
-        root_id.clone(),
+        root_id,
         AliasNode {
             ndt: root,
             substs: vec![identity.clone()],
@@ -3357,7 +3376,7 @@ fn collapse_untagged_alias_cycle(
         },
     );
 
-    let mut work: Vec<(AliasId, GenericSubst)> = vec![(root_id.clone(), identity.clone())];
+    let mut work: Vec<(AliasId, GenericSubst)> = vec![(root_id, identity.clone())];
     let mut cursor = 0;
     while cursor < work.len() {
         let (id, subst) = work[cursor].clone();
@@ -3395,7 +3414,7 @@ fn collapse_untagged_alias_cycle(
 
         for (target, target_subst) in hops {
             let target_id = alias_id(target);
-            if let Entry::Vacant(entry) = nodes.entry(target_id.clone()) {
+            if let Entry::Vacant(entry) = nodes.entry(target_id) {
                 entry.insert(AliasNode {
                     ndt: target,
                     substs: Vec::new(),
@@ -3407,7 +3426,7 @@ fn collapse_untagged_alias_cycle(
                 .get_mut(&id)
                 .expect("node was inserted before being visited");
             if !source.edges.contains(&target_id) {
-                source.edges.push(target_id.clone());
+                source.edges.push(target_id);
             }
 
             // Fall back to the target's own identity when the hop's
@@ -3440,7 +3459,7 @@ fn collapse_untagged_alias_cycle(
     let mut frontier = vec![&root_id];
     while let Some(id) = frontier.pop() {
         for &source in reverse.get(id).into_iter().flatten() {
-            if in_cycle.insert(source.clone()) {
+            if in_cycle.insert(*source) {
                 frontier.push(source);
             }
         }
@@ -3478,7 +3497,7 @@ fn collapse_untagged_alias_cycle(
     for node in nodes.values_mut() {
         node.substs.clear();
     }
-    let mut work: Vec<(AliasId, GenericSubst)> = vec![(root_id.clone(), identity.clone())];
+    let mut work: Vec<(AliasId, GenericSubst)> = vec![(root_id, identity.clone())];
     nodes
         .get_mut(&root_id)
         .expect("root node always exists")
@@ -3569,11 +3588,14 @@ fn resolve_named_export_body<'a>(
     ndt: &'a NamedDataType,
     alias_cycles: &mut AliasCycles,
 ) -> Result<Cow<'a, DataType>, Error> {
-    let ty = ndt.ty.as_ref().expect("named datatype must have a body");
-    if !alias_cycles.may_cycle(types, ndt) {
+    let ty = ndt.ty.as_ref().ok_or_else(|| {
+        Error::dangling_named_reference(rust_type_path(ndt).into_owned(), ndt.name.to_string())
+            .with_named_datatype(ndt)
+    })?;
+    let Some(root_id) = alias_cycles.cycle_root(types, ndt, ty)? else {
         return Ok(Cow::Borrowed(ty));
-    }
-    match collapse_untagged_alias_cycle(types, ndt) {
+    };
+    match collapse_untagged_alias_cycle(types, ndt, root_id) {
         Ok(Some(collapsed)) => Ok(Cow::Owned(DataType::Enum(collapsed))),
         Ok(None) => Ok(Cow::Borrowed(ty)),
         Err(reason) => Err(Error::unrepresentable_alias_cycle(
@@ -3681,11 +3703,9 @@ fn enum_dt(
 /// intersection of unions. The latter distributes into one union member for
 /// every combination of aliased fields, which quickly reaches TS2590.
 ///
-/// The mapped type retains the original semantics for required fields: each
-/// must use exactly one accepted spelling. Fully optional alias groups render
-/// as their plain object intersection instead. TypeScript cannot retain their
-/// duplicate-key rejection without forcing consumers to expand an exponential
-/// union, while serde's optional/omitted behavior remains represented.
+/// Required fields accept exactly one spelling. In a closed object, an optional
+/// field can also be absent. Open objects keep the wider optional intersection
+/// to avoid exponential expansion for large groups of aliases.
 fn alias_field_union_dt(
     s: &mut String,
     exporter: &Exporter,
@@ -3734,7 +3754,12 @@ fn alias_field_union_dt(
     }
 
     let source = fields.join(" & ");
-    if all_optional {
+    // When every spelling is optional, an open record can use a compact intersection. A closed record must also reject inputs that supply both spellings.
+    if all_optional
+        && !e
+            .attributes
+            .contains_key("serde:container:deny_unknown_fields")
+    {
         s.push_str(&source);
         return Ok(());
     }

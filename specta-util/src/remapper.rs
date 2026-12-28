@@ -152,23 +152,39 @@ impl Remapper {
     }
 
     /// Applies the remap operation to every datatype in a [`Types`] collection, returning the remapped collection.
+    ///
+    /// Rules apply to the registered roots, named definitions, and default arguments of generic parameters. References obtained before the call still resolve to the same declarations in the returned registry.
+    ///
+    /// ```rust
+    /// use specta::{Types, datatype::NamedDataType};
+    /// use specta_util::Remapper;
+    ///
+    /// let mut types = Types::default();
+    /// let integer = types.define::<u32>();
+    /// let text = types.define::<String>();
+    /// let mut id = NamedDataType::new("Id");
+    /// id.ty = Some(integer.clone());
+    /// let handle = types.declare(id);
+    ///
+    /// let remapped = Remapper::new().rule(integer, text.clone()).remap_types(types);
+    /// assert_eq!(remapped.get(&handle).unwrap().ty.as_ref(), Some(&text));
+    /// ```
     pub fn remap_types(&self, types: Types) -> Types {
-        types
-            .map_roots(|mut dt| {
-                self.remap_in_place(&mut dt);
-                dt
-            })
-            .map(|mut ndt| {
-                ndt.generics
-                    .to_mut()
-                    .iter_mut()
-                    .filter_map(|generic| generic.default.as_mut())
-                    .for_each(|dt| self.remap_in_place(dt));
-                if let Some(dt) = &mut ndt.ty {
-                    self.remap_in_place(dt);
+        let mut types = types.map_roots(|dt| self.remap_dt(dt));
+        types.for_each_named_mut(|ndt| {
+            // Derives can share a static parameter list. Calling `to_mut` would copy it even when there is no default to rewrite.
+            if ndt.generics.iter().any(|generic| generic.default.is_some()) {
+                for generic in ndt.generics.to_mut() {
+                    if let Some(default) = &mut generic.default {
+                        self.remap_in_place(default);
+                    }
                 }
-                ndt
-            })
+            }
+            if let Some(dt) = &mut ndt.ty {
+                self.remap_in_place(dt);
+            }
+        });
+        types
     }
 
     /// Remaps `dt` in place with a fresh rule-activation state.
@@ -330,16 +346,18 @@ mod tests {
                 .field("active", Field::new(Primitive::i32.into()))
                 .build(),
         );
-        types.declare(ty);
+        let handle = types.declare(ty);
 
         let types = Remapper::new()
             .rule(Primitive::u32.into(), Primitive::str.into())
             .rule(Primitive::i32.into(), Primitive::bool.into())
             .remap_types(types);
 
-        let debug = format!("{types:?}");
-        assert!(debug.contains("Primitive(str)"));
-        assert!(debug.contains("Primitive(bool)"));
+        let expected = Struct::named()
+            .field("id", Field::new(Primitive::str.into()))
+            .field("active", Field::new(Primitive::bool.into()))
+            .build();
+        assert_eq!(types.get(&handle).unwrap().ty.as_ref(), Some(&expected));
     }
 
     #[test]

@@ -9,9 +9,9 @@
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
-    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Field, Fields,
-    FieldsNamed, FieldsUnnamed, Generics, Ident, Result, Token, Type, Variant, Visibility,
-    WhereClause, braced, parenthesized,
+    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Field, Fields, FieldsNamed,
+    FieldsUnnamed, Generics, Ident, Result, Token, Type, Variant, Visibility, WhereClause, braced,
+    parenthesized,
     parse::{ParseStream, Parser, discouraged::Speculative as _},
     token,
 };
@@ -39,8 +39,8 @@ mod fast {
     use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
     use syn::{
         AttrStyle, Attribute, Data, DataEnum, DataStruct, DeriveInput, Expr, ExprLit, Field,
-        Fields, FieldsNamed, FieldsUnnamed, Generics, Lit, MacroDelimiter, Meta,
-        MetaList, MetaNameValue, Path, Token, Type, Variant, VisRestricted, Visibility,
+        Fields, FieldsNamed, FieldsUnnamed, Generics, Lit, MacroDelimiter, Meta, MetaList,
+        MetaNameValue, Path, Token, Type, Variant, VisRestricted, Visibility,
         punctuated::Punctuated, token,
     };
 

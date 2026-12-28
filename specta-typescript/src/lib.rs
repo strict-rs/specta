@@ -66,7 +66,7 @@ mod typescript;
 pub use branded::BRAND_ATTRIBUTE;
 pub use branded::Branded;
 pub use error::{Error, ErrorTraceFrame};
-pub use exporter::{BrandedTypeExporter, Exporter, FrameworkExporter, Layout};
+pub use exporter::{BrandedTypeExporter, Exporter, FrameworkExporter, Layout, ObjectDeclaration};
 pub use jsdoc::JSDoc;
 pub use opaque::define;
 pub use references::{collect_references, with_module_path};

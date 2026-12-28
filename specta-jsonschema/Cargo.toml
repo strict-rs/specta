@@ -4,7 +4,7 @@ description = "Export your Rust types to a JSON Schema"
 version = "0.0.7"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
-rust-version = "1.95"
+rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/specta-rs/specta"
 documentation = "https://docs.rs/specta-jsonschema/latest/specta-jsonschema"
@@ -33,4 +33,4 @@ specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive", "
 specta-serde = { path = "../specta-serde" }
 specta-util = { path = "../specta-util", features = ["serde"] }
 insta = { version = "1", features = ["json"] }
-jsonschema = { version = "0.46.4", default-features = false }
+jsonschema = { version = "0.68.0", default-features = false }

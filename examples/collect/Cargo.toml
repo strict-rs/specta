@@ -3,6 +3,7 @@ name = "example-collect"
 version = "0.0.0"
 edition = "2024"
 publish = false
+rust-version.workspace = true
 
 [dependencies]
 specta = { path = "../../specta", features = ["derive", "collect"] }

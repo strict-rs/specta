@@ -44,6 +44,14 @@ static RENAME_RULES: &[(&str, RenameRule)] = &[
     ("SCREAMING-KEBAB-CASE", ScreamingKebabCase),
 ];
 
+// Serde's camelCase rule lowercases only ASCII initials. The one-byte slice exists exactly when the name starts with ASCII. An empty name or a multibyte initial needs no change.
+fn lowercase_initial(mut name: String) -> String {
+    if let Some(initial) = name.get_mut(..1) {
+        initial.make_ascii_lowercase();
+    }
+    name
+}
+
 impl RenameRule {
     /// Parse serde's `rename_all` / `rename_all_fields` rule string.
     #[allow(clippy::should_implement_trait)]
@@ -64,7 +72,7 @@ impl RenameRule {
             None | PascalCase => variant.to_owned(),
             LowerCase => variant.to_ascii_lowercase(),
             UpperCase => variant.to_ascii_uppercase(),
-            CamelCase => variant[..1].to_ascii_lowercase() + &variant[1..],
+            CamelCase => lowercase_initial(variant.to_owned()),
             SnakeCase => {
                 let mut snake = String::new();
                 for (i, ch) in variant.char_indices() {
@@ -103,10 +111,7 @@ impl RenameRule {
                 }
                 pascal
             }
-            CamelCase => {
-                let pascal = PascalCase.apply_to_field(field);
-                pascal[..1].to_ascii_lowercase() + &pascal[1..]
-            }
+            CamelCase => lowercase_initial(PascalCase.apply_to_field(field)),
             ScreamingSnakeCase => field.to_ascii_uppercase(),
             KebabCase => field.replace('_', "-"),
             ScreamingKebabCase => ScreamingSnakeCase.apply_to_field(field).replace('_', "-"),
@@ -139,5 +144,20 @@ impl Display for ParseError<'_> {
             Debug::fmt(name, f)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RenameRule::CamelCase;
+
+    #[test]
+    fn camel_case_changes_only_an_initial_ascii_letter() {
+        assert_eq!(CamelCase.apply_to_field("user_id"), "userId");
+        assert_eq!(CamelCase.apply_to_field("__"), "");
+        assert_eq!(CamelCase.apply_to_field("état_actuel"), "étatActuel");
+        assert_eq!(CamelCase.apply_to_variant("UserId"), "userId");
+        assert_eq!(CamelCase.apply_to_variant(""), "");
+        assert_eq!(CamelCase.apply_to_variant("ÉtatActuel"), "ÉtatActuel");
     }
 }

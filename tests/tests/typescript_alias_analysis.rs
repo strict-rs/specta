@@ -1,8 +1,9 @@
 use specta::{
     Types,
-    datatype::{DataType, Enum, Field, NamedDataType, NamedReference, Primitive, Variant},
+    datatype::{DataType, Enum, Field, NamedDataType, NamedReference, Primitive, Struct, Variant},
 };
-use specta_typescript::{JSDoc, Typescript, primitives};
+use specta_typescript::{JSDoc, Typescript, primitives, semantic::Configuration};
+use specta_zod::Zod;
 
 fn union(branches: impl IntoIterator<Item = DataType>) -> DataType {
     let mut enm = Enum::default();
@@ -41,6 +42,115 @@ fn graph(
 
 fn reference(handle: &NamedReference) -> DataType {
     handle.reference(vec![]).into()
+}
+
+fn assert_reported_declaration(error: &specta_typescript::Error, expected: &NamedDataType) {
+    let reported = error
+        .named_datatype()
+        .expect("expected the rejected declaration");
+    assert_eq!(reported.name, expected.name);
+    assert_eq!(reported.module_path, expected.module_path);
+    assert_eq!(reported.location, expected.location);
+    assert_eq!(reported.ty, expected.ty);
+}
+
+/// Both links have the same exported name but lead to different terminal types. Rendering only the root isolates cycle analysis from the full exporter's separate duplicate-name check.
+#[test]
+fn same_name_links_contribute_both_terminals() {
+    let (mut types, nodes) = graph(3, |i, nodes| match i {
+        0 => vec![reference(&nodes[1]), reference(&nodes[2])],
+        1 => vec![reference(&nodes[0]), Primitive::bool.into()],
+        _ => vec![reference(&nodes[0]), Primitive::str.into()],
+    });
+    for node in &nodes[1..] {
+        types.get_mut(node).unwrap().name = "Link".into();
+    }
+    let root = types.get(&nodes[0]).unwrap();
+    let ts = Typescript::default();
+    let expected = "export type Node0000 = boolean | string;";
+    let alias = primitives::export(&ts, &types, [root].into_iter(), "").unwrap();
+    assert_eq!(alias.trim(), expected);
+    let schemas =
+        specta_zod::primitives::export(&Zod::default(), &types, [root].into_iter(), "").unwrap();
+    assert!(schemas.lines().any(|line| line == expected), "{schemas}");
+    assert!(ts.export(&types, specta_serde::Format).is_err());
+}
+
+/// Borrowing a declaration identifies which `Twin` the back edge reaches. A clone loses that identity even when its fields and source location are unchanged.
+#[test]
+fn detached_aliases_require_a_unique_target() {
+    let (mut types, nodes) = graph(2, |i, nodes| {
+        vec![reference(&nodes[i]), Primitive::u32.into()]
+    });
+    types.for_each_named_mut(|ndt| ndt.name = "Twin".into());
+    let first = types.get(&nodes[0]).unwrap();
+    let ts = Typescript::default();
+    let export = |ndt: &NamedDataType| primitives::export(&ts, &types, [ndt].into_iter(), "");
+    assert_eq!(export(first).unwrap().trim(), "export type Twin = number;");
+    let copy = first.clone();
+    let error = export(&copy).unwrap_err();
+    assert_reported_declaration(&error, &copy);
+}
+
+#[test]
+fn same_name_child_still_receives_its_conversion() {
+    let (mut types, nodes) = graph(2, |_, _| vec![]);
+    types.for_each_named_mut(|ndt| ndt.name = "Record".into());
+    types.get_mut(&nodes[0]).unwrap().ty = Some(
+        Struct::named()
+            .field("child", Field::new(reference(&nodes[1])))
+            .build(),
+    );
+    types.get_mut(&nodes[1]).unwrap().ty = Some(
+        Struct::named()
+            .field("when", Field::new(Primitive::u64.into()))
+            .build(),
+    );
+    let config = Configuration::empty().enable_lossless_bigints();
+    let transform = |node| {
+        config
+            .try_apply_deserialize(&types, &reference(node), "payload")
+            .unwrap()
+    };
+    assert_eq!(
+        transform(&nodes[0]),
+        Some((
+            None,
+            "({...payload,child:({...payload.child,when:BigInt(payload.child.when)})})".into()
+        ))
+    );
+    assert_eq!(
+        transform(&nodes[1]),
+        Some((None, "({...payload,when:BigInt(payload.when)})".into()))
+    );
+}
+
+#[test]
+fn a_recursive_field_does_not_hide_a_later_recursive_enum() {
+    let (mut types, nodes) = graph(2, |_, _| vec![]);
+    types.get_mut(&nodes[0]).unwrap().ty = Some(
+        Struct::named()
+            .field("child", Field::new(reference(&nodes[0])))
+            .field("kind", Field::new(reference(&nodes[1])))
+            .build(),
+    );
+    let mut enm = Enum::default();
+    let variant = Variant::named()
+        .field("when", Field::new(Primitive::u64.into()))
+        .field(
+            "next",
+            Field::new(DataType::Nullable(Box::new(reference(&nodes[1])))),
+        )
+        .build();
+    enm.variants.push(("Event".into(), variant));
+    types.get_mut(&nodes[1]).unwrap().ty = Some(enm.into());
+    let config = Configuration::empty().enable_lossless_bigints();
+    for node in &nodes {
+        let error = config
+            .try_apply_deserialize(&types, &reference(node), "payload")
+            .unwrap_err();
+        assert_reported_declaration(&error, types.get(&nodes[1]).unwrap());
+    }
 }
 
 #[test]

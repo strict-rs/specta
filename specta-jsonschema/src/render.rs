@@ -381,7 +381,15 @@ impl<'a> Renderer<'a> {
 
         let parts = types
             .iter()
-            .map(|ty| self.render_datatype_for_intersection(ty, generics, path, depth + 1))
+            .map(|ty| {
+                self.render_datatype_for_intersection(
+                    ty,
+                    generics,
+                    path,
+                    depth + 1,
+                    types.len() > 1,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let deny =
@@ -435,6 +443,8 @@ impl<'a> Renderer<'a> {
     /// Serde ignores a flattened inner struct's own `deny_unknown_fields`, and
     /// such parts reach here either as named references or, when their payload
     /// was inlined, with the `flattened_payload` marker — neither closes.
+    ///
+    /// If every field accepts an alias, lowering can leave only alias unions. Those unions carry the outer record's policy even when the base struct disappears.
     fn intersection_denies_unknown_fields(&self, types: &[DataType]) -> bool {
         types.iter().any(|ty| match ty {
             DataType::Struct(strct) => {
@@ -442,6 +452,12 @@ impl<'a> Renderer<'a> {
                     .attributes
                     .contains_key("specta_serde:flattened_payload")
                     && strct
+                        .attributes
+                        .contains_key("serde:container:deny_unknown_fields")
+            }
+            DataType::Enum(group) => {
+                group.attributes.contains_key("specta_serde:alias_union")
+                    && group
                         .attributes
                         .contains_key("serde:container:deny_unknown_fields")
             }
@@ -456,10 +472,43 @@ impl<'a> Renderer<'a> {
         generics: &Generics,
         path: &str,
         depth: usize,
+        has_siblings: bool,
     ) -> Result<Value, Error> {
         match dt {
             DataType::Struct(strct) => {
                 self.render_fields(&strct.fields, generics, path, depth, false)
+            }
+            DataType::Enum(group)
+                if has_siblings && group.attributes.contains_key("specta_serde:alias_union") =>
+            {
+                // In `{ id, name | display }`, closing either spelling here would reject `id`. Leave both branches open and let `render_intersection` close the combined object.
+                // Use `anyOf` because omitting an optional field satisfies both branches. The exclusion fields already reject an input containing both spellings.
+                let mut spellings = Vec::with_capacity(group.variants.len());
+                for (_, variant) in group.variants.iter().filter(|(_, variant)| !variant.skip) {
+                    let Fields::Unnamed(fields) = &variant.fields else {
+                        return self.render_enum(group, generics, path, depth);
+                    };
+                    let [
+                        Field {
+                            ty: Some(DataType::Struct(spelling)),
+                            ..
+                        },
+                    ] = fields.fields.as_slice()
+                    else {
+                        return self.render_enum(group, generics, path, depth);
+                    };
+                    spellings.push(self.render_fields(
+                        &spelling.fields,
+                        generics,
+                        path,
+                        depth,
+                        false,
+                    )?);
+                }
+                if spellings.is_empty() {
+                    return Ok(Value::Bool(false));
+                }
+                Ok(object([("anyOf", Value::Array(spellings))]))
             }
             DataType::Reference(Reference::Named(reference)) => match &reference.inner {
                 NamedReferenceType::Reference {

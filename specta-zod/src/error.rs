@@ -35,6 +35,13 @@ enum ErrorKind {
         second: String,
     },
     DuplicateExportName(String),
+    /// Two types in one scope get the same schema name from the configured
+    /// `SchemaNames`.
+    DuplicateSchemaName {
+        name: String,
+        first: String,
+        second: String,
+    },
     Io(io::Error),
     ReadDir {
         path: PathBuf,
@@ -135,6 +142,20 @@ impl Error {
     pub(crate) fn duplicate_export_name(name: String) -> Self {
         Self {
             kind: ErrorKind::DuplicateExportName(name),
+        }
+    }
+
+    pub(crate) fn duplicate_schema_name(
+        name: String,
+        first: Location<'static>,
+        second: Location<'static>,
+    ) -> Self {
+        Self {
+            kind: ErrorKind::DuplicateSchemaName {
+                name,
+                first: format_location(first),
+                second: format_location(second),
+            },
         }
     }
 
@@ -247,6 +268,14 @@ impl fmt::Display for Error {
             ErrorKind::DuplicateExportName(name) => write!(
                 f,
                 "Detected multiple namespace exports with the name {name:?}"
+            ),
+            ErrorKind::DuplicateSchemaName {
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "Detected multiple types whose schema has the same name: {name:?} at {first} and {second}"
             ),
             ErrorKind::Io(err) => write!(f, "IO error: {err}"),
             ErrorKind::ReadDir { path, source } => {

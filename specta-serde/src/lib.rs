@@ -8,6 +8,14 @@
 //!   deserialize-widening enums, asymmetric conversion attributes, or explicit
 //!   [`Phased`] overrides).
 //!
+//! # Field aliases and unknown keys
+//!
+//! A field named `name` with `#[serde(alias = "display")]` accepts either spelling on input. Supplying both counts as a duplicate field, even if the values agree. If the field also has `#[serde(default)]`, the input may omit both keys.
+//!
+//! [`Format`] includes the accepted spellings in one shared shape. Use [`PhasesFormat`] when a consumer must distinguish input from output. Only the deserialization shape includes `display`. Serialization still writes `name`.
+//!
+//! With `#[serde(deny_unknown_fields)]`, the set of permitted keys belongs to the whole object. For example, a record with fields `id` and `name` accepts `{"id":1,"display":"Ada"}`. The alias for `name` must allow its sibling `id`, even though `id` would be unknown to that field alone.
+//!
 //! # Formatting a single datatype
 //!
 //! Both formats leave a container's children to the caller: `map_type` returns
@@ -48,9 +56,11 @@
 //! This is required because a single unified type graph cannot represent two
 //! different directional wire shapes at once.
 //!
+//! In the example below, `PreferMany` makes a single tag serialize as `["rust"]`. The decoder also accepts `"rust"`, so the input type needs both forms.
+//!
 //! ```rust,ignore
 //! use serde::{Deserialize, Serialize};
-//! use serde_with::{OneOrMany, serde_as};
+//! use serde_with::{OneOrMany, formats::PreferMany, serde_as};
 //! use specta::{Type, Types};
 //!
 //! #[derive(Type, Serialize, Deserialize)]
@@ -63,7 +73,7 @@
 //! #[serde_as]
 //! #[derive(Type, Serialize, Deserialize)]
 //! struct Filters {
-//!     #[serde_as(as = "OneOrMany<_>")]
+//!     #[serde_as(as = "OneOrMany<_, PreferMany>")]
 //!     #[specta(type = specta_serde::Phased<Vec<String>, OneOrManyString>)]
 //!     tags: Vec<String>,
 //! }
@@ -1263,12 +1273,7 @@ fn rewrite_datatype_for_phase_inner(
                 exact: HashSet::from([tag]),
                 any: false,
             });
-            if let Some(intersection) = lower_field_aliases_for_phase_with_relaxed_names(
-                &mut s.fields,
-                mode,
-                true,
-                relaxed_names.as_ref(),
-            )? {
+            if let Some(intersection) = lower_record_aliases(s, mode, relaxed_names.as_ref())? {
                 *ty = intersection;
             }
         }
@@ -1334,7 +1339,14 @@ fn rewrite_datatype_for_phase_inner(
                     lower_field_aliases_for_phase(&mut variant.fields, mode, true)?
                 };
 
-                if let Some(lowered) = lowered {
+                if let Some(mut lowered) = lowered {
+                    if (!internal_variant || variant_is_untagged)
+                        && container_attrs
+                            .as_ref()
+                            .is_some_and(|attrs| attrs.deny_unknown_fields)
+                    {
+                        close_object(&mut lowered);
+                    }
                     variant.fields = unnamed_variant(vec![Field::new(lowered)]).fields;
                 }
             }
@@ -1573,14 +1585,20 @@ fn lower_flattened_struct_inner(
                 &mut flattened_keys,
             );
         }
-        let base = lower_field_aliases_for_phase_with_relaxed_names(
-            &mut base.fields,
+        let base = lower_record_aliases(
+            &mut base,
             mode,
-            true,
             matches!(mode, PhaseRewrite::Unified).then_some(&flattened_keys),
         )?
         .unwrap_or(DataType::Struct(base));
-        mandatory.insert(0, base);
+        // A record with aliases already has an intersection. Keep its parts beside the flattened fields so exporters check unknown keys against the entire record.
+        match base {
+            DataType::Intersection(mut parts) => {
+                parts.append(&mut mandatory);
+                mandatory = parts;
+            }
+            other => mandatory.insert(0, other),
+        }
     }
 
     Ok(Some(flatten_intersection_with_optionals(
@@ -3110,6 +3128,33 @@ fn suppress_alias_branches_for_reserved_keys(ty: &mut DataType, keys: &Flattened
     }
 }
 
+/// Replace a record that accepts aliases with an intersection of its ordinary fields and one union per aliased field.
+///
+/// A record containing only aliased fields has no base struct left to carry `deny_unknown_fields`. Transfer the attribute to the replacement before discarding the record. A flattened payload shares its enclosing object's keys, so the enclosing record supplies that policy.
+fn lower_record_aliases(
+    record: &mut Struct,
+    mode: PhaseRewrite,
+    relaxed_names: Option<&FlattenedKeys>,
+) -> Result<Option<DataType>, Error> {
+    let mut lowered = lower_field_aliases_for_phase_with_relaxed_names(
+        &mut record.fields,
+        mode,
+        true,
+        relaxed_names,
+    )?;
+    if let Some(shape) = &mut lowered
+        && record
+            .attributes
+            .contains_key("serde:container:deny_unknown_fields")
+        && !record
+            .attributes
+            .contains_key("specta_serde:flattened_payload")
+    {
+        close_object(shape);
+    }
+    Ok(lowered)
+}
+
 fn lower_field_aliases_for_phase_with_relaxed_names(
     fields: &mut Fields,
     mode: PhaseRewrite,
@@ -3152,7 +3197,12 @@ fn lower_field_aliases_for_phase_with_relaxed_names(
 
         let mut accepted_names = Vec::with_capacity(attrs.aliases.len() + 1);
         accepted_names.push(name);
-        accepted_names.extend(attrs.aliases.into_iter().map(Cow::Owned));
+        // A rename can make an alias identical to the canonical spelling. Create one branch per distinct input key, in declaration order.
+        for alias in attrs.aliases.into_iter().map(Cow::Owned) {
+            if !accepted_names.contains(&alias) {
+                accepted_names.push(alias);
+            }
+        }
         parts.push(alias_field_union(
             accepted_names,
             field,
@@ -3362,6 +3412,9 @@ fn field_has_aliases(field: &Field) -> bool {
         .is_some_and(|attrs| !attrs.aliases.is_empty())
 }
 
+/// Each branch accepts one spelling and excludes the others with optional fields of type `never`. For example, the `name` branch rejects a second value under `display`.
+///
+/// A flattened sibling or an internal tag can own one of those keys. Excluding that key would reject an object that the sibling needs, so the caller passes those exceptions in `relaxed_names`.
 fn alias_field_union(
     names: Vec<Cow<'static, str>>,
     field: Field,
@@ -3990,6 +4043,9 @@ fn rewrite_enum_repr_for_phase(
             };
 
             transformed_variant.attributes = Default::default();
+            if deny_unknown_fields && matches!(repr, EnumRepr::Internal { .. }) {
+                close_variant_object(&mut transformed_variant);
+            }
             if hidden_external_payload {
                 transformed_variant
                     .attributes
@@ -4425,17 +4481,59 @@ fn select_conversion_target(
 ///
 /// Serde applies a container's `deny_unknown_fields` to each variant's payload,
 /// so exporters must close the nested object. The tag wrapper itself is strict
-/// regardless of this, since it holds exactly the tag key(s). Only the generated
-/// named payload struct is stamped: a tuple/newtype payload renders as a JSON
-/// array, and a named reference is a shared definition whose own strictness must
-/// not change.
+/// regardless of this, since it holds exactly the tag key(s).
+///
+/// A field alias can turn the generated struct into an intersection. Follow its object parts, but leave tuple payloads and named references alone. Tuple variants use arrays, and changing a shared definition would also close the object everywhere else it appears.
 fn close_named_payload(field: &mut Field) {
-    if let Some(DataType::Struct(strct)) = &mut field.ty
-        && matches!(&strct.fields, Fields::Named(_))
+    if let Some(ty) = &mut field.ty {
+        close_object(ty);
+    }
+}
+
+fn close_variant_object(variant: &mut Variant) {
+    if let Fields::Unnamed(fields) = &mut variant.fields
+        && let [field] = fields.fields.as_mut_slice()
     {
-        strct
-            .attributes
-            .insert("serde:container:deny_unknown_fields", true);
+        close_named_payload(field);
+    }
+}
+
+/// Mark the parts that describe one object. An intersection has no attributes of its own, so exporters look for the marker on the base record or an alias group.
+///
+/// An optional flattened field can yield a union of objects with and without its keys. Each branch must enforce the same policy, including the branch with no flattened keys.
+fn close_object(ty: &mut DataType) {
+    match ty {
+        DataType::Struct(record) if matches!(record.fields, Fields::Named(_)) => {
+            record
+                .attributes
+                .insert("serde:container:deny_unknown_fields", true);
+        }
+        DataType::Enum(group) if group.attributes.contains_key("specta_serde:alias_union") => {
+            group
+                .attributes
+                .insert("serde:container:deny_unknown_fields", true);
+        }
+        DataType::Intersection(parts) => {
+            if let Some((base, siblings)) = parts.split_first_mut() {
+                close_object(base);
+                for part in siblings {
+                    if matches!(part, DataType::Enum(group) if group.attributes.contains_key("specta_serde:alias_union"))
+                    {
+                        close_object(part);
+                    }
+                }
+            }
+        }
+        DataType::Enum(group)
+            if group
+                .attributes
+                .contains_key("specta_serde:optional_flatten_union") =>
+        {
+            for (_, branch) in &mut group.variants {
+                close_variant_object(branch);
+            }
+        }
+        _ => {}
     }
 }
 

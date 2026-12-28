@@ -24,7 +24,7 @@ struct LegacyImpls {
     smol: smol_str::SmolStr,
     array_vec: arrayvec::ArrayVec<i32, 8>,
     array_string: arrayvec::ArrayString<16>,
-    smallvec: smallvec::SmallVec<[i32; 8]>,
+    smallvec: smallvec1::SmallVec<[i32; 8]>,
     toml_datetime: toml::value::Datetime,
     ulid: ulid::Ulid,
     chrono_naive_datetime: chrono::NaiveDateTime,

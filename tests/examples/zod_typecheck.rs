@@ -9,7 +9,77 @@ use specta::{
 };
 use specta_typescript::Typescript;
 use specta_util::Remapper;
-use specta_zod::{Layout, Zod};
+use specta_zod::{Layout, ObjectDeclaration, SchemaNames, Zod};
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contact {
+    #[serde(alias = "display")]
+    name: String,
+    #[serde(alias = "identifier")]
+    id: u32,
+    #[serde(default, alias = "years")]
+    age: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct Details {
+    value: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClosedRecord {
+    id: u32,
+    #[serde(flatten)]
+    details: Details,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClosedDetails {
+    value: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct OpenRecord {
+    id: u32,
+    #[serde(flatten)]
+    details: ClosedDetails,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum Event {
+    Entry {
+        #[serde(alias = "label")]
+        value: String,
+    },
+    Flattened {
+        #[serde(flatten)]
+        details: Details,
+    },
+    Empty,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "payload", deny_unknown_fields)]
+enum Adjacent {
+    Entry { value: String },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum External {
+    Entry { value: String },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Untagged {
+    Text { value: String },
+    Count { count: u8 },
+}
 
 #[derive(Type, Serialize, Deserialize)]
 struct Recursive {
@@ -523,6 +593,22 @@ fn main() {
     };
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("zod-typecheck/generated");
     std::fs::create_dir_all(&out).unwrap();
+
+    let records = Types::default()
+        .register::<Contact>()
+        .register::<ClosedRecord>()
+        .register::<OpenRecord>()
+        .register::<Event>()
+        .register::<Adjacent>()
+        .register::<External>()
+        .register::<Untagged>()
+        .register::<Recursive>()
+        .register::<Generic>();
+    Zod::default()
+        .schema_names(SchemaNames::ByDeclaration)
+        .object_declaration(ObjectDeclaration::Interface)
+        .export_to(out.join("records.ts"), &records, specta_serde::PhasesFormat)
+        .unwrap();
 
     Zod::default()
         .export_to(out.join("bindings.ts"), &types, specta_serde::Format)

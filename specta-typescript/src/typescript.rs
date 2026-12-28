@@ -2,7 +2,7 @@ use std::{borrow::Cow, path::Path};
 
 use specta::{Format, Types};
 
-use crate::{Branded, BrandedTypeExporter, Error, Exporter, Layout};
+use crate::{Branded, BrandedTypeExporter, Error, Exporter, Layout, ObjectDeclaration};
 
 /// JSDoc language exporter.
 #[derive(Debug, Clone)]
@@ -44,6 +44,35 @@ impl Typescript {
     /// Configure the layout of the generated file
     pub fn layout(self, layout: Layout) -> Self {
         Self(self.0.layout(layout))
+    }
+
+    /// Choose between type aliases and interfaces for named objects.
+    ///
+    /// The default is [`ObjectDeclaration::TypeAlias`]. With [`ObjectDeclaration::Interface`], an object can become an interface while a newtype it references keeps its alias.
+    ///
+    /// ```rust
+    /// use specta::{Type, Types};
+    /// use specta_typescript::{ObjectDeclaration, Typescript};
+    ///
+    /// #[derive(Type)]
+    /// struct UserId(String);
+    ///
+    /// #[derive(Type)]
+    /// struct User {
+    ///     id: UserId,
+    /// }
+    ///
+    /// let types = Types::default().register::<User>();
+    /// let source = Typescript::default()
+    ///     .object_declaration(ObjectDeclaration::Interface)
+    ///     .export(&types, specta_serde::Format)?;
+    ///
+    /// assert!(source.contains("export interface User {"));
+    /// assert!(source.contains("export type UserId = string;"));
+    /// # Ok::<(), specta_typescript::Error>(())
+    /// ```
+    pub fn object_declaration(self, declaration: ObjectDeclaration) -> Self {
+        Self(self.0.object_declaration(declaration))
     }
 
     /// Add raw TypeScript code that is exported as part of the bindings.

@@ -8,14 +8,14 @@ This applies Serde macro attributes on your types to the Specta generated types.
 
 `specta-serde` exposes two format implementations for usage with any of the exporter crates, like `specta-typescript`:
 
-- `specta_serde::format`: unified shape for both serialize and deserialize.
-- `specta_serde::format_phases`: split serialize/deserialize shapes.
+- `specta_serde::Format` produces a shared shape for serialization and deserialization.
+- `specta_serde::PhasesFormat` separates the two wire shapes when they differ.
 
-## `format` (unified shape)
+## `Format` (unified shape)
 
-Use `format` when serde behavior is symmetric and only a single TypeScript type is produced.
+Use `Format` when Serde behavior is symmetric and only a single TypeScript type is needed.
 
-Note: This will error with certain Serde attributes like `#[serde(rename(serialize = "a", deserialize = "b"))]` as it's unclear what is correct.
+An asymmetric attribute such as `#[serde(rename(serialize = "a", deserialize = "b"))]` requires separate wire shapes.
 
 ```rust
 use specta::Types;
@@ -30,26 +30,22 @@ struct User {
 let types = Types::default().register::<User>();
 
 let output = Typescript::default()
-    .export(&types, specta_serde::format)
+    .export(&types, specta_serde::Format)
     .unwrap();
 
 assert!(output.contains("export type User"));
 assert!(output.contains("userId: number"));
 ```
 
-You should always prefer `format_phases` where possible as it will generate a more accurate type.
+## `PhasesFormat` (split by direction)
 
-## `format_phases` (split by direction)
+Use `PhasesFormat` when serialization and deserialization can differ. For a split declaration, the exporter writes `TypeName_Serialize`, `TypeName_Deserialize`, and their union `TypeName`.
 
-Use `format_phases` when the wire format can differ between serialization and deserialization. This may produce two different types, `TypeName_Serialize` and `TypeName_Deserialize`, to accurately represent both phases. It will produce `TypeName` as `TypeName_Serialize | TypeName_Deserialize` so the type can be used in a general format when needed.
-
-This is common with directional serde metadata (`serialize_with`,
-`deserialize_with`, `from`, `into`, `try_from`) or explicit
-`#[specta(type = specta_serde::Phased<SerializeTy, DeserializeTy>)]` overrides.
+Here `PreferMany` writes even a single tag as an array. Deserialization accepts either a string or an array, so the `Phased` override describes those directions separately.
 
 ```rust
 use serde::{Deserialize, Serialize};
-use serde_with::{OneOrMany, serde_as};
+use serde_with::{OneOrMany, formats::PreferMany, serde_as};
 use specta::{Type, Types};
 use specta_typescript::Typescript;
 
@@ -63,7 +59,7 @@ enum OneOrManyString {
 #[serde_as]
 #[derive(Type, Serialize, Deserialize)]
 struct Filters {
-    #[serde_as(as = "OneOrMany<_>")]
+    #[serde_as(as = "OneOrMany<_, PreferMany>")]
     #[specta(type = specta_serde::Phased<Vec<String>, OneOrManyString>)]
     tags: Vec<String>,
 }
@@ -71,7 +67,7 @@ struct Filters {
 let types = Types::default().register::<Filters>();
 
 let output = Typescript::default()
-    .export(&types, specta_serde::format_phases)
+    .export(&types, specta_serde::PhasesFormat)
     .unwrap();
 
 assert!(output.contains("Filters_Serialize"));

@@ -545,7 +545,9 @@ impl<'c, 'i> TypeScan<'c, 'i> {
         let qualified_associated_item = qself
             .as_ref()
             .and_then(|qself| match qself.ty.as_ref() {
-                syn::Type::Path(syn::TypePath { qself: None, path, .. }) => path.segments.first(),
+                syn::Type::Path(syn::TypePath {
+                    qself: None, path, ..
+                }) => path.segments.first(),
                 _ => None,
             })
             .is_some_and(|first| self.candidate_index(&first.ident).is_some());
@@ -787,7 +789,11 @@ fn generic_slot(ident: &syn::Ident) -> Slot {
 
 /// A path as a type.
 pub(crate) fn path_type(path: Path) -> Type {
-    Type::Path(syn::TypePath { attrs: Vec::new(), qself: None, path })
+    Type::Path(syn::TypePath {
+        attrs: Vec::new(),
+        qself: None,
+        path,
+    })
 }
 
 /// The ident if `ty` is a bare single-segment path naming one of `substituted`.

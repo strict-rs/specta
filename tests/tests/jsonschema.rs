@@ -219,6 +219,48 @@ fn jsonschema_deny_unknown_fields_closes_only_marked_objects() {
     assert!(strict_validator.is_valid(&serde_json::json!({ "a": 1 })));
 }
 
+/// Every field has an alias, so no ordinary field remains to carry the record's unknown-key policy. Compare with Serde under both exporter defaults, including an omitted optional field and two spellings of that field together.
+#[test]
+fn alias_groups_close_the_complete_record() {
+    #[derive(Type, Serialize, serde::Deserialize)]
+    #[specta(collect = false)]
+    #[serde(deny_unknown_fields)]
+    struct Contact {
+        #[serde(alias = "display")]
+        name: String,
+        #[serde(alias = "identifier")]
+        id: u32,
+        #[serde(default, alias = "years")]
+        age: u8,
+    }
+
+    let types = Types::default().register::<Contact>();
+    let inputs = [
+        serde_json::json!({"name":"A","id":1}),
+        serde_json::json!({"display":"B","identifier":2,"years":0}),
+        serde_json::json!({"display":"C","id":3}),
+        serde_json::json!({"name":"D","display":"D","id":4}),
+        serde_json::json!({"name":"E","id":5,"age":3,"years":3}),
+        serde_json::json!({"name":"F","id":6,"extra":true}),
+        serde_json::json!({"display":"G"}),
+    ];
+    for allow in [false, true] {
+        let schema = JsonSchema::default()
+            .allow_additional_properties(allow)
+            .export_ref_value(&types, specta_serde::Format, "Contact")
+            .unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        for input in &inputs {
+            let accepted = serde_json::from_value::<Contact>(input.clone()).is_ok();
+            assert_eq!(
+                validator.is_valid(input),
+                accepted,
+                "allow={allow}, input={input}"
+            );
+        }
+    }
+}
+
 /// Serde applies a container's `deny_unknown_fields` to each named-field enum
 /// variant payload, and the recorded policy must survive both format phases.
 #[test]

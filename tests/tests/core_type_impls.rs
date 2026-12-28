@@ -151,24 +151,55 @@ fn bounded_sequence_containers_are_variable_length_lists() {
 }
 
 #[test]
+fn hash_builders_do_not_change_the_reflected_collection() {
+    use std::{
+        collections::{HashMap, HashSet},
+        hash::{BuildHasherDefault, DefaultHasher},
+    };
+
+    type State = BuildHasherDefault<DefaultHasher>;
+    let mut types = Types::default();
+    let map = HashMap::<u32, bool, State>::definition(&mut types);
+    assert_eq!(map, HashMap::<u32, bool>::definition(&mut types));
+    let DataType::Map(map) = inline_data_type(&map) else {
+        panic!("expected a map");
+    };
+    assert_eq!(map.key_ty(), &DataType::Primitive(Primitive::u32));
+    assert_eq!(map.value_ty(), &DataType::Primitive(Primitive::bool));
+
+    let set = HashSet::<u16, State>::definition(&mut types);
+    assert_eq!(set, HashSet::<u16>::definition(&mut types));
+    let DataType::List(list) = inline_data_type(&set) else {
+        panic!("expected a set");
+    };
+    assert!(list.unique);
+    assert_eq!(list.ty.as_ref(), &DataType::Primitive(Primitive::u16));
+}
+
+#[test]
 fn smallvec_uses_its_item_type() {
-    assert_variable_list::<smallvec::SmallVec<[i32; 8]>>(Primitive::i32);
+    assert_variable_list::<smallvec1::SmallVec<[i32; 8]>>(Primitive::i32);
+    assert_variable_list::<smallvec::SmallVec<i32, 8>>(Primitive::i32);
 }
 
 #[test]
 fn nested_smallvecs_do_not_trigger_false_recursion() {
-    let mut types = Types::default();
-    let data_type = smallvec::SmallVec::<[smallvec::SmallVec<[i32; 4]>; 4]>::definition(&mut types);
-    let DataType::List(outer) = data_type else {
-        panic!("outer SmallVec should be modeled as a list");
-    };
-    let DataType::List(inner) = outer.ty.as_ref() else {
-        panic!("inner SmallVec should be modeled as a list");
-    };
+    fn assert_nested<T: Type>() {
+        let DataType::List(outer) = T::definition(&mut Types::default()) else {
+            panic!("outer SmallVec should be modeled as a list");
+        };
+        let DataType::List(inner) = outer.ty.as_ref() else {
+            panic!("inner SmallVec should be modeled as a list");
+        };
 
-    assert_eq!(outer.length, None);
-    assert_eq!(inner.length, None);
-    assert_eq!(inner.ty.as_ref(), &DataType::Primitive(Primitive::i32));
+        assert_eq!(outer.length, None);
+        assert_eq!(inner.length, None);
+        assert_eq!(inner.ty.as_ref(), &DataType::Primitive(Primitive::i32));
+    }
+
+    assert_nested::<smallvec1::SmallVec<[smallvec1::SmallVec<[i32; 4]>; 4]>>();
+    assert_nested::<smallvec::SmallVec<smallvec::SmallVec<i32, 4>, 4>>();
+    assert_nested::<smallvec::SmallVec<smallvec1::SmallVec<[i32; 4]>, 8>>();
 }
 
 #[test]

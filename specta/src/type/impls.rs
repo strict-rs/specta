@@ -128,11 +128,11 @@ const _: () = {
         std::collections::LinkedList<T> = list;
 
         // Unique sets
-        std::collections::HashSet<T> = set;
+        std::collections::HashSet<T; S> = set;
         std::collections::BTreeSet<T> = set;
 
         // Maps
-        std::collections::HashMap<K, V> = map;
+        std::collections::HashMap<K, V; S> = map;
         std::collections::BTreeMap<K, V> = map;
 
         // Containers

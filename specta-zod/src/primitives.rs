@@ -38,7 +38,9 @@ fn named_reference_ty<'a>(types: &'a Types, r: &'a NamedReference) -> Result<&'a
     }
 }
 
-/// Generate a group of `export const XSchema = ...` declarations for named types.
+/// Render the given TypeScript declarations and Zod schemas with the exporter's naming policy.
+///
+/// Apply the format to `types` and the declarations first. This helper renders only the supplied declarations. Use [`Zod::export`] to format the graph and check for name collisions across an output scope.
 pub fn export<'a>(
     exporter: &dyn AsRef<Zod>,
     types: &Types,
@@ -91,7 +93,7 @@ fn export_single_internal(
         format!("{}::{}", ndt.module_path, ndt.name)
     };
     validate_type_name(&base_name, name_path.clone())?;
-    let schema_name = format!("{base_name}Schema");
+    let schema_name = schema_name(exporter, ndt, &base_name);
 
     let Some(ty) = &ndt.ty else {
         return Ok(());
@@ -100,12 +102,14 @@ fn export_single_internal(
     type_render_stack.push((ndt.module_path.clone(), ndt.name.clone()));
 
     let result = (|| {
-        let typescript = Typescript::default().layout(match exporter.layout {
-            Layout::Namespaces => TypescriptLayout::Namespaces,
-            Layout::FlatFile => TypescriptLayout::FlatFile,
-            Layout::ModulePrefixedName => TypescriptLayout::ModulePrefixedName,
-            Layout::Files => TypescriptLayout::Files,
-        });
+        let typescript = Typescript::default()
+            .layout(match exporter.layout {
+                Layout::Namespaces => TypescriptLayout::Namespaces,
+                Layout::FlatFile => TypescriptLayout::FlatFile,
+                Layout::ModulePrefixedName => TypescriptLayout::ModulePrefixedName,
+                Layout::Files => TypescriptLayout::Files,
+            })
+            .object_declaration(exporter.object_declaration);
         let mut alias_ndt = ndt.clone();
         alias_ndt.generics.to_mut().iter_mut().for_each(|generic| {
             if let Some(default) = &mut generic.default {
@@ -985,6 +989,22 @@ fn datatype(
                 s.push_str("z.unknown()");
                 return Ok(());
             }
+            // Zod strips unknown keys while parsing an object. Check the original input against the combined key set before any member strips its siblings' fields.
+            // Each spelling is optional here. The member schemas below enforce required fields and reject duplicate spellings of the same field.
+            let closed_keys = intersection
+                .iter()
+                .any(closes_intersection)
+                .then(|| object_field_keys(dt, types, generics, &mut HashSet::new()))
+                .flatten();
+            if let Some(keys) = closed_keys.as_ref() {
+                let mut keys = keys.iter().collect::<Vec<_>>();
+                keys.sort_unstable();
+                s.push_str("z.strictObject({");
+                for key in keys {
+                    write!(s, "\n\t{}: z.unknown().optional(),", sanitise_key(key))?;
+                }
+                s.push_str("\n}).pipe(");
+            }
             let allowed_object_keys = intersection
                 .iter()
                 .filter_map(|ty| match ty {
@@ -1005,7 +1025,8 @@ fn datatype(
             let mut parts = Vec::with_capacity(intersection.len());
             for ty in intersection {
                 let mut part = String::new();
-                if let DataType::Enum(enm) = ty {
+                let member = intersection_member(ty, types, generics)?;
+                if let DataType::Enum(enm) = member.as_ref() {
                     enum_dt(
                         &mut part,
                         exporter,
@@ -1016,32 +1037,12 @@ fn datatype(
                         type_render_stack,
                         &allowed_object_keys,
                     )?;
-                } else if let DataType::Reference(Reference::Named(named)) = ty
-                    && !matches!(&named.inner, NamedReferenceType::Recursive(_))
-                    && let DataType::Enum(enm) = named_reference_ty(types, named)?
-                {
-                    let reference_generics = named_reference_generics(named)?;
-                    let mut resolved = DataType::Enum(enm.clone());
-                    substitute_generics(&mut resolved, reference_generics);
-                    let DataType::Enum(resolved) = resolved else {
-                        unreachable!("enum generic substitution preserves the datatype kind")
-                    };
-                    enum_dt(
-                        &mut part,
-                        exporter,
-                        types,
-                        &resolved,
-                        location.clone(),
-                        generics,
-                        type_render_stack,
-                        &allowed_object_keys,
-                    )?;
                 } else {
                     datatype(
                         &mut part,
                         exporter,
                         types,
-                        ty,
+                        member.as_ref(),
                         location.clone(),
                         generics,
                         false,
@@ -1054,10 +1055,70 @@ fn datatype(
             for _ in 1..parts.len() {
                 s.push(')');
             }
+            if closed_keys.is_some() {
+                s.push(')');
+            }
         }
     }
 
     Ok(())
+}
+
+/// Only the outer record controls unknown keys. When every field has aliases, the alias groups carry that policy in place of a base record.
+fn closes_intersection(part: &DataType) -> bool {
+    let attributes = match part {
+        DataType::Struct(record) => &record.attributes,
+        DataType::Enum(group) if group.attributes.contains_key("specta_serde:alias_union") => {
+            &group.attributes
+        }
+        _ => return false,
+    };
+    attributes.contains_key("serde:container:deny_unknown_fields")
+        && !attributes.contains_key("specta_serde:flattened_payload")
+}
+
+/// Render a flattened member in the context of its siblings.
+///
+/// A closed record must accept sibling keys here. Work on a copy so its standalone schema still rejects them. Expanding a named record or enum also brings its type parameters into the caller's scope, so substitute the reference's arguments before rendering.
+fn intersection_member<'a>(
+    part: &'a DataType,
+    types: &Types,
+    generics: &[(Generic, DataType)],
+) -> Result<Cow<'a, DataType>, Error> {
+    let reference = match part {
+        DataType::Reference(Reference::Named(named))
+            if !matches!(named.inner, NamedReferenceType::Recursive(_)) =>
+        {
+            Some(named)
+        }
+        _ => None,
+    };
+    let shape = match reference {
+        Some(reference) => named_reference_ty(types, reference)?,
+        None => part,
+    };
+    let mut member = match shape {
+        DataType::Struct(record)
+            if record
+                .attributes
+                .contains_key("serde:container:deny_unknown_fields") =>
+        {
+            let mut record = record.clone();
+            record
+                .attributes
+                .remove("serde:container:deny_unknown_fields");
+            DataType::Struct(record)
+        }
+        DataType::Enum(_) if reference.is_some() => shape.clone(),
+        _ => return Ok(Cow::Borrowed(part)),
+    };
+    if let Some(reference) = reference {
+        substitute_generics(
+            &mut member,
+            &resolved_reference_generics(reference, generics)?,
+        );
+    }
+    Ok(Cow::Owned(member))
 }
 
 /// A Rust `String` is always valid UTF-8, so it can never contain a lone
@@ -1599,15 +1660,15 @@ fn struct_dt(
                 .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, field, ty)))
                 .collect::<Vec<_>>();
 
-            if all_fields.is_empty() {
-                s.push_str("z.object({})");
-                return Ok(());
-            }
-
-            let non_flattened = all_fields.iter().collect::<Vec<_>>();
-
-            let mut schema = String::from("z.object({");
-            for (name, field, ty) in &non_flattened {
+            let mut schema = if st
+                .attributes
+                .contains_key("serde:container:deny_unknown_fields")
+            {
+                String::from("z.strictObject({")
+            } else {
+                String::from("z.object({")
+            };
+            for (name, field, ty) in &all_fields {
                 let key = sanitise_key(name.as_ref());
                 write!(schema, "\n\t{key}: ")?;
                 let mut value = String::new();
@@ -1627,7 +1688,7 @@ fn struct_dt(
                     write!(schema, "{value},")?;
                 }
             }
-            if !non_flattened.is_empty() {
+            if !all_fields.is_empty() {
                 schema.push('\n');
             }
             schema.push_str("})");
@@ -1646,25 +1707,9 @@ fn object_field_keys(
     visiting: &mut HashSet<NamedReference>,
 ) -> Option<HashSet<String>> {
     match dt {
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Named(named) => Some(
-                named
-                    .fields
-                    .iter()
-                    .filter(|(_, field)| field.ty.is_some())
-                    .map(|(name, _)| name.to_string())
-                    .collect(),
-            ),
-            Fields::Unnamed(fields) => {
-                let mut live = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                let inner = live.next()?;
-                if live.next().is_some() {
-                    return None;
-                }
-                object_field_keys(inner, types, generics, visiting)
-            }
-            Fields::Unit => Some(HashSet::new()),
-        },
+        DataType::Struct(strct) => {
+            object_field_keys_for_fields(&strct.fields, types, generics, visiting)
+        }
         DataType::Intersection(parts) => {
             let mut keys = HashSet::new();
             for part in parts {
@@ -1770,7 +1815,10 @@ fn enum_dt(
     let variants = entries
         .into_iter()
         .map(|(name, variant, keys)| -> Result<Option<String>, Error> {
-            let strict_object = variant.attributes.contains_key("specta:strict_object");
+            let strict_object = e
+                .attributes
+                .contains_key("serde:container:deny_unknown_fields")
+                || variant.attributes.contains_key("specta:strict_object");
             let rendered = enum_variant_dt(
                 exporter,
                 types,
@@ -2047,16 +2095,15 @@ fn reference_named_dt(
                 name.push_str(segment);
             }
             name.push('.');
-            name.push_str(&ndt.name);
-            name.push_str("Schema");
+            name.push_str(&schema_name(exporter, ndt, &ndt.name));
             name
         }
         Layout::FlatFile | Layout::ModulePrefixedName => {
-            format!("{}Schema", exported_type_name(exporter, ndt))
+            schema_name(exporter, ndt, &exported_type_name(exporter, ndt))
         }
         Layout::Files => {
             let current_module_path = crate::references::current_module_path().unwrap_or_default();
-            let base = format!("{}Schema", ndt.name);
+            let base = schema_name(exporter, ndt, &ndt.name);
             if ndt.module_path == current_module_path {
                 base
             } else {
@@ -2127,6 +2174,15 @@ fn reference_named_dt(
     write!(s, "z.lazy(() => {reference_expr})")?;
 
     Ok(())
+}
+
+/// Use the declaration's parameters to distinguish constants from factories. A reference to `Page<User>` still calls the factory declared for `Page<T>`.
+pub(crate) fn schema_name(exporter: &Zod, ndt: &NamedDataType, type_name: &str) -> String {
+    if ndt.generics.is_empty() {
+        exporter.schema_names.constant(type_name)
+    } else {
+        exporter.schema_names.function(type_name)
+    }
 }
 
 pub(crate) fn exported_type_name(exporter: &Zod, ndt: &NamedDataType) -> Cow<'static, str> {

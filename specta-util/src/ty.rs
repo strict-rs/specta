@@ -1,7 +1,7 @@
 //! An experimental `ty!` macro that builds a value implementing [`specta::Type`]
 //! from a `serde_json::json!`-style literal.
 //!
-//! Unlike [`serde_json::json!`], the value is not a `serde_json::Value` — it is a
+//! Unlike [`serde_json::json!`](https://docs.rs/serde_json/latest/serde_json/macro.json.html), the value is not a `serde_json::Value` — it is a
 //! purpose-built value that implements both [`serde::Serialize`] (so it round-trips
 //! to *any* format, not just JSON) and [`specta::Type`] (so Specta can describe its
 //! shape). No dependency on `serde_json`.
@@ -22,7 +22,7 @@
 //! obvious structural type (`{ code: number; page: number; tags: string[] }`).
 //! Interpolated expressions keep their *real* type: each rides a generic type
 //! parameter inferred at the call site, so `ty!({ "user": some_user })` types `user`
-//! as `some_user`'s own [`Type`](specta::Type). Complex expressions — field access,
+//! as `some_user`'s own [`Type`]. Complex expressions — field access,
 //! method calls — work without parentheses.
 //!
 //! # Arrays
@@ -273,7 +273,7 @@ fn resolved(dt: &DataType) -> &DataType {
 
 /// Build a value that implements [`specta::Type`] from a `json!`-style literal.
 ///
-/// See the [module docs](crate::ty) for the supported subset and the interpolation
+/// See the [module docs](mod@crate::ty) for the supported subset and the interpolation
 /// rules.
 ///
 /// ```

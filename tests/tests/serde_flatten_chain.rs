@@ -5,7 +5,7 @@
 //! and overflowed the stack.
 
 use specta::{
-    Format as _, Type, Types,
+    Types,
     datatype::{DataType, Field, Map, NamedDataType, Primitive, Struct},
 };
 
