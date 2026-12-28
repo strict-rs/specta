@@ -475,13 +475,13 @@ fn serde_phases_see_the_keyed_winner() {
     );
 }
 
-fn phased_twin_types(types: &mut Types) {
+fn phased_twin_types(types: &mut Types) -> [DataType; 2] {
     // Two expansions with the same name, module and source location, both of
     // which serde splits into phases. Their split declarations must not collapse
     // even though their identity metadata is identical.
     macro_rules! collect {
         ($($field:ty),* $(,)?) => {{
-            $({
+            [$({
                 #[derive(Type, serde::Serialize, serde::Deserialize)]
                 #[specta(collect = false)]
                 struct Local {
@@ -489,8 +489,8 @@ fn phased_twin_types(types: &mut Types) {
                     value: $field,
                 }
 
-                let _ = <Local as Type>::definition(types);
-            })*
+                <Local as Type>::definition(types)
+            }),*]
         }};
     }
 
@@ -498,11 +498,12 @@ fn phased_twin_types(types: &mut Types) {
 }
 
 #[test]
-fn serde_phases_do_not_collapse_macro_twins() {
+fn serde_phases_do_not_collapse_macro_twins() -> Result<(), Box<dyn std::error::Error>> {
+    use super::serde_phase_provenance::assert_optional_field;
     use specta::Format;
 
     let mut types = Types::default();
-    phased_twin_types(&mut types);
+    let [number, text] = phased_twin_types(&mut types);
 
     let mapped = specta_serde::PhasesFormat
         .map_types(&types)
@@ -514,6 +515,8 @@ fn serde_phases_do_not_collapse_macro_twins() {
             .count(),
         2
     );
+    assert_optional_field::<u32>(&mapped, &number, module_path!(), "value", true)?;
+    assert_optional_field::<String>(&mapped, &text, module_path!(), "value", true)
 }
 
 fn keyed_types() -> Types {

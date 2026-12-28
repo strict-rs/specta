@@ -5,13 +5,13 @@ use specta::{
     datatype::{DataType, Fields, Generic, NamedReferenceType, Primitive, Reference},
 };
 
-use crate::{Error, opaque};
+use crate::{RenderError, opaque};
 
 pub(crate) fn validate_map_key(
     key_ty: &DataType,
     types: &Types,
     path: String,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     validate_map_key_inner(key_ty, types, path, &mut HashSet::new())
 }
 
@@ -20,12 +20,12 @@ fn validate_map_key_inner(
     types: &Types,
     path: String,
     visiting: &mut HashSet<Reference>,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     match key_ty {
-        DataType::Primitive(primitive) if primitive_is_valid_key(primitive.clone()) => Ok(()),
-        DataType::Primitive(primitive) => Err(Error::invalid_map_key(
+        DataType::Primitive(primitive) if primitive_is_valid_key(*primitive) => Ok(()),
+        DataType::Primitive(primitive) => Err(RenderError::invalid_map_key(
             path,
-            invalid_primitive_reason(primitive.clone()),
+            invalid_primitive_reason(*primitive),
         )),
         DataType::Enum(enm) => {
             let untagged = enm.attributes.contains_key("serde:container:untagged");
@@ -39,7 +39,7 @@ fn validate_map_key_inner(
                         if !untagged
                             && !variant.attributes.contains_key("serde:variant:untagged") => {}
                     Fields::Unit => {
-                        return Err(Error::invalid_map_key(
+                        return Err(RenderError::invalid_map_key(
                             &path,
                             format!(
                                 "untagged enum key variant '{variant_name}' does not serialize as a string"
@@ -51,7 +51,7 @@ fn validate_map_key_inner(
                             && !rewritten
                             && !variant.attributes.contains_key("serde:variant:untagged")
                         {
-                            return Err(Error::invalid_map_key(
+                            return Err(RenderError::invalid_map_key(
                                 &path,
                                 format!(
                                     "enum key variant '{variant_name}' uses tagged newtype or tuple serialization, which serde_json rejects"
@@ -60,7 +60,7 @@ fn validate_map_key_inner(
                         }
                         let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
                         let Some(inner) = fields.next() else {
-                            return Err(Error::invalid_map_key(
+                            return Err(RenderError::invalid_map_key(
                                 &path,
                                 format!(
                                     "enum key variant '{variant_name}' must serialize as a newtype value"
@@ -68,7 +68,7 @@ fn validate_map_key_inner(
                             ));
                         };
                         if fields.next().is_some() {
-                            return Err(Error::invalid_map_key(
+                            return Err(RenderError::invalid_map_key(
                                 &path,
                                 format!(
                                     "enum key variant '{variant_name}' must serialize as a newtype value"
@@ -83,7 +83,7 @@ fn validate_map_key_inner(
                         )?;
                     }
                     Fields::Named(_) => {
-                        return Err(Error::invalid_map_key(
+                        return Err(RenderError::invalid_map_key(
                             &path,
                             format!(
                                 "enum key variant '{variant_name}' serializes as a struct variant, which serde_json rejects"
@@ -96,20 +96,20 @@ fn validate_map_key_inner(
         }
         DataType::Struct(strct) => {
             let Fields::Unnamed(fields) = &strct.fields else {
-                return Err(Error::invalid_map_key(
+                return Err(RenderError::invalid_map_key(
                     path,
                     "struct keys must serialize as a newtype struct to be valid serde_json map keys",
                 ));
             };
             let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
             let Some(inner) = fields.next() else {
-                return Err(Error::invalid_map_key(
+                return Err(RenderError::invalid_map_key(
                     path,
                     "newtype struct map keys must have exactly one serializable field",
                 ));
             };
             if fields.next().is_some() {
-                return Err(Error::invalid_map_key(
+                return Err(RenderError::invalid_map_key(
                     path,
                     "newtype struct map keys must have exactly one serializable field",
                 ));
@@ -119,7 +119,7 @@ fn validate_map_key_inner(
         DataType::Reference(Reference::Named(reference)) => {
             let key = Reference::Named(reference.clone());
             if !visiting.insert(key.clone()) {
-                return Err(Error::invalid_map_key(
+                return Err(RenderError::invalid_map_key(
                     path,
                     "recursive map key reference cycle detected",
                 ));
@@ -129,7 +129,7 @@ fn validate_map_key_inner(
                 NamedReferenceType::Reference { generics, .. } => types
                     .get(reference)
                     .and_then(|ndt| ndt.ty.as_ref())
-                    .ok_or_else(|| Error::dangling_named_reference(format!("{reference:?}")))
+                    .ok_or_else(|| RenderError::dangling_named_reference(reference.clone()))
                     .and_then(|ty| {
                         let mut ty = ty.clone();
                         substitute_generics(&mut ty, generics);
@@ -138,7 +138,7 @@ fn validate_map_key_inner(
                 NamedReferenceType::Inline { dt, .. } => {
                     validate_map_key_inner(dt, types, path, visiting)
                 }
-                NamedReferenceType::Recursive(_) => Err(Error::invalid_map_key(
+                NamedReferenceType::Recursive(_) => Err(RenderError::invalid_map_key(
                     path,
                     format!("recursive inline named map key reference {reference:?}"),
                 )),
@@ -153,18 +153,18 @@ fn validate_map_key_inner(
         {
             Ok(())
         }
-        DataType::Reference(Reference::Opaque(_)) => Err(Error::invalid_map_key(
+        DataType::Reference(Reference::Opaque(_)) => Err(RenderError::invalid_map_key(
             path,
             "opaque references cannot be validated as serde_json map keys",
         )),
-        DataType::Tuple(_) => Err(Error::invalid_map_key(
+        DataType::Tuple(_) => Err(RenderError::invalid_map_key(
             path,
             "tuple keys are not supported by serde_json map key serialization",
         )),
         DataType::List(_)
         | DataType::Map(_)
         | DataType::Nullable(_)
-        | DataType::Intersection(_) => Err(Error::invalid_map_key(
+        | DataType::Intersection(_) => Err(RenderError::invalid_map_key(
             path,
             "collection, map, and nullable keys are not supported by serde_json map key serialization",
         )),

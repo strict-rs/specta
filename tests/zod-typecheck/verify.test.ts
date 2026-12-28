@@ -1,5 +1,7 @@
 import { expect, expectTypeOf, test } from "bun:test";
 import { z } from "zod";
+import * as explicit from "./generated/explicit";
+import * as inferred from "./generated/records";
 import {
   ContextualExternalWrapperSchema,
   ExternalEnumSchema,
@@ -7,6 +9,7 @@ import {
   GenericMapHolderSchema,
   MapOnlyExternalWrapperSchema,
   OptionalFlattenSchema,
+  OptionalProtoSchema,
   ProtoFieldSchema,
   RecursiveSchema,
   UntaggedMatchingFieldSchema,
@@ -27,6 +30,78 @@ import {
   UNTAGGED_SCHEMA,
   genericSchema,
 } from "./generated/records";
+
+const zeroes = {
+  signed8: 0, signed16: 0, signed32: 0,
+  unsigned8: 0, unsigned16: 0, unsigned32: 0,
+};
+const limits = [
+  ["signed8", -128, 127], ["signed16", -32768, 32767], ["signed32", -2147483648, 2147483647],
+  ["unsigned8", 0, 255], ["unsigned16", 0, 65535], ["unsigned32", 0, 4294967295],
+] as const;
+
+for (const [mode, schemas] of [["inferred", inferred], ["explicit", explicit]] as const) {
+  test(`${mode} preserves Rust integer domains`, () => {
+    for (const [field, min, max] of limits) {
+      for (const value of [min, 0, max]) {
+        const input = { ...zeroes, [field]: value };
+        expect(schemas.INTEGER_DOMAINS_SCHEMA.safeParse(input)).toEqual({ success: true, data: input });
+      }
+      for (const value of [min - 1, max + 1, 0.5, NaN, Infinity, -Infinity, "0"]) {
+        const result = schemas.INTEGER_DOMAINS_SCHEMA.safeParse({ ...zeroes, [field]: value });
+        expect(result.success).toBe(false);
+        if (!result.success) expect(result.error.issues[0]?.path).toEqual([field]);
+      }
+    }
+  });
+
+  test(`${mode} validates Unicode scalar values in fields and map keys`, () => {
+    const schema = schemas.TEXT_DOMAINS_SCHEMA;
+    const base = { text: "", scalar: "x", words: {}, scalars: {} };
+    for (const scalar of ["a", "é", "🦀", "\u0000", "\uD7FF", "\uE000", "\u{10FFFF}"]) {
+      const text = `first ${scalar} last`;
+      const input = { text, scalar, words: { [text]: 1 }, scalars: { [scalar]: 2 } };
+      expect(schema.safeParse(input)).toEqual({ success: true, data: input });
+    }
+    for (const text of ["", "ab", "e\u0301", "two 🦀"]) {
+      const input = { ...base, text, words: { [text]: 1 } };
+      expect(schema.safeParse(input)).toEqual({ success: true, data: input });
+      expect(schema.safeParse({ ...base, scalar: text }).success).toBe(false);
+      expect(schema.safeParse({ ...base, scalars: { [text]: 1 } }).success).toBe(false);
+    }
+    for (const invalid of ["\uD800", "\uDC00", "before\uD800after", "\uDC00\uD800"]) {
+      for (const field of ["text", "scalar"]) {
+        expect(schema.safeParse({ ...base, [field]: invalid }).success).toBe(false);
+      }
+      for (const field of ["words", "scalars"]) {
+        expect(schema.safeParse({ ...base, [field]: { [invalid]: 1 } }).success).toBe(false);
+      }
+    }
+  });
+
+  test(`${mode} validates forward and recursive references`, () => {
+    const child = { value: 255, children: [] };
+    const input = { tree: { value: 0, children: [child] } };
+    expect(schemas.FORWARD_SCHEMA.safeParse(input)).toEqual({ success: true, data: input });
+    for (const invalid of [{ ...child, value: 256 }, { ...child, extra: true }, { value: 2 }]) {
+      const result = schemas.FORWARD_SCHEMA.safeParse({ tree: { value: 0, children: [invalid] } });
+      expect(result.success).toBe(false);
+    }
+  });
+}
+
+test("explicit schemas retain their TypeScript output through recursion and aliases", () => {
+  type Output = z.output<typeof explicit.FORWARD_SCHEMA>;
+  expectTypeOf<Output["tree"]["children"][number]["value"]>().toEqualTypeOf<number>();
+  expectTypeOf<{ tree: { value: number; children: { value: string; children: [] }[] } }>().not.toExtend<Output>();
+  expectTypeOf<{ display: string; identifier: number }>().toExtend<explicit.Contact_Deserialize>();
+  expectTypeOf<{ name: string; display: string; id: number }>().not.toExtend<explicit.Contact_Deserialize>();
+  const input = { display: "A", identifier: 1 };
+  expect(explicit.CONTACT_DESERIALIZE_SCHEMA.safeParse(input)).toEqual({ success: true, data: input });
+  expect(explicit.CONTACT_DESERIALIZE_SCHEMA.safeParse({ ...input, name: "A" }).success).toBe(false);
+  expect(explicit.CONTACT_DESERIALIZE_SCHEMA.safeParse({ ...input, name: undefined }).success).toBe(false);
+  expect(explicit.CONTACT_SERIALIZE_SCHEMA.safeParse(input).success).toBe(false);
+});
 
 test("schema names follow declarations through factories and recursive references", () => {
   const pair = { first: "one", second: "two" };
@@ -126,8 +201,6 @@ test("generated schemas validate representative wire values", () => {
   expect(OptionalFlattenSchema.parse({ id: "id", inner: "kept" })).toEqual({ id: "id", inner: "kept" });
   expect(OptionalFlattenSchema.safeParse({ id: "id", inner: 1 }).success).toBe(false);
   expect(OptionalFlattenSchema.safeParse({ id: "id", unrelated: 1 }).success).toBe(true);
-  expect(ProtoFieldSchema.safeParse(JSON.parse('{"__proto__":"value"}')).success).toBe(true);
-  expect(ProtoFieldSchema.safeParse({}).success).toBe(false);
   expect(GenericMapHolderSchema.safeParse({
     booleans: { values: { true: "yes" } },
     integers: { values: { "-2": "value" } },
@@ -140,6 +213,26 @@ test("generated schemas validate representative wire values", () => {
     finite: { values: { Third: "no" } },
     chained: { marker: true, values: { invalid: "no" } },
   }).success).toBe(false);
+});
+
+test("declared __proto__ fields are checked and retained as own properties", () => {
+  const input = { ["__proto__"]: "value" };
+  const decoded = ProtoFieldSchema.parse(input);
+  expect(decoded).toEqual(input);
+  expect(Object.hasOwn(decoded, "__proto__")).toBe(true);
+  expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+  for (const invalid of [{}, { $proto: "value" }, { ["__proto__"]: 1 }, { ["__proto__"]: null }]) {
+    expect(ProtoFieldSchema.safeParse(invalid).success).toBe(false);
+  }
+  const without = { $proto: "label" };
+  expect(OptionalProtoSchema.parse(without)).toEqual(without);
+  expect(Object.hasOwn(OptionalProtoSchema.parse(without), "__proto__")).toBe(false);
+  for (const value of [0, 255, null]) {
+    const withField = { ...without, ["__proto__"]: value };
+    expect(OptionalProtoSchema.parse(withField)).toEqual(withField);
+  }
+  expect(OptionalProtoSchema.safeParse({ ...without, ["__proto__"]: 256 }).success).toBe(false);
+  expect(OptionalProtoSchema.safeParse({ ...without, $$proto: 1 }).success).toBe(false);
 });
 
 test("generated schemas reject invalid primitive wire values", () => {

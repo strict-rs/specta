@@ -102,7 +102,7 @@ pub struct VariantBuilder<V = ()> {
 
 impl<T> VariantBuilder<T> {
     /// Marks the variant as skipped.
-    pub fn skip(mut self) -> Self {
+    pub const fn skip(mut self) -> Self {
         self.v.skip = true;
         self
     }

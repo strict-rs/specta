@@ -1,10 +1,10 @@
 use std::{borrow::Cow, error, fmt, io, panic::Location, path::PathBuf};
 
-use specta::datatype::OpaqueReference;
-
-use crate::Layout;
+use crate::{Layout, RenderError};
 
 /// The error type for the Zod exporter.
+///
+/// Use [`std::error::Error::source`] to inspect the failing step. A formatter can return its own error before rendering begins. A schema rendering failure has a [`RenderError`] source. If the companion TypeScript declaration failed, [`RenderError::TypeScript`] in turn exposes the original `specta_typescript::Error`.
 #[non_exhaustive]
 pub struct Error {
     kind: ErrorKind,
@@ -12,23 +12,8 @@ pub struct Error {
 
 type FrameworkSource = Box<dyn error::Error + Send + Sync + 'static>;
 
-#[allow(dead_code)]
 enum ErrorKind {
-    InvalidMapKey {
-        path: String,
-        reason: Cow<'static, str>,
-    },
-    BigIntForbidden {
-        path: String,
-    },
-    InvalidName {
-        path: String,
-        name: Cow<'static, str>,
-    },
-    ForbiddenName {
-        path: String,
-        name: Cow<'static, str>,
-    },
+    Render(RenderError),
     DuplicateTypeName {
         name: Cow<'static, str>,
         first: String,
@@ -64,10 +49,6 @@ enum ErrorKind {
         path: PathBuf,
         source: io::Error,
     },
-    UnsupportedOpaqueReference(OpaqueReference),
-    DanglingNamedReference {
-        reference: String,
-    },
     Framework {
         message: Cow<'static, str>,
         source: FrameworkSource,
@@ -76,6 +57,19 @@ enum ErrorKind {
 }
 
 impl Error {
+    /// Borrow the failure raised while rendering a schema or its companion TypeScript declaration.
+    ///
+    /// Both [`crate::primitives`] and [`crate::Zod::export`] preserve the same [`RenderError`] available through [`std::error::Error::source`]. A format, framework, layout, naming collision, or filesystem error returns `None`. In that case the original error still describes the failed operation.
+    ///
+    /// See [`RenderError`] for an example that inspects the primitive and field path without consuming this error.
+    #[must_use]
+    pub const fn render_error(&self) -> Option<&RenderError> {
+        match &self.kind {
+            ErrorKind::Render(error) => Some(error),
+            _ => None,
+        }
+    }
+
     /// Construct an error for framework-specific logic.
     pub fn framework(
         message: impl Into<Cow<'static, str>>,
@@ -85,42 +79,6 @@ impl Error {
             kind: ErrorKind::Framework {
                 message: message.into(),
                 source: source.into(),
-            },
-        }
-    }
-
-    pub(crate) fn bigint_forbidden(path: String) -> Self {
-        Self {
-            kind: ErrorKind::BigIntForbidden { path },
-        }
-    }
-
-    pub(crate) fn invalid_map_key(
-        path: impl Into<String>,
-        reason: impl Into<Cow<'static, str>>,
-    ) -> Self {
-        Self {
-            kind: ErrorKind::InvalidMapKey {
-                path: path.into(),
-                reason: reason.into(),
-            },
-        }
-    }
-
-    pub(crate) fn invalid_name(path: String, name: impl Into<Cow<'static, str>>) -> Self {
-        Self {
-            kind: ErrorKind::InvalidName {
-                path,
-                name: name.into(),
-            },
-        }
-    }
-
-    pub(crate) fn forbidden_name(path: String, name: impl Into<Cow<'static, str>>) -> Self {
-        Self {
-            kind: ErrorKind::ForbiddenName {
-                path,
-                name: name.into(),
             },
         }
     }
@@ -189,18 +147,6 @@ impl Error {
         }
     }
 
-    pub(crate) fn unsupported_opaque_reference(reference: OpaqueReference) -> Self {
-        Self {
-            kind: ErrorKind::UnsupportedOpaqueReference(reference),
-        }
-    }
-
-    pub(crate) fn dangling_named_reference(reference: String) -> Self {
-        Self {
-            kind: ErrorKind::DanglingNamedReference { reference },
-        }
-    }
-
     pub(crate) fn unable_to_export(layout: Layout) -> Self {
         Self {
             kind: ErrorKind::UnableToExport(layout),
@@ -216,6 +162,14 @@ impl Error {
                 message: message.into(),
                 source,
             },
+        }
+    }
+}
+
+impl From<RenderError> for Error {
+    fn from(error: RenderError) -> Self {
+        Self {
+            kind: ErrorKind::Render(error),
         }
     }
 }
@@ -242,21 +196,7 @@ impl From<std::fmt::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
-            ErrorKind::InvalidMapKey { path, reason } => {
-                write!(f, "Invalid map key at '{path}': {reason}")
-            }
-            ErrorKind::BigIntForbidden { path } => write!(
-                f,
-                "Attempted to export {path:?} but Specta forbids exporting BigInt-style types (usize, isize, i64, u64, i128, u128, f128) to avoid precision loss. Remap them to a Zod schema such as `specta_zod::define(\"z.bigint()\")` to override this."
-            ),
-            ErrorKind::InvalidName { path, name } => write!(
-                f,
-                "Attempted to export {path:?} but was unable to due to name {name:?} containing an invalid character. Try renaming it or using `#[specta(rename = \"new_name\")]`"
-            ),
-            ErrorKind::ForbiddenName { path, name } => write!(
-                f,
-                "Attempted to export {path:?} but was unable to due to name {name:?} being a reserved keyword in TypeScript. Try renaming it or using `#[specta(rename = \"new_name\")]`"
-            ),
+            ErrorKind::Render(error) => fmt::Display::fmt(error, f),
             ErrorKind::DuplicateTypeName {
                 name,
                 first,
@@ -303,15 +243,6 @@ impl fmt::Display for Error {
                     path.display()
                 )
             }
-            ErrorKind::UnsupportedOpaqueReference(reference) => write!(
-                f,
-                "Found unsupported opaque reference '{}'. It is not supported by the Zod exporter.",
-                reference.type_name()
-            ),
-            ErrorKind::DanglingNamedReference { reference } => write!(
-                f,
-                "Found dangling named reference {reference}. The referenced type is missing from the resolved type collection."
-            ),
             ErrorKind::Framework { message, source } => {
                 let source = source.to_string();
                 if message.is_empty() && source.is_empty() {
@@ -341,6 +272,7 @@ impl fmt::Debug for Error {
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match &self.kind {
+            ErrorKind::Render(error) => Some(error),
             ErrorKind::Io(error) => Some(error),
             ErrorKind::ReadDir { source, .. }
             | ErrorKind::Metadata { source, .. }

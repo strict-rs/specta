@@ -8,7 +8,7 @@ use specta::{
     datatype::{DataType, Map, NamedDataType, Primitive},
 };
 use specta_util::Remapper;
-use specta_valibot::{Layout, Valibot, primitives, runtime_helpers};
+use specta_valibot::{Layout, Valibot, primitives, runtime_helpers_for};
 
 #[derive(Type, Serialize, Deserialize)]
 struct Recursive {
@@ -552,11 +552,14 @@ fn main() {
     };
     let low_level_reference =
         primitives::reference(&Valibot::default(), &low_level_types, &inline_reference).unwrap();
+    let body = format!(
+        "{low_level_export}\nexport const LowLevelInlineSchema = {low_level_inline};\nexport const LowLevelReferenceSchema = {low_level_reference};\n"
+    );
     std::fs::write(
         out.join("low-level.ts"),
         format!(
-            "import * as v from \"valibot\";\n{}\n{low_level_export}\nexport const LowLevelInlineSchema = {low_level_inline};\nexport const LowLevelReferenceSchema = {low_level_reference};\n",
-            runtime_helpers(),
+            "import * as v from \"valibot\";\n{}\n{body}",
+            runtime_helpers_for(&body),
         ),
     )
     .unwrap();

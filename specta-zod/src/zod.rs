@@ -49,6 +49,25 @@ impl fmt::Debug for RuntimeFn {
     }
 }
 
+/// How schemas establish their TypeScript output types.
+///
+/// Both modes annotate a concrete `UserSchema` with `z.ZodType<User>`. They differ in when the schema expression runs and whether the exporter can generate a factory.
+///
+/// | Declaration | [`Inferred`](Self::Inferred) | [`Explicit`](Self::Explicit) |
+/// | --- | --- | --- |
+/// | `User` | Initializes the schema directly | Defers initialization with `z.lazy` |
+/// | `Page<T>` | Generates a factory taking a schema for `T` | Returns [`UnsupportedGeneric`](crate::RenderError::UnsupportedGeneric) |
+///
+/// Inline expressions have no declaration to wrap. A free type parameter in an explicit expression produces [`UnboundGeneric`](crate::RenderError::UnboundGeneric).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TypeAnnotations {
+    /// Preserve generic schema factories and the standard declaration output.
+    #[default]
+    Inferred,
+    /// Emit a lazy, explicitly typed schema for each concrete declaration. See [`Zod::type_annotations`] for the error returned for a generic declaration.
+    Explicit,
+}
+
 /// Zod language exporter.
 ///
 /// Use [`Self::schema_names`] to name runtime bindings and [`Self::object_declaration`] to choose how TypeScript declares objects. These settings are independent.
@@ -64,6 +83,8 @@ pub struct Zod {
     pub layout: Layout,
     /// Naming policy for constants and factories. Defaults to [`SchemaNames::AfterType`].
     pub schema_names: SchemaNames,
+    /// Output type requirements for schema declarations and references.
+    pub type_annotations: TypeAnnotations,
     /// How to declare TypeScript objects. Defaults to [`ObjectDeclaration::TypeAlias`].
     pub object_declaration: ObjectDeclaration,
 }
@@ -86,6 +107,7 @@ impl Zod {
             ),
             layout: Default::default(),
             schema_names: Default::default(),
+            type_annotations: TypeAnnotations::default(),
             object_declaration: Default::default(),
         }
     }
@@ -121,7 +143,7 @@ impl Zod {
     }
 
     /// Configure bindings layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -155,15 +177,44 @@ impl Zod {
     /// ```
     ///
     /// Import `pageSchema` and `USER_SCHEMA` in TypeScript and call `pageSchema(USER_SCHEMA)` to validate a page of users. See [`SchemaNames`] for collision rules.
-    pub fn schema_names(mut self, schema_names: SchemaNames) -> Self {
+    pub const fn schema_names(mut self, schema_names: SchemaNames) -> Self {
         self.schema_names = schema_names;
+        self
+    }
+
+    /// Select how the generated schemas declare their output types.
+    ///
+    /// [`TypeAnnotations::Inferred`] supports generic factories. Registering `Page<u8>` still registers the declaration `Page<T>` and supplies `u8` at the point of use. [`TypeAnnotations::Explicit`] requires a concrete declaration for every schema, so the same registry fails in that mode.
+    ///
+    /// ```rust
+    /// use specta::{Type, Types};
+    /// use specta_zod::{RenderError, TypeAnnotations, Zod};
+    ///
+    /// #[derive(Type)]
+    /// struct Page<T> {
+    ///     entries: Vec<T>,
+    /// }
+    ///
+    /// let types = Types::default().register::<Page<u8>>();
+    /// let factory = Zod::default().export(&types, specta_serde::Format)?;
+    /// assert!(factory.contains("export const PageSchema = <T"));
+    ///
+    /// let error = Zod::default()
+    ///     .type_annotations(TypeAnnotations::Explicit)
+    ///     .export(&types, specta_serde::Format)
+    ///     .unwrap_err();
+    /// assert!(matches!(error.render_error(), Some(RenderError::UnsupportedGeneric(ty)) if ty.name == "Page"));
+    /// # Ok::<(), specta_zod::Error>(())
+    /// ```
+    pub const fn type_annotations(mut self, annotations: TypeAnnotations) -> Self {
+        self.type_annotations = annotations;
         self
     }
 
     /// Choose how to declare the TypeScript types that accompany the schemas.
     ///
     /// [`ObjectDeclaration::Interface`] applies to objects with named fields. Unions, intersections, and newtypes keep their aliases. The generated validators accept the same values under either setting.
-    pub fn object_declaration(mut self, declaration: ObjectDeclaration) -> Self {
+    pub const fn object_declaration(mut self, declaration: ObjectDeclaration) -> Self {
         self.object_declaration = declaration;
         self
     }
@@ -778,16 +829,15 @@ fn render_types(
                 .iter()
                 .filter(|(_, child)| has_renderable_content(child))
                 .map(|(name, _)| namespace_segment(name))
-                .chain(
-                    declarations
-                        .clone()
-                        .map(|ndt| Cow::Borrowed(ndt.name.as_ref())),
-                )
-                .chain(
-                    declarations
-                        .map(|ndt| Cow::Owned(primitives::schema_name(exporter, ndt, &ndt.name))),
-                )
             {
+                writeln!(reexports, "export import {name} = $s$.{name};")?;
+            }
+            for ndt in declarations {
+                reexports.push_str(
+                    &specta_typescript::primitives::namespace_type_alias(types, ndt)
+                        .map_err(crate::RenderError::from)?,
+                );
+                let name = primitives::schema_name(exporter, ndt, &ndt.name);
                 writeln!(reexports, "export import {name} = $s$.{name};")?;
             }
             export(exporter, types, s, [(&"$s$", &mut module)].into_iter(), 0)?;

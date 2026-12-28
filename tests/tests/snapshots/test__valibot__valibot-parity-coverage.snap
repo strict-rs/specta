@@ -73,32 +73,6 @@ function $spectaRecord<
 		v.InferOutput<v.RecordSchema<TKey, TValue, undefined>>
 	>;
 }
-function $spectaFlattened<const TSchema extends v.GenericSchema>(
-	schema: TSchema,
-	excludedKeys: readonly string[],
-): v.GenericSchema<v.InferInput<TSchema>, v.InferOutput<TSchema>> {
-	const objectSchema = schema as v.GenericSchema<Record<string, unknown>>;
-	return v.pipe(
-		v.custom<Record<string, unknown>>($spectaIsRecord),
-		v.transform((input) =>
-			Object.fromEntries(Object.entries(input).filter(([key]) => !excludedKeys.includes(key))),
-		),
-		objectSchema,
-	) as unknown as v.GenericSchema<v.InferInput<TSchema>, v.InferOutput<TSchema>>;
-}
-function $spectaPick<const TSchema extends v.GenericSchema>(
-	schema: TSchema,
-	retainedKeys: readonly string[],
-): v.GenericSchema<v.InferInput<TSchema>, v.InferOutput<TSchema>> {
-	const objectSchema = schema as v.GenericSchema<Record<string, unknown>>;
-	return v.pipe(
-		v.custom<Record<string, unknown>>($spectaIsRecord),
-		v.transform((input) =>
-			Object.fromEntries(Object.entries(input).filter(([key]) => retainedKeys.includes(key))),
-		),
-		objectSchema,
-	) as unknown as v.GenericSchema<v.InferInput<TSchema>, v.InferOutput<TSchema>>;
-}
 function $spectaIntersect<const TOptions extends v.IntersectOptions>(options: TOptions) {
 	const encodedOptions = options.map((option) =>
 		v.pipe(option, v.transform($spectaDeepEncode)),
@@ -136,11 +110,11 @@ export type ValibotCoverage<T = string> = {
 };
 export function ValibotCoverageSchema(): v.GenericSchema<ValibotCoverage, ValibotCoverage>;
 export function ValibotCoverageSchema<T extends v.GenericSchema>(T: T): v.GenericSchema<ValibotCoverage<v.InferInput<T>>, ValibotCoverage<v.InferOutput<T>>>;
-export function ValibotCoverageSchema(T: v.GenericSchema = v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value)))): v.GenericSchema<any> {
+export function ValibotCoverageSchema(T: v.GenericSchema = v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value)))): v.GenericSchema<ValibotCoverage<v.InferInput<typeof T>>, ValibotCoverage<v.InferOutput<typeof T>>> {
 	return $spectaObject({
 	"quote\"slash\\line\nseparator": v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value))),
 	generic: T,
-	optional: v.optional(v.nullable(v.boolean())),
+	optional: v.exactOptional(v.nullable(v.boolean())),
 	tuple: v.strictTuple([v.pipe(v.number(), v.integer(), v.minValue(-2147483648), v.maxValue(2147483647)), v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value)))]),
 	list: v.array(v.nullable(v.pipe(v.number(), v.finite()))),
 	map: $spectaRecord(v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value))), v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(65535))),
@@ -187,7 +161,7 @@ export type ValibotGenericDefaults<T = string, U = T> = {
 export function ValibotGenericDefaultsSchema(): v.GenericSchema<ValibotGenericDefaults, ValibotGenericDefaults>;
 export function ValibotGenericDefaultsSchema<T extends v.GenericSchema>(T: T): v.GenericSchema<ValibotGenericDefaults<v.InferInput<T>>, ValibotGenericDefaults<v.InferOutput<T>>>;
 export function ValibotGenericDefaultsSchema<T extends v.GenericSchema, U extends v.GenericSchema>(T: T, U: U): v.GenericSchema<ValibotGenericDefaults<v.InferInput<T>, v.InferInput<U>>, ValibotGenericDefaults<v.InferOutput<T>, v.InferOutput<U>>>;
-export function ValibotGenericDefaultsSchema(T: v.GenericSchema = v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value))), U: v.GenericSchema = T): v.GenericSchema<any> {
+export function ValibotGenericDefaultsSchema(T: v.GenericSchema = v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value))), U: v.GenericSchema = T): v.GenericSchema<ValibotGenericDefaults<v.InferInput<typeof T>, v.InferInput<typeof U>>, ValibotGenericDefaults<v.InferOutput<typeof T>, v.InferOutput<typeof U>>> {
 	return $spectaObject({
 	first: T,
 	second: U,
@@ -207,7 +181,7 @@ export const ValibotOptionalFlattenSchema: v.GenericSchema<ValibotOptionalFlatte
 }), v.lazy(() => ValibotFlattenInnerSchema)]), $spectaIntersect([$spectaObject({
 	id: v.pipe(v.string(), v.check((value) => !/[\uD800-\uDFFF]/u.test(value))),
 }), $spectaObject({
-	inner: v.optional(v.never()),
+	inner: v.exactOptional(v.never()),
 })])]);
 
 export type ValibotWireTypes = {

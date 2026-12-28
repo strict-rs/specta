@@ -105,13 +105,13 @@ impl Java {
     }
 
     /// Configure the generated source layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
     /// Configure how nullable datatypes are represented.
-    pub fn optionals(mut self, style: OptionalStyle) -> Self {
+    pub const fn optionals(mut self, style: OptionalStyle) -> Self {
         self.optionals = style;
         self
     }

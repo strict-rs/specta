@@ -1,15 +1,17 @@
 [package]
 name = "specta-swift"
+publish = ["cargo-strict"]
 description = "Export your Rust types to Swift"
 version = "0.0.7"
-authors = ["Jamie Pine <hello@jamiepine.com>", "Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["Jamie Pine <hello@jamiepine.com>", "Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-swift/latest/specta-swift"
 keywords = ["async", "specta", "rspc", "swift", "typesafe"]
 categories = ["web-programming", "asynchronous"]
+readme = "README.md"
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -19,16 +21,16 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive", "uuid1", "chrono04"] }
-thiserror = "2.0"
-serde = { version = "1.0", features = ["derive"] }
+specta = { workspace = true, features = ["derive", "uuid1", "chrono04"] }
+thiserror.workspace = true
+serde = { workspace = true, default-features = true, features = ["derive"] }
 
 [dev-dependencies]
-insta = "1.49"
-trybuild = "1.0"
-specta-serde = { version = "=0.0.16", path = "../specta-serde" }
-uuid = "1.30.0"
-chrono = { version = "0.4.46", features = ["clock"] }
+insta.workspace = true
+trybuild.workspace = true
+specta-serde.workspace = true
+uuid = { workspace = true, default-features = true }
+chrono = { workspace = true, default-features = true, features = ["clock"] }
 
 [[example]]
 name = "basic_types"

@@ -141,7 +141,7 @@ impl Rust {
     }
 
     /// Configure the generated source layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
@@ -753,7 +753,8 @@ fn render_datatype(
                 primitive: "f128",
             });
         }
-        DataType::Primitive(primitive) => primitive_name(primitive).into(),
+        DataType::Primitive(Primitive::str) => "::std::string::String".into(),
+        DataType::Primitive(primitive) => primitive.to_string(),
         DataType::List(list) => {
             let inner = render_datatype(
                 exporter,
@@ -1149,30 +1150,6 @@ fn render_deprecated(out: &mut String, deprecated: Option<&Deprecated>, depth: u
         }
     };
     line(out, depth, &value);
-}
-
-fn primitive_name(primitive: &Primitive) -> &'static str {
-    match primitive {
-        Primitive::i8 => "i8",
-        Primitive::i16 => "i16",
-        Primitive::i32 => "i32",
-        Primitive::i64 => "i64",
-        Primitive::i128 => "i128",
-        Primitive::isize => "isize",
-        Primitive::u8 => "u8",
-        Primitive::u16 => "u16",
-        Primitive::u32 => "u32",
-        Primitive::u64 => "u64",
-        Primitive::u128 => "u128",
-        Primitive::usize => "usize",
-        Primitive::f16 => unreachable!("unstable primitive rejected before rendering"),
-        Primitive::f32 => "f32",
-        Primitive::f64 => "f64",
-        Primitive::f128 => unreachable!("unstable primitive rejected before rendering"),
-        Primitive::bool => "bool",
-        Primitive::char => "char",
-        Primitive::str => "::std::string::String",
-    }
 }
 
 fn datatype_uses_generic(ty: &DataType, name: &str) -> bool {

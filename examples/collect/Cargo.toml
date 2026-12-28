@@ -1,14 +1,18 @@
 [package]
 name = "example-collect"
+description = "Collect derived Specta types and export them to TypeScript"
 version = "0.0.0"
-edition = "2024"
-publish = false
+edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
 
 [dependencies]
-specta = { path = "../../specta", features = ["derive", "collect"] }
-specta-typescript = { path = "../../specta-typescript" }
-specta-serde = { path = "../../specta-serde" }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-typescript.workspace = true
+specta-serde.workspace = true
 
 [lints]
 workspace = true

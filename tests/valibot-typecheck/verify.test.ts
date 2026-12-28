@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { deepStrictEqual } from "node:assert/strict";
 import * as v from "valibot";
 import {
   AllSkippedTupleVariantSchema,
@@ -124,6 +125,9 @@ test("generated schemas validate representative wire values", () => {
   expect(v.safeParse(EmptyObjectSchema, []).success).toBe(false);
   expect(v.safeParse(EmptyObjectSchema, new Date()).success).toBe(false);
   expect(v.safeParse(OptionalObjectSchema, []).success).toBe(false);
+  expect(v.parse(OptionalObjectSchema, {})).toEqual({});
+  expect(v.parse(OptionalObjectSchema, { value: null })).toEqual({ value: null });
+  expect(v.safeParse(OptionalObjectSchema, { value: undefined }).success).toBe(false);
   expect(v.safeParse(ReferencedFlattenSchema, { id: "id", First: { value: 1 } }).success).toBe(true);
   for (const value of [
     { A: null, B: null },
@@ -149,8 +153,7 @@ test("generated schemas validate representative wire values", () => {
   ).toBe(false);
   expect(v.safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, extra: null }).success).toBe(false);
   const flattenedStringMap = v.parse(FlattenedStringMapSchema, { id: 1, extra: "ok" });
-  expect(flattenedStringMap.id).toBe(1);
-  expect((flattenedStringMap as unknown as Record<string, unknown>).extra).toBe("ok");
+  deepStrictEqual(flattenedStringMap, { id: 1, extra: "ok" });
   expect(v.safeParse(FlattenedStringMapSchema, { id: 1 }).success).toBe(true);
   expect(v.safeParse(FlattenedStringMapSchema, { id: "1", extra: "ok" }).success).toBe(false);
   expect(v.safeParse(FlattenedStringMapSchema, { id: 1, extra: 2 }).success).toBe(false);
@@ -159,9 +162,7 @@ test("generated schemas validate representative wire values", () => {
     wire_a: null,
     extra: "ok",
   });
-  expect(flattenedExternalMap.id).toBe(1);
-  expect((flattenedExternalMap as unknown as Record<string, unknown>).wire_a).toBeNull();
-  expect((flattenedExternalMap as unknown as Record<string, unknown>).extra).toBe("ok");
+  deepStrictEqual(flattenedExternalMap, { id: 1, wire_a: null, extra: "ok" });
   expect(v.safeParse(FlattenedExternalMapSchema, { id: 1, B: null, other: "ok" }).success).toBe(
     true,
   );
@@ -180,9 +181,7 @@ test("generated schemas validate representative wire values", () => {
     kind: "WithMap",
     extra: "ok",
   });
-  expect((flattenedExternalOpenEnum as unknown as Record<string, unknown>).wire_a).toBeNull();
-  expect(flattenedExternalOpenEnum.kind).toBe("WithMap");
-  expect((flattenedExternalOpenEnum as unknown as Record<string, unknown>).extra).toBe("ok");
+  deepStrictEqual(flattenedExternalOpenEnum, { wire_a: null, kind: "WithMap", extra: "ok" });
   expect(
     v.safeParse(FlattenedExternalOpenEnumSchema, {
       wire_a: null,
@@ -201,8 +200,7 @@ test("generated schemas validate representative wire values", () => {
     FlattenedExternalGenericSchema(v.record(v.string(), v.string())),
     { wire_a: null, extra: "ok" },
   );
-  expect((flattenedExternalGeneric as unknown as Record<string, unknown>).wire_a).toBeNull();
-  expect((flattenedExternalGeneric as unknown as Record<string, unknown>).extra).toBe("ok");
+  deepStrictEqual(flattenedExternalGeneric, { wire_a: null, extra: "ok" });
   expect(
     v.safeParse(FlattenedExternalGenericSchema(v.record(v.string(), v.string())), {
       wire_a: null,
@@ -210,8 +208,7 @@ test("generated schemas validate representative wire values", () => {
     }).success,
   ).toBe(false);
   const flattenedFiniteMap = v.parse(FlattenedFiniteMapSchema, { wire_id: 1, First: "ok" });
-  expect(flattenedFiniteMap.wire_id).toBe(1);
-  expect((flattenedFiniteMap as unknown as Record<string, unknown>).First).toBe("ok");
+  deepStrictEqual(flattenedFiniteMap, { wire_id: 1, First: "ok" });
   expect(v.safeParse(FlattenedFiniteMapSchema, { wire_id: 1, Third: "no" }).success).toBe(false);
   expect(v.safeParse(FlattenedFiniteMapSchema, { wire_id: "1", First: "ok" }).success).toBe(false);
   expect(v.safeParse(OptionalFlattenedMapSchema, { id: 1 }).success).toBe(true);

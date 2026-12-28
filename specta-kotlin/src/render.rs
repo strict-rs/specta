@@ -722,10 +722,7 @@ fn named_fields(fields: impl IntoIterator<Item = (Cow<'static, str>, Field)>) ->
     for (name, field) in fields {
         builder = builder.field(name, field);
     }
-    let DataType::Struct(strct) = builder.build() else {
-        unreachable!("StructBuilder always creates a struct")
-    };
-    strct.fields
+    builder.build_struct().fields
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2261,12 +2258,7 @@ fn normalized_variant_fields(
         if let DataType::Struct(strct) = payload {
             return strct.fields.clone();
         }
-        let mut builder = Struct::unnamed();
-        builder.field_mut(field.clone());
-        let DataType::Struct(strct) = builder.build() else {
-            unreachable!("StructBuilder always creates a struct")
-        };
-        return strct.fields;
+        return Struct::unnamed().field(field.clone()).build_struct().fields;
     }
     fields.clone()
 }

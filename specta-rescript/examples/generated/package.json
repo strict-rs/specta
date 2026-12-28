@@ -5,6 +5,6 @@
     "check": "rescript format --check && rescript build"
   },
   "devDependencies": {
-    "rescript": "^12.3.0"
+    "rescript": "^12.3.1"
   }
 }

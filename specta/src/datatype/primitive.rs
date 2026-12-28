@@ -1,47 +1,70 @@
-use super::DataType;
+use std::fmt;
 
-/// Rust built-in primitive type.
-#[allow(non_camel_case_types)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Primitive {
-    /// [`i8`] primitive.
-    i8,
-    /// [`i16`] primitive.
-    i16,
-    /// [`i32`] primitive.
-    i32,
-    /// [`i64`] primitive.
-    i64,
-    /// [`i128`] primitive.
-    i128,
-    /// [`isize`] primitive.
-    isize,
-    /// [`u8`] primitive.
-    u8,
-    /// [`u16`] primitive.
-    u16,
-    /// [`u32`] primitive.
-    u32,
-    /// [`u64`] primitive.
-    u64,
-    /// [`u128`] primitive.
-    u128,
-    /// [`usize`] primitive.
-    usize,
-    /// [`f16`] primitive (nightly-only).
+use super::DataType;
+use crate::{Type, Types};
+
+/// Keep the Rust spelling, reflected value, and feature availability together.
+macro_rules! primitives {
+    ($($(#[$gate:meta])* $rust:ident),+ $(,)?) => {
+        /// Rust built-in primitive type.
+        ///
+        /// Each variant has the same name as its Rust type. Exporters can match the variant directly and use [`Display`](std::fmt::Display) or [`Debug`](std::fmt::Debug) for the source spelling.
+        ///
+        /// ```rust
+        /// use specta::{Types, datatype::{DataType, Primitive}};
+        ///
+        /// let ty = Types::default().define::<u32>();
+        /// assert!(matches!(ty, DataType::Primitive(Primitive::u32)));
+        /// assert_eq!(Primitive::u32.to_string(), "u32");
+        /// ```
+        ///
+        /// The enum can describe [`Primitive::f16`] and [`Primitive::f128`] on stable Rust. Reflecting the corresponding Rust types through [`Type`] requires a nightly compiler.
+        #[allow(non_camel_case_types)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Primitive {
+            $(
+                #[doc = concat!("The [`", stringify!($rust), "`] primitive.")]
+                $rust,
+            )+
+        }
+
+        impl Primitive {
+            /// Source spelling shared by diagnostics and recursive type paths.
+            pub(super) const fn spelling(self) -> &'static str {
+                match self {
+                    $(Self::$rust => stringify!($rust),)+
+                }
+            }
+        }
+
+        impl fmt::Display for Primitive {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(self.spelling())
+            }
+        }
+
+        $(
+            $(#[$gate])*
+            impl Type for $rust {
+                fn definition(_: &mut Types) -> DataType {
+                    DataType::Primitive(Primitive::$rust)
+                }
+            }
+        )+
+    };
+}
+
+primitives! {
+    i8, i16, i32, i64, i128, isize,
+    u8, u16, u32, u64, u128, usize,
+    #[cfg(is_nightly)]
+    #[cfg_attr(docsrs, doc(cfg(is_nightly)))]
     f16,
-    /// [`f32`] primitive.
-    f32,
-    /// [`f64`] primitive.
-    f64,
-    /// [`f128`] primitive (nightly-only).
+    f32, f64,
+    #[cfg(is_nightly)]
+    #[cfg_attr(docsrs, doc(cfg(is_nightly)))]
     f128,
-    /// [`bool`] primitive.
-    bool,
-    /// [`char`] primitive.
-    char,
-    /// [`str`] primitive.
-    str,
+    bool, char, str,
 }
 
 impl From<Primitive> for DataType {

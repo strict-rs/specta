@@ -9,9 +9,59 @@
 )]
 
 mod derive;
+#[cfg(feature = "internal_fn_reflection")]
+mod function;
 
 use quote::quote;
 use syn::{Error, LitStr, Type, parse_macro_input};
+
+/// Makes a Rust function available to `specta::function::fn_datatype!`.
+///
+/// Enable `function` and `derive` on `specta` and apply `#[specta::specta]` to a free function. Give arguments names so the generated binding has a label for each one. A receiver such as `&self` or a wildcard argument such as `_: u32` causes a compile error.
+///
+/// By default, Specta uses the Rust function and argument names. `rename_all` changes the case of both. An explicit `rename` overrides the function name alone.
+///
+/// Options on other attributes, such as `#[command(rename_all = "camelCase")]`, belong to the framework that handles them. To change Specta's names, set the options on `#[specta::specta]` itself. Specta reports whether the Rust declaration is an `async fn` regardless of how a framework schedules it.
+///
+/// For example, `#[specta::specta(rename = "load", rename_all = "camelCase")]` on `fn load_user(user_id: u32)` exports `load` with an argument named `userId`. Look up the signature with `fn_datatype!(load_user)`.
+///
+/// Place this attribute above `#[wasm_bindgen]` so Specta sees the original function before the binding generator replaces its signature.
+#[cfg(feature = "internal_fn_reflection")]
+#[proc_macro_attribute]
+pub fn specta(
+    attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    let function = parse_macro_input!(item as syn::ItemFn);
+    function::expand(function, attr.into())
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Resolve one annotated function by its Rust path. See `specta::function::fn_datatype!`.
+#[cfg(feature = "internal_fn_reflection")]
+#[proc_macro]
+pub fn fn_datatype(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    if input.is_empty() {
+        return quote!(compile_error!(
+            "fn_datatype must be provided a function path as an argument"
+        ))
+        .into();
+    }
+    let path = parse_macro_input!(input as syn::Path);
+    function::single(path)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Resolve annotated functions in order. See `specta::function::collect_functions!`.
+#[cfg(feature = "internal_fn_reflection")]
+#[proc_macro]
+pub fn collect_functions(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    function::collect(input.into())
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
 
 /// Implements `specta::Type` for a given struct or enum.
 ///
@@ -251,6 +301,27 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 #[proc_macro_derive(Type, attributes(specta))]
 pub fn derive_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     derive::expand(input)
+}
+
+/// Pair each selected field with a positional type parameter for `specta_util::selection!`.
+///
+/// The caller controls the field labels. Using a label such as `__S` as a type parameter would shadow the serializer's type parameter. Send each label and its distinct parameter back to the caller so serialization and reflection use the same pairing.
+#[proc_macro]
+pub fn selection_fields(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let parse = |input: syn::parse::ParseStream<'_>| {
+        let callback = input.parse::<syn::Path>()?;
+        input.parse::<syn::Token![,]>()?;
+        let name = input.parse::<syn::Ident>()?;
+        input.parse::<syn::Token![,]>()?;
+        let fields =
+            syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated(input)?;
+        let pairs = fields.iter().enumerate().map(|(index, field)| {
+            let parameter = quote::format_ident!("__Field{index}");
+            quote!(#field: #parameter)
+        });
+        Ok(quote!(#callback!(@record #name [#(#pairs),*]);))
+    };
+    parse_macro_input!(input with parse).into()
 }
 
 /// Parses a string literal into a Rust type token stream.

@@ -100,6 +100,7 @@ Core Features
 - `std` - Enable support for the Rust standard library. Enabled by default.
 - `derive` - Derive macros
 - `collect` - Support for collecting up a global type map
+- `function` - Reflect function signatures. Enable `derive` as well for `#[specta::specta]`.
 
 Compatibility
 

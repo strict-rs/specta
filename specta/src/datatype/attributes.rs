@@ -144,6 +144,29 @@ impl Attributes {
             .is_some()
     }
 
+    /// Removes the specified keys, leaving all other metadata intact. Missing and repeated keys are harmless.
+    ///
+    /// A formatter can remove the attributes it has consumed while leaving another exporter's attributes available. Use [`Self::remove`] if you need to know whether a particular key was present. Removal can change iteration order.
+    ///
+    /// ```rust
+    /// use specta::datatype::Attributes;
+    ///
+    /// let mut source = Attributes::default();
+    /// source.insert("format:rename", "displayName");
+    /// source.insert("ui:order", 3_u32);
+    /// let mut projected = source.clone();
+    /// projected.remove_all(["format:rename", "format:skip"]);
+    ///
+    /// assert!(!projected.contains_key("format:rename"));
+    /// assert_eq!(projected.get_as::<u32>("ui:order"), Some(&3));
+    /// assert!(source.contains_key("format:rename"));
+    /// ```
+    pub fn remove_all<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
+        for key in keys {
+            self.remove(key);
+        }
+    }
+
     /// Returns `true` if an attribute entry is present for `key`.
     pub fn contains_key(&self, key: &str) -> bool {
         self.find(key).is_some()

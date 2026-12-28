@@ -29,14 +29,14 @@ export type ZodCoverage<T = string> = {
 	 */
 	"quote\"slash\\line\nseparator": string,
 	generic: T,
-	optional?: boolean | null,
+	optional?: boolean | null | undefined,
 	tuple: [number, string],
 	list: (number | null)[],
 	map: { [key in string]: number },
 };
 export function ZodCoverageSchema(): z.ZodType<ZodCoverage>;
 export function ZodCoverageSchema<T extends z.ZodType>(T: T): z.ZodType<ZodCoverage<z.output<T>>>;
-export function ZodCoverageSchema(T: z.ZodType = z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))): z.ZodType<any> {
+export function ZodCoverageSchema(T: z.ZodType = z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))): z.ZodType<ZodCoverage<z.output<typeof T>>> {
 	return z.object({
 	"quote\"slash\\line\nseparator": z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 	generic: T,
@@ -87,7 +87,7 @@ export type ZodGenericDefaults<T = string, U = T> = {
 export function ZodGenericDefaultsSchema(): z.ZodType<ZodGenericDefaults>;
 export function ZodGenericDefaultsSchema<T extends z.ZodType>(T: T): z.ZodType<ZodGenericDefaults<z.output<T>>>;
 export function ZodGenericDefaultsSchema<T extends z.ZodType, U extends z.ZodType>(T: T, U: U): z.ZodType<ZodGenericDefaults<z.output<T>, z.output<U>>>;
-export function ZodGenericDefaultsSchema(T: z.ZodType = z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)), U: z.ZodType = T): z.ZodType<any> {
+export function ZodGenericDefaultsSchema(T: z.ZodType = z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)), U: z.ZodType = T): z.ZodType<ZodGenericDefaults<z.output<typeof T>, z.output<typeof U>>> {
 	return z.object({
 	first: T,
 	second: U,
@@ -107,7 +107,7 @@ export const ZodOptionalFlattenSchema: z.ZodType<ZodOptionalFlatten> = z.union([
 }).and(z.lazy(() => ZodFlattenInnerSchema)), z.object({
 	id: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 }).and(z.object({
-	inner: z.never().optional(),
+	inner: z.never().exactOptional(),
 }))]);
 
 export type ZodWireTypes = {

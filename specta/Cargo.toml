@@ -1,17 +1,18 @@
 [package]
 name = "specta"
-rust-version.workspace = true
+publish = ["cargo-strict"]
 description = "Easily export your Rust types to other languages"
 version = "2.0.0-rc.29"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
-license = "MIT"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 include = ["/src", "/build.rs", "/README.md"]
-repository = "https://github.com/specta-rs/specta"
+repository.workspace = true
 documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
+readme = "README.md"
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -21,11 +22,6 @@ all-features = true
 [features]
 default = ["std"]
 
-# TODO(v3): Remove this. A no-op kept only so Tauri v2 manifests that enable
-# `function` keep resolving; it is intentionally left out of the documented
-# feature list in `src/docs.md`.
-function = []
-
 #! Core Features
 ## Enable support for the Rust standard library. Enabled by default.
 std = []
@@ -34,7 +30,9 @@ std = []
 derive = ["dep:specta-macros"]
 
 ## Support for collecting up a global type map
-collect = ["dep:small_ctor", "derive", "specta-macros/DO_NOT_USE_collect"]
+collect = ["dep:small_ctor", "dep:parking_lot", "derive", "specta-macros/DO_NOT_USE_collect"]
+## Reflect function signatures. Enable `derive` as well for `#[specta::specta]`.
+function = ["specta-macros/internal_fn_reflection"]
 
 #! Compatibility
 ## Support for [serde-json](https://github.com/serde-rs/json) 1.x
@@ -112,45 +110,43 @@ geojson1 = ["dep:geojson", "serde_json1", "std"]
 workspace = true
 
 [dependencies]
-specta-macros = { version = "=2.0.0-rc.29", optional = true, path = "../specta-macros" }
+specta-macros = { workspace = true, optional = true }
 
-small_ctor = { version = "0.1.2", optional = true }
+small_ctor = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
 
 # TODO: To be deprecated
-serde_json = { version = "1", optional = true, default-features = false, features = ["std"] }
-serde_yaml = { version = "0.9", optional = true, default-features = false, features = [] }
-toml = { version = "1.2", optional = true, default-features = false, features = ["serde"] }
-ulid = { version = "3", optional = true, default-features = false, features = [] }
-uuid = { version = "1", optional = true, default-features = false, features = [
-] } # TODO: Downgraded for Bevy (argh)
-chrono = { version = "0.4", optional = true, default-features = false, features = ["clock"] }
-time = { version = "0.3", optional = true, default-features = false, features = [] }
-bigdecimal = { version = "0.4", optional = true, default-features = false, features = [] }
-rust_decimal = { version = "1", optional = true, default-features = false, features = [] }
-indexmap = { version = "2", optional = true, default-features = false, features = [
-  "std",
-] } # TODO: Don't require `std`
-ordered-float = { version = ">=3, <6", optional = true, default-features = false }
-heapless = { version = "0.9", optional = true, default-features = false, features = [] }
-semver = { version = "1", optional = true, default-features = false, features = [] }
-smol_str = { version = "0.3", optional = true, default-features = false, features = [] }
-arrayvec = { version = ">=0.6, <0.8", optional = true, default-features = false, features = [] }
+serde_json = { workspace = true, optional = true, features = ["std"] }
+serde_yaml = { workspace = true, optional = true }
+toml = { workspace = true, optional = true, features = ["serde"] }
+ulid = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true, features = ["clock"] }
+time = { workspace = true, optional = true }
+bigdecimal = { workspace = true, optional = true }
+rust_decimal = { workspace = true, optional = true }
+indexmap = { workspace = true, optional = true, features = ["std"] } # TODO: Don't require `std`
+ordered-float = { workspace = true, optional = true }
+heapless = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
+smol_str = { workspace = true, optional = true }
+arrayvec = { workspace = true, optional = true }
 smallvec1 = { workspace = true, optional = true }
 smallvec = { workspace = true, optional = true }
-ipnetwork = { version = "0.21", optional = true, default-features = false, features = [] }
-mac_address = { version = "1", optional = true, default-features = false, features = [] }
-bit-vec = { version = "0.10", optional = true, default-features = false, features = [] }
-bson = { version = "3", optional = true, default-features = false, features = ["compat-3-0-0"] }
-bytes = { version = "1", optional = true, default-features = false, features = [] }
-uhlc = { version = "0.9", optional = true, default-features = false, features = [] }
-bytesize = { version = "2", optional = true, default-features = false, features = [] }
-glam = { version = "0.34", optional = true, default-features = false, features = ["std", "all-types"] }
-tokio = { version = "1", optional = true, default-features = false, features = ["sync"] }
-url = { version = "2", optional = true, default-features = false }
-either = { version = "1", optional = true, default-features = false }
-error-stack = { version = "0.8", optional = true, default-features = false }
-bevy_ecs = { version = "0.20", optional = true, default-features = false, features = ["std"] }
-bevy_input = { version = "0.20", optional = true, default-features = false, features = [
+ipnetwork = { workspace = true, optional = true }
+mac_address = { workspace = true, optional = true }
+bit-vec = { workspace = true, optional = true }
+bson = { workspace = true, optional = true, features = ["compat-3-0-0"] }
+bytes = { workspace = true, optional = true }
+uhlc = { workspace = true, optional = true }
+bytesize = { workspace = true, optional = true }
+glam = { workspace = true, optional = true, features = ["std", "all-types"] }
+tokio = { workspace = true, optional = true, features = ["sync"] }
+url = { workspace = true, optional = true }
+either = { workspace = true, optional = true }
+error-stack = { workspace = true, optional = true }
+bevy_ecs = { workspace = true, optional = true, features = ["std"] }
+bevy_input = { workspace = true, optional = true, features = [
   "std",
   "bevy_reflect",
   "keyboard",
@@ -159,13 +155,13 @@ bevy_input = { version = "0.20", optional = true, default-features = false, feat
   "gestures",
   "gamepad",
 ] }
-jiff = { version = "1.1", optional = true, default-features = false }
-camino = { version = "1", optional = true, default-features = false }
-geojson = { version = "1.0", optional = true, default-features = false }
+jiff = { workspace = true, optional = true }
+camino = { workspace = true, optional = true }
+geojson = { workspace = true, optional = true }
 
 [build-dependencies]
-rustc_version = "0.4.1"
+rustc_version.workspace = true
 
 [dev-dependencies]
-specta-serde = { path = "../specta-serde" }
-specta-typescript = { path = "../specta-typescript" }
+specta_serde.workspace = true
+specta_typescript.workspace = true

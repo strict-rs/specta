@@ -919,6 +919,46 @@ fn append_typedef_body(
     Ok(())
 }
 
+/// Re-export a root type from a schema exporter's `$s$` namespace without creating a runtime import for a type-only declaration.
+///
+/// For a declaration such as `Page<T = string>`, the alias reads `export type Page<T = string> = $s$.Page<T>;`. Only the declaration side repeats the default. Pass the formatted registry so references in defaults resolve in the same namespace as the original declaration.
+///
+/// Emit the schema value separately. The type alias disappears when TypeScript strips types, while the runtime value still needs an export.
+pub fn namespace_type_alias(types: &Types, ndt: &NamedDataType) -> Result<String, Error> {
+    let mut alias = format!("export type {}", ndt.name);
+    write_generic_parameters(
+        &mut alias,
+        &Exporter::default().layout(Layout::Namespaces),
+        types,
+        Location::named(ndt),
+        &ndt.generics,
+    )?;
+    alias.push_str(" = $s$.");
+    alias.push_str(&ndt.name);
+    if !ndt.generics.is_empty() {
+        alias.push('<');
+        for (index, generic) in ndt.generics.iter().enumerate() {
+            if index != 0 {
+                alias.push_str(", ");
+            }
+            alias.push_str(&generic.name);
+        }
+        alias.push('>');
+    }
+    alias.push_str(";\n");
+    Ok(alias)
+}
+
+/// JSON object keys use the string representation of a generic key, including boolean and numeric literals.
+///
+/// Use this reference in the key position of a companion TypeScript map. For example, a key parameter specialized to `true | false` becomes `"true" | "false"`. A value of the same generic type stays a boolean. The runtime schema still needs its own key validator.
+pub fn serialized_generic_key(generic: &Generic) -> Reference {
+    let name = generic.name();
+    crate::define(format!(
+        "{name} extends string | number | boolean ? `${{{name}}}` : string"
+    ))
+}
+
 fn write_generic_parameters(
     s: &mut String,
     exporter: &Exporter,

@@ -490,9 +490,11 @@ fn semantic_intersection_deduplicates_identical_runtime_transforms() {
 
 #[test]
 fn semantic_lossless_numbers_snapshot_export_and_transforms() {
-    let semantic = Configuration::empty()
-        .enable_lossless_bigints()
-        .enable_lossless_floats();
+    let semantic = const {
+        Configuration::empty()
+            .enable_lossless_bigints()
+            .enable_lossless_floats()
+    };
 
     let mut types = Types::default();
     let dt = NumberPayload::definition(&mut types);

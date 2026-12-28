@@ -6,71 +6,141 @@ pub struct Error {
     kind: ErrorKind,
 }
 
+/// The structured reason a Serde wire projection could not be constructed.
+///
+/// Inspect [`Error::kind`] to decide how to handle a failure. For example, [`IncompatibleRename`](Self::IncompatibleRename) retains the two directional names. [`UnsupportedSerdeCustomCodec`](Self::UnsupportedSerdeCustomCodec) identifies the attribute that needs a wire-type override.
 #[derive(Debug)]
-enum ErrorKind {
+pub enum ErrorKind {
+    /// A field or variant cannot be skipped in the selected representation.
     InvalidUsageOfSkip {
+        /// Complete source path.
         path: String,
+        /// The violated representation rule.
         reason: Cow<'static, str>,
     },
+    /// An internally tagged enum has an incompatible payload.
     InvalidInternallyTaggedEnum {
+        /// Complete source path.
         path: String,
+        /// Rejected variant.
         variant: String,
+        /// The violated representation rule.
         reason: Cow<'static, str>,
     },
+    /// Enum container attributes do not define a supported representation.
     InvalidEnumRepresentation {
+        /// The violated representation rule.
         reason: Cow<'static, str>,
     },
+    /// An externally tagged variant has no surviving payload.
     InvalidExternalTaggedVariant {
+        /// Rejected variant.
         variant: String,
     },
+    /// An adjacently tagged variant has no surviving payload.
     InvalidAdjacentTaggedVariant {
+        /// Rejected variant.
         variant: String,
     },
+    /// An internally tagged variant has an incompatible payload.
     InvalidInternallyTaggedVariant {
+        /// Rejected variant.
         variant: String,
+        /// The violated representation rule.
         reason: Cow<'static, str>,
     },
+    /// The two wire directions require different names.
     IncompatibleRename {
+        /// The kind of declaration being renamed.
         context: Cow<'static, str>,
+        /// Original declaration name.
         name: String,
+        /// Name used during serialization.
         serialize: Option<String>,
+        /// Name accepted during deserialization.
         deserialize: Option<String>,
     },
+    /// A field or variant is skipped in only one wire direction.
     IncompatibleSkip {
+        /// The kind of declaration being skipped.
         context: Cow<'static, str>,
+        /// Original declaration name.
         name: String,
+        /// Whether serialization skips this declaration.
         skip_serializing: bool,
+        /// Whether deserialization skips this declaration.
         skip_deserializing: bool,
     },
+    /// The two wire directions require different conversion types.
     IncompatibleConversion {
+        /// The kind of declaration being converted.
         context: Cow<'static, str>,
+        /// Original declaration name.
         name: String,
+        /// Serialization conversion type.
         serialize: Option<String>,
+        /// Deserialization conversion type.
         deserialize: Option<String>,
     },
+    /// Conversion attributes violate a construction rule.
     InvalidConversionUsage {
+        /// Complete source path.
         path: String,
+        /// The violated conversion rule.
         reason: Cow<'static, str>,
     },
+    /// A custom codec has no declared wire-type override.
     UnsupportedSerdeCustomCodec {
+        /// Complete source path.
         path: String,
+        /// Codec attribute requiring an override.
         attribute: Cow<'static, str>,
     },
+    /// A flattened field has an unsupported wire shape.
     InvalidFlattenTarget {
+        /// Complete source path.
         path: String,
+        /// The violated flattening rule.
         reason: Cow<'static, str>,
     },
+    /// A directional type was used with an incompatible projection mode.
     InvalidPhasedTypeUsage {
+        /// Complete source path.
         path: String,
+        /// The violated projection rule.
         reason: Cow<'static, str>,
     },
+    /// A rename rule is not supported.
     InvalidRenameRule {
+        /// Attribute containing the rule.
         attribute: Cow<'static, str>,
+        /// Rejected rule value.
         value: String,
+    },
+    /// Flattening this closed field set requires a merged object projection.
+    ///
+    /// A record with `deny_unknown_fields` needs an ordinary field to carry the outer policy and a finite set of flattened keys. A record with only flattened fields or a flattened map with arbitrary keys cannot meet both conditions. The fields below still include the original flattened entries.
+    UnsupportedStrictFlatten {
+        /// Complete field metadata whose rejection policy must be preserved.
+        fields: specta::datatype::NamedFields,
     },
 }
 
 impl Error {
+    /// Retain the source fields of a closed object whose flattened shape cannot be represented.
+    pub(crate) const fn unsupported_strict_flatten(fields: specta::datatype::NamedFields) -> Self {
+        Self {
+            kind: ErrorKind::UnsupportedStrictFlatten { fields },
+        }
+    }
+    #[must_use]
+    /// Borrow the complete structured projection failure.
+    ///
+    /// Match the returned [`ErrorKind`] by reference to inspect its paths, names, or fields while keeping the error available to return to the caller. See [the projection example](crate#inspecting-a-projection).
+    pub const fn kind(&self) -> &ErrorKind {
+        &self.kind
+    }
+
     pub(crate) fn invalid_usage_of_skip(
         path: impl Into<String>,
         reason: impl Into<Cow<'static, str>>,
@@ -318,6 +388,10 @@ impl fmt::Display for Error {
             ErrorKind::InvalidRenameRule { attribute, value } => {
                 write!(f, "Invalid serde rename rule for '{attribute}': {value:?}")
             }
+            ErrorKind::UnsupportedStrictFlatten { .. } => write!(
+                f,
+                "Strict flattened fields require a merged object projection"
+            ),
         }
     }
 }

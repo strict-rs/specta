@@ -5,10 +5,7 @@
 //! renders a top-level union must be parenthesised, or the union escapes the
 //! intersection and a required sibling field becomes optional. The same applies
 //! to the payload of a `branded!` type, which is intersected with the brand
-//! marker. These tests pin the emitted text and, where a TypeScript compiler is
-//! available, assert assignability directly.
-
-use std::{path::Path, process::Command};
+//! marker. These tests pin the emitted text and check assignability with `tsc` and `bun check`.
 
 use serde::{Deserialize, Serialize};
 use specta::{
@@ -16,7 +13,8 @@ use specta::{
     datatype::{DataType, Enum, Generic, Primitive, Reference, Variant},
 };
 use specta_typescript::{Branded, Typescript, branded, primitives};
-use tempfile::TempDir;
+
+use super::typescript_check::typecheck;
 
 fn export<T: Type>() -> String {
     Typescript::default()
@@ -288,63 +286,9 @@ fn same_tag_key_nested_internal_enum_has_no_wire_contract() {
     );
 }
 
-/// Locate a TypeScript compiler, if one is installed.
-///
-/// `SPECTA_TSC` overrides the lookup. Its value is split on whitespace, so it
-/// cannot express arguments containing spaces; point it at a wrapper script if
-/// that is needed. Setting it to an empty value is an error rather than a
-/// silent skip.
-///
-/// Without an override the candidates are tried in order: `tsc`, `bunx tsc`,
-/// then `npx --yes --package typescript tsc`. When none is available the
-/// assignability check is skipped and the exact-string assertions above remain
-/// the authoritative coverage.
-fn typescript_compiler() -> Option<Vec<String>> {
-    if let Ok(command) = std::env::var("SPECTA_TSC") {
-        let parts = command
-            .split_whitespace()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        assert!(
-            !parts.is_empty(),
-            "SPECTA_TSC is set but does not resolve to a command"
-        );
-        return Some(parts);
-    }
-
-    [
-        vec!["tsc".to_string()],
-        vec!["bunx".to_string(), "tsc".to_string()],
-        vec![
-            "npx".to_string(),
-            "--yes".to_string(),
-            "--package".to_string(),
-            "typescript".to_string(),
-            "tsc".to_string(),
-        ],
-    ]
-    .into_iter()
-    .find(|candidate| {
-        Command::new(&candidate[0])
-            .args(&candidate[1..])
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    })
-}
-
-/// Negative assignability: the shapes `tsc` used to accept must now be
-/// rejected, and the shapes Serde accepts must still typecheck.
+/// Both checkers must reject invalid assignments and accept the shapes Serde accepts.
 #[test]
 fn generated_typescript_passes_strict_typecheck() {
-    let Some(mut compiler) = typescript_compiler() else {
-        eprintln!(
-            "skipping TypeScript assignability check: no `tsc` on PATH \
-             (set SPECTA_TSC to override)"
-        );
-        return;
-    };
-
     let types = Types::default()
         .register::<FlattenedOuter>()
         .register::<NewtypeOuter>()
@@ -416,36 +360,5 @@ void aliasB;
 void missingOther;
 "#;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
-    std::fs::create_dir_all(&root).unwrap();
-    let temp = TempDir::new_in(root).unwrap();
-    let file = temp.path().join("precedence.ts");
-    std::fs::write(&file, format!("{generated}\n{assertions}")).unwrap();
-
-    let program = compiler.remove(0);
-    eprintln!("typechecking generated TypeScript with {program}");
-    let output = Command::new(&program)
-        .args(&compiler)
-        .args([
-            "--strict",
-            "--noEmit",
-            "--skipLibCheck",
-            "--target",
-            "es2022",
-            "--module",
-            "esnext",
-            "--moduleResolution",
-            "bundler",
-            file.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run {program:?}: {error}"));
-
-    assert!(
-        output.status.success(),
-        "generated TypeScript failed to typecheck:\n{}\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-        std::fs::read_to_string(&file).unwrap(),
-    );
+    typecheck("precedence.ts", &format!("{generated}\n{assertions}"));
 }

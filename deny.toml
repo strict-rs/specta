@@ -19,4 +19,8 @@ confidence-threshold = 0.9
 allow-git = []
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-registry = [
+    "https://github.com/rust-lang/crates.io-index",
+    "https://cargo-strict.snoogans.dev/api/v1/crates/",
+    "https://cargo-upgrade.snoogans.dev/api/v1/crates/",
+]

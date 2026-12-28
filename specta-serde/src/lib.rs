@@ -8,6 +8,37 @@
 //!   deserialize-widening enums, asymmetric conversion attributes, or explicit
 //!   [`Phased`] overrides).
 //!
+//! # Inspecting a projection
+//!
+//! Pass the formatter directly to an exporter when you only need the generated output. To inspect the graph or handle a Serde failure yourself, call [`Format::resolve_types`] or [`PhasesFormat::resolve_types`]. The [`specta::Format`] implementations use the same operations. The direct methods return [`Error`] so you can match [`Error::kind`] without downcasting.
+//!
+//! For example, a service might accept `Request` and send `Response` for the same Rust type. A shared declaration cannot have both names. Inspect the two names in the error, then use the original registry to build separate declarations.
+//!
+//! ```rust
+//! use serde::{Deserialize, Serialize};
+//! use specta::{Type, Types};
+//! use specta_serde::{ErrorKind, Format, PhasesFormat};
+//!
+//! #[derive(Type, Serialize, Deserialize)]
+//! #[serde(rename(serialize = "Response", deserialize = "Request"))]
+//! struct Message {
+//!     body: String,
+//! }
+//!
+//! let types = Types::default().register::<Message>();
+//! let error = Format.resolve_types(&types).unwrap_err();
+//! assert!(matches!(error.kind(), ErrorKind::IncompatibleRename {
+//!     serialize: Some(sent), deserialize: Some(received), ..
+//! } if sent == "Response" && received == "Request"));
+//!
+//! let projected = PhasesFormat.resolve_types(&types)?;
+//! assert!(projected.iter_unsorted().any(|ty| ty.name == "Request"));
+//! assert!(projected.iter_unsorted().any(|ty| ty.name == "Response"));
+//! # Ok::<(), specta_serde::Error>(())
+//! ```
+//!
+//! To follow a reference in one direction, use [`select_phase_datatype`] with the projected registry. Its example follows the same root type through both phases.
+//!
 //! # Field aliases and unknown keys
 //!
 //! A field named `name` with `#[serde(alias = "display")]` accepts either spelling on input. Supplying both counts as a duplicate field, even if the values agree. If the field also has `#[serde(default)]`, the input may omit both keys.
@@ -149,7 +180,7 @@ use parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs};
 use phased::PhasedTy;
 use repr::EnumRepr;
 
-pub use error::Error;
+pub use error::{Error, ErrorKind};
 pub use keys::{DeserializeKey, DeserializeKeys, OpenReason, ValueKind, deserialize_keys};
 pub use phased::{Phased, phased};
 
@@ -161,6 +192,32 @@ pub enum Phase {
     /// The shape used when Rust deserializes data from the wire.
     Deserialize,
 }
+
+// Both entry points must validate the same graph. Keep the concrete Serde error until an exporter requests the format-independent trait's error type.
+macro_rules! impl_format {
+    ($formatter:ty) => {
+        impl specta::Format for $formatter {
+            fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+                self.resolve_types(types).map_err(Into::into)
+            }
+
+            fn map_types_formats_declarations(&self) -> bool {
+                true
+            }
+
+            fn map_type<'a>(
+                &'a self,
+                types: &'a Types,
+                dt: &'a DataType,
+            ) -> Result<Cow<'a, DataType>, FormatError> {
+                self.resolve_type(types, dt).map_err(Into::into)
+            }
+        }
+    };
+}
+
+impl_format!(Format);
+impl_format!(PhasesFormat);
 
 /// Applies serde-aware rewrites to a single shared type graph.
 ///
@@ -185,8 +242,15 @@ pub enum Phase {
 /// unified.
 pub struct Format;
 
-impl specta::Format for Format {
-    fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+impl Format {
+    /// Validate the declarations and build a graph shared by serialization and deserialization.
+    ///
+    /// Pass the returned graph to [`Self::resolve_type`] when rendering individual nodes. The input stays unchanged, including when one declaration fails validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] if the attributes are invalid or the two directions require incompatible declarations. For directional differences, see [the projection example](crate#inspecting-a-projection) and [`PhasesFormat`].
+    pub fn resolve_types(&self, types: &Types) -> Result<Cow<'_, Types>, Error> {
         validate::validate_for_mode(types, validate::ApplyMode::Unified)?;
 
         let mut out = types.clone();
@@ -221,28 +285,26 @@ impl specta::Format for Format {
         });
 
         if let Some(err) = rewrite_err {
-            return Err(Box::new(err));
+            return Err(err);
         }
 
         specialise_optional_flattened_references(&mut out);
         Ok(Cow::Owned(out))
     }
 
-    fn map_types_formats_declarations(&self) -> bool {
-        true
-    }
-
+    /// Apply unified Serde rules to a single node using the registry returned by [`Self::resolve_types`]. That registry supplies the validated definitions for named references.
+    ///
     /// A container or a plain reference is returned as it is: this formatter
     /// has nothing of its own to change there (see [the crate
     /// docs](crate#formatting-a-single-datatype)), and
     /// the caller descends into an unchanged result. A single-datatype caller
     /// that does not descend gets the node back unchanged and must walk it
     /// itself, exactly as it must when the result happens to equal its input.
-    fn map_type<'a>(
+    pub fn resolve_type<'a>(
         &'a self,
         types: &'a Types,
         dt: &'a DataType,
-    ) -> Result<Cow<'a, DataType>, FormatError> {
+    ) -> Result<Cow<'a, DataType>, Error> {
         if unchanged_by_map_type(dt, types) || types.is_declaration_body(dt) {
             return Ok(Cow::Borrowed(dt));
         }
@@ -294,8 +356,17 @@ impl specta::Format for Format {
 /// docs](crate#formatting-a-single-datatype)).
 pub struct PhasesFormat;
 
-impl specta::Format for PhasesFormat {
-    fn map_types(&'_ self, types: &Types) -> Result<Cow<'_, Types>, FormatError> {
+impl PhasesFormat {
+    /// Build both wire directions in a single registry, leaving `types` unchanged.
+    ///
+    /// A declaration that differs by direction gets two definitions. A parent that refers to it may also need to split, even when the parent has no Serde attributes. Shared definitions retain their original references.
+    ///
+    /// Use [`select_phase_datatype`] to follow a root into the desired direction. Use [`Self::resolve_type`] to format an individual node for inline output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] when either direction has an invalid representation. A split can express different field names, but it cannot supply a missing wire type for a custom codec.
+    pub fn resolve_types(&self, types: &Types) -> Result<Cow<'_, Types>, Error> {
         validate::validate_for_mode(types, validate::ApplyMode::Phases)?;
 
         // A declaration does not carry its identity, so pair each one with the
@@ -451,10 +522,10 @@ impl specta::Format for PhasesFormat {
         // tagged variant refuses to merge a payload that is already a phase
         // wrapper — so nothing repeats once the handles exist.
         for generated_types_for_phase in generated.values_mut() {
-            let remap = |mode, ty: &mut Option<DataType>| {
+            let remap = |phase, ty: &mut Option<DataType>| {
                 if let Some(ty) = ty.as_mut() {
                     SplitReferenceRemap {
-                        mode,
+                        phase,
                         original_types: types,
                         registered: &registered,
                     }
@@ -463,11 +534,11 @@ impl specta::Format for PhasesFormat {
                 }
             };
             remap(
-                PhaseRewrite::Serialize,
+                Phase::Serialize,
                 &mut generated_types_for_phase.serialize.ty,
             );
             remap(
-                PhaseRewrite::Deserialize,
+                Phase::Deserialize,
                 &mut generated_types_for_phase.deserialize.ty,
             );
         }
@@ -570,21 +641,19 @@ impl specta::Format for PhasesFormat {
         Ok(Cow::Owned(out))
     }
 
-    fn map_types_formats_declarations(&self) -> bool {
-        true
-    }
-
+    /// Format an inline node against the registry returned by [`Self::resolve_types`]. Inline rewrites use the serialization shape. To select a request type for deserialization, use [`select_phase_datatype`] with [`Phase::Deserialize`].
+    ///
     /// A container or a plain reference is returned as it is: this formatter
     /// has nothing of its own to change there (see [the crate
     /// docs](crate#formatting-a-single-datatype)), and
     /// the caller descends into an unchanged result. A single-datatype caller
     /// that does not descend gets the node back unchanged and must walk it
     /// itself, exactly as it must when the result happens to equal its input.
-    fn map_type<'a>(
+    pub fn resolve_type<'a>(
         &'a self,
         types: &'a Types,
         dt: &'a DataType,
-    ) -> Result<Cow<'a, DataType>, FormatError> {
+    ) -> Result<Cow<'a, DataType>, Error> {
         // A primitive, container or plain reference is unchanged, and the
         // caller descends into it. Answering that first keeps the body index
         // below out of the walk's hot path, which visits far more of those
@@ -860,25 +929,20 @@ fn select_phase_datatype_inner(ty: &mut DataType, types: &Types, phase: Phase) {
             let Some(referenced_ndt) = types.get(reference) else {
                 return;
             };
-            for (_, dt) in named_reference_generics_mut(reference) {
-                select_phase_datatype_inner(dt, types, phase);
-            }
-
             if let Some(mut selected) = referenced_ndt
                 .ty
                 .as_ref()
                 .and_then(|ty| select_split_wrapper_variant(ty, phase))
             {
+                // Project the arguments on the selected copy, leaving the original recursion trace intact.
                 instantiate_phase_selection(&mut selected, named_reference_generics(reference));
                 select_phase_datatype_inner(&mut selected, types, phase);
                 *ty = selected;
-                return;
+            } else {
+                for (_, dt) in named_reference_generics_mut(reference) {
+                    select_phase_datatype_inner(dt, types, phase);
+                }
             }
-
-            let generics = named_reference_generics(reference).to_vec();
-            *reference = select_split_type_variant(referenced_ndt, phase)
-                .unwrap_or_else(|| reference.clone())
-                .with_generics(generics);
         }
         DataType::Reference(Reference::Opaque(_))
         | DataType::Generic(_)
@@ -951,37 +1015,6 @@ fn select_split_wrapper_variant(ty: &DataType, phase: Phase) -> Option<DataType>
     field.ty.clone()
 }
 
-fn select_split_type_variant(ndt: &NamedDataType, phase: Phase) -> Option<NamedReference> {
-    let Some(DataType::Enum(wrapper)) = &ndt.ty else {
-        return None;
-    };
-
-    if !is_phase_wrapper(wrapper) || wrapper.variants.len() != 2 {
-        return None;
-    }
-
-    let variant_name = match phase {
-        Phase::Serialize => "Serialize",
-        Phase::Deserialize => "Deserialize",
-    };
-
-    let (_, variant) = wrapper
-        .variants
-        .iter()
-        .find(|(name, _)| name == variant_name)?;
-    let Fields::Unnamed(fields) = &variant.fields else {
-        return None;
-    };
-    let [field] = &fields.fields[..] else {
-        return None;
-    };
-    let Some(DataType::Reference(Reference::Named(reference))) = field.ty.as_ref() else {
-        return None;
-    };
-
-    Some(reference.clone())
-}
-
 /// Applies a use-site generic environment to a selected phase projection.
 ///
 /// Generated wrappers store symbolic `Generic` arguments because their
@@ -1013,7 +1046,8 @@ fn named_reference_generics(
 ) -> &[(specta::datatype::Generic, DataType)] {
     match &reference.inner {
         NamedReferenceType::Reference { generics, .. } => generics,
-        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],
+        NamedReferenceType::Recursive(cycle) => cycle.generics(),
+        NamedReferenceType::Inline { .. } => &[],
     }
 }
 
@@ -1037,6 +1071,26 @@ struct SplitGeneratedTypes {
 struct SplitHandles {
     serialize: NamedReference,
     deserialize: NamedReference,
+}
+
+impl SplitHandles {
+    /// Redirect one use of a split declaration without losing its type arguments.
+    ///
+    /// For `Tree<Leaf>`, the choice of `Tree` and the choice of `Leaf` are separate. The caller still has to walk the arguments after choosing the direction for `Tree`. A recursive reference stores those arguments on the cycle, so copy them before walking them. An inline generic stores its substitutions only in its body and must keep that body.
+    fn retarget(&self, reference: &mut NamedReference, declaration: &NamedDataType, phase: Phase) {
+        let generics = match &mut reference.inner {
+            NamedReferenceType::Reference { generics, .. } => std::mem::take(generics),
+            NamedReferenceType::Recursive(cycle) => cycle.generics().to_vec(),
+            // Only the inline body retains the instantiation of a generic declaration.
+            NamedReferenceType::Inline { .. } if !declaration.generics.is_empty() => return,
+            NamedReferenceType::Inline { .. } => Vec::new(),
+        };
+        let target = match phase {
+            Phase::Serialize => &self.serialize,
+            Phase::Deserialize => &self.deserialize,
+        };
+        *reference = target.with_generics(generics);
+    }
 }
 
 /// Identity of the declaration `reference` points at.
@@ -1088,7 +1142,7 @@ fn rewrite_datatype_for_phase(
 /// Walking for that alone skips the attribute parsing and container rewriting
 /// a second pass over the same bodies would repeat.
 struct SplitReferenceRemap<'a> {
-    mode: PhaseRewrite,
+    phase: Phase,
     original_types: &'a Types,
     registered: &'a HashMap<NamedReference, SplitHandles>,
 }
@@ -1116,29 +1170,15 @@ impl SplitReferenceRemap<'_> {
                     self.datatype(dt);
                 }
 
-                if self.original_types.get(reference).is_none() {
+                let Some(declaration) = self.original_types.get(reference) else {
                     return;
+                };
+                if let Some(handles) = self.registered.get(&declaration_key(reference)) {
+                    handles.retarget(reference, declaration, self.phase);
                 }
                 for (_, dt) in named_reference_generics_mut(reference) {
                     self.datatype(dt);
                 }
-
-                let Some(SplitHandles {
-                    serialize,
-                    deserialize,
-                }) = self.registered.get(&declaration_key(reference))
-                else {
-                    return;
-                };
-
-                let generics = named_reference_generics(reference).to_vec();
-                *reference = match self.mode {
-                    PhaseRewrite::Unified => {
-                        unreachable!("unified mode should not reference split types")
-                    }
-                    PhaseRewrite::Serialize => serialize.with_generics(generics),
-                    PhaseRewrite::Deserialize => deserialize.with_generics(generics),
-                };
             }
             DataType::Reference(Reference::Opaque(_))
             | DataType::Generic(_)
@@ -1428,10 +1468,25 @@ fn rewrite_datatype_for_phase_inner(
                 )?;
             }
 
-            if original_types.get(reference).is_none() {
+            let Some(declaration) = original_types.get(reference) else {
                 return Ok(());
+            };
+            // Before the two directional declarations are registered, the reference still resolves to its original target. Its arguments can need their own rewrites in either pass.
+            if !registered.is_empty()
+                && let Some(handles) = registered.get(&declaration_key(reference))
+            {
+                let phase = match mode {
+                    PhaseRewrite::Serialize => Phase::Serialize,
+                    PhaseRewrite::Deserialize => Phase::Deserialize,
+                    PhaseRewrite::Unified => {
+                        return Err(Error::invalid_phased_type_usage(
+                            declaration.name.to_string(),
+                            "a shared declaration cannot reference a split type",
+                        ));
+                    }
+                };
+                handles.retarget(reference, declaration, phase);
             }
-            let key = declaration_key(reference);
             for (_, dt) in named_reference_generics_mut(reference) {
                 rewrite_datatype_for_phase_inner(
                     dt,
@@ -1442,25 +1497,6 @@ fn rewrite_datatype_for_phase_inner(
                     expanding_flattened,
                 )?;
             }
-
-            // Before registration no generated twin exists yet, so the
-            // reference keeps resolving to the referenced declaration.
-            let Some(SplitHandles {
-                serialize,
-                deserialize,
-            }) = registered.get(&key)
-            else {
-                return Ok(());
-            };
-
-            let generics = named_reference_generics(reference).to_vec();
-            *reference = match mode {
-                PhaseRewrite::Unified => {
-                    unreachable!("unified mode should not reference split types")
-                }
-                PhaseRewrite::Serialize => serialize.with_generics(generics),
-                PhaseRewrite::Deserialize => deserialize.with_generics(generics),
-            };
         }
         DataType::Reference(Reference::Opaque(_))
         | DataType::Generic(_)
@@ -1501,13 +1537,13 @@ fn lower_flattened_struct_inner(
     let mut surrounding_keys = FlattenedKeys::default();
     let mut flattened_key_counts = HashMap::<String, usize>::new();
     for (name, field) in &named.fields {
-        if field.ty.is_none() {
+        let Some(ty) = &field.ty else {
             continue;
-        }
+        };
         if field_is_flattened(field) {
             let mut keys = FlattenedKeys::default();
             collect_flattened_keys(
-                field.ty.as_ref().expect("checked above"),
+                ty,
                 mode,
                 original_types,
                 &mut FlattenedAliasVisits::default(),
@@ -1520,6 +1556,17 @@ fn lower_flattened_struct_inner(
         } else {
             surrounding_keys.exact.insert(name.to_string());
         }
+    }
+    // Keep the original fields for the error before moving them into the intersection. A record made entirely of flattened fields has no base to carry the policy. An open map has no finite set of keys to check against it.
+    if strct
+        .attributes
+        .contains_key("serde:container:deny_unknown_fields")
+        && !strct
+            .attributes
+            .contains_key("specta_serde:flattened_payload")
+        && (surrounding_keys.exact.is_empty() || surrounding_keys.any)
+    {
+        return Err(Error::unsupported_strict_flatten(named.clone()));
     }
     surrounding_keys.exact.extend(
         flattened_key_counts
@@ -1569,10 +1616,7 @@ fn lower_flattened_struct_inner(
         }
     }
 
-    let mut base = match base.build() {
-        DataType::Struct(base) => base,
-        _ => unreachable!("Struct::named always builds a struct"),
-    };
+    let mut base = base.build_struct();
     if matches!(&base.fields, Fields::Named(named) if !named.fields.is_empty()) {
         base.attributes = strct.attributes.clone();
         let mut flattened_keys = FlattenedKeys::default();
@@ -3212,10 +3256,7 @@ fn lower_field_aliases_for_phase_with_relaxed_names(
         ));
     }
 
-    let base = match base.build() {
-        DataType::Struct(base) => base,
-        _ => unreachable!("Struct::named always builds a struct"),
-    };
+    let base = base.build_struct();
 
     if matches!(&base.fields, Fields::Named(named) if !named.fields.is_empty()) {
         parts.insert(0, DataType::Struct(base));
@@ -3452,7 +3493,7 @@ fn alias_field_union(
             Cow::Borrowed(""),
             clone_variant_with_unnamed_fields(
                 &empty_variant,
-                vec![Field::new(named_fields_datatype(fields))],
+                vec![Field::new(named_struct(fields).into())],
             ),
         ));
     }
@@ -3672,14 +3713,12 @@ fn rewrite_field_for_phase(
         // dropped. Strip them for the same reason as `skip_serializing_if`
         // above: unified-mode validation now rejects one-sided renames/skips,
         // and it must keep accepting the already-split shapes.
-        for key in [
+        field.attributes.remove_all([
             "serde:field:rename_serialize",
             "serde:field:rename_deserialize",
             "serde:field:skip_serializing",
             "serde:field:skip_deserializing",
-        ] {
-            field.attributes.remove(key);
-        }
+        ]);
     }
 
     if let Some(ty) = field.ty.as_ref()
@@ -3713,14 +3752,14 @@ fn normalize_container_attrs_for_phase(
 
     // `rename_all` / `rename_all_fields` have already been applied to the
     // field names by `rewrite_fields_for_phase`.
-    for key in [
+    attrs.remove_all([
         "serde:container:rename_all_serialize",
         "serde:container:rename_all_deserialize",
         "serde:container:rename_all_fields_serialize",
         "serde:container:rename_all_fields_deserialize",
-    ] {
-        attrs.remove(key);
-    }
+        "serde:container:rename_serialize",
+        "serde:container:rename_deserialize",
+    ]);
 
     // The exported name was already fixed from the pre-rewrite attributes
     // (`split_type_name` via `build_from_original`), but keep the container
@@ -3732,8 +3771,6 @@ fn normalize_container_attrs_for_phase(
         PhaseRewrite::Deserialize => parsed.rename_deserialize,
         PhaseRewrite::Unified => unreachable!("handled above"),
     };
-    attrs.remove("serde:container:rename_serialize");
-    attrs.remove("serde:container:rename_deserialize");
     if let Some(rename) = rename {
         attrs.insert("serde:container:rename_serialize", rename.clone());
         attrs.insert("serde:container:rename_deserialize", rename);
@@ -3762,16 +3799,14 @@ fn normalize_enum_attrs_for_phase(e: &mut Enum, mode: PhaseRewrite) -> Result<()
         // applied to the variant's field names by `rewrite_fields_for_phase`,
         // and variants skipped in this phase were already dropped by
         // `filter_enum_variants_for_phase`.
-        for key in [
+        variant.attributes.remove_all([
             "serde:variant:rename_serialize",
             "serde:variant:rename_deserialize",
             "serde:variant:rename_all_serialize",
             "serde:variant:rename_all_deserialize",
             "serde:variant:skip_serializing",
             "serde:variant:skip_deserializing",
-        ] {
-            variant.attributes.remove(key);
-        }
+        ]);
     }
 
     Ok(())
@@ -4785,9 +4820,10 @@ fn transform_internal_variant(
                     }
                 }
 
-                let mut mandatory = Vec::with_capacity(mandatory_parts.len() + 2);
-                mandatory.push(named_fields_datatype(fields));
-                if !leftover.is_empty() {
+                let tag_fields = named_struct(fields);
+                let leftover = if leftover.is_empty() {
+                    None
+                } else {
                     let mut flattened_keys = FlattenedKeys::default();
                     for ty in mandatory_parts.iter().chain(&optional_parts) {
                         collect_flattened_keys(
@@ -4798,20 +4834,16 @@ fn transform_internal_variant(
                             &mut flattened_keys,
                         );
                     }
-                    if let Some(DataType::Struct(tag_fields)) = mandatory.first() {
-                        collect_field_keys(
-                            &tag_fields.fields,
-                            None,
-                            mode,
-                            original_types,
-                            &mut FlattenedAliasVisits::default(),
-                            &mut flattened_keys,
-                        );
-                    }
-                    let DataType::Struct(mut leftover) = named_fields_datatype(leftover) else {
-                        unreachable!("named_fields_datatype always builds a struct")
-                    };
-                    mandatory.push(
+                    collect_field_keys(
+                        &tag_fields.fields,
+                        None,
+                        mode,
+                        original_types,
+                        &mut FlattenedAliasVisits::default(),
+                        &mut flattened_keys,
+                    );
+                    let mut leftover = named_struct(leftover);
+                    Some(
                         lower_field_aliases_for_phase_with_relaxed_names(
                             &mut leftover.fields,
                             mode,
@@ -4819,8 +4851,11 @@ fn transform_internal_variant(
                             matches!(mode, PhaseRewrite::Unified).then_some(&flattened_keys),
                         )?
                         .unwrap_or(DataType::Struct(leftover)),
-                    );
-                }
+                    )
+                };
+                let mut mandatory = Vec::with_capacity(mandatory_parts.len() + 2);
+                mandatory.push(DataType::Struct(tag_fields));
+                mandatory.extend(leftover);
                 mandatory.extend(mandatory_parts);
                 return Ok(clone_variant_with_unnamed_fields(
                     variant,
@@ -4910,7 +4945,7 @@ fn transform_internal_variant(
                 return Ok(clone_variant_with_unnamed_fields(
                     variant,
                     vec![Field::new(DataType::Intersection(vec![
-                        named_fields_datatype(fields),
+                        named_struct(fields).into(),
                         payload_ty,
                     ]))],
                 ));
@@ -5178,28 +5213,15 @@ fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
 /// grown that way reserves room for at least four fields. The lowering builds
 /// many one- and two-field structs, so taking the vector as it is avoids paying
 /// for that slack on each.
-fn named_fields_datatype(fields: Vec<(Cow<'static, str>, Field)>) -> DataType {
-    let mut dt = Struct::named().build();
-    if let DataType::Struct(strct) = &mut dt
-        && let Fields::Named(named) = &mut strct.fields
-    {
+fn named_struct(fields: Vec<(Cow<'static, str>, Field)>) -> Struct {
+    let mut strct = Struct::named().build_struct();
+    if let Fields::Named(named) = &mut strct.fields {
         named.fields = fields;
     }
-    dt
+    strct
 }
 
-/// A tuple struct with exactly `fields`; see [`named_fields_datatype`].
-fn unnamed_fields_datatype(fields: Vec<Field>) -> DataType {
-    let mut dt = Struct::unnamed().build();
-    if let DataType::Struct(strct) = &mut dt
-        && let Fields::Unnamed(unnamed) = &mut strct.fields
-    {
-        unnamed.fields = fields;
-    }
-    dt
-}
-
-/// A struct variant with exactly `fields`; see [`named_fields_datatype`].
+/// A struct variant with exactly `fields`. See [`named_struct`].
 fn named_variant(fields: Vec<(Cow<'static, str>, Field)>) -> Variant {
     let mut variant = Variant::named().build();
     if let Fields::Named(named) = &mut variant.fields {
@@ -5208,7 +5230,7 @@ fn named_variant(fields: Vec<(Cow<'static, str>, Field)>) -> Variant {
     variant
 }
 
-/// A tuple variant with exactly `fields`; see [`named_fields_datatype`].
+/// A tuple variant with exactly `fields`. See [`named_struct`].
 fn unnamed_variant(fields: Vec<Field>) -> Variant {
     let mut variant = Variant::unnamed().build();
     if let Fields::Unnamed(unnamed) = &mut variant.fields {
@@ -5363,7 +5385,7 @@ fn empty_array_datatype() -> DataType {
 fn variant_payload_field(variant: &Variant) -> Option<Field> {
     match &variant.fields {
         Fields::Unit => Some(Field::new(DataType::Tuple(Tuple::new(vec![])))),
-        Fields::Named(named) => Some(Field::new(named_fields_datatype(named.fields.clone()))),
+        Fields::Named(named) => Some(Field::new(named_struct(named.fields.clone()).into())),
         Fields::Unnamed(unnamed) => {
             let original_unnamed_len = unnamed.fields.len();
 
@@ -5387,13 +5409,12 @@ fn variant_payload_field(variant: &Variant) -> Option<Field> {
                 // renders as a sequence (`[number?]`) rather than
                 // collapsing to a bare newtype.
                 _ if non_skipped.iter().any(|field| field.optional) => {
-                    let mut built = unnamed_fields_datatype(unnamed.fields.clone());
-                    if let DataType::Struct(strct) = &mut built {
-                        strct
-                            .attributes
-                            .insert("specta_serde:preserved_arity_payload", true);
-                    }
-                    Some(Field::new(built))
+                    let mut payload = Struct::unnamed().build_struct();
+                    payload.fields = Fields::Unnamed(unnamed.clone());
+                    payload
+                        .attributes
+                        .insert("specta_serde:preserved_arity_payload", true);
+                    Some(Field::new(payload.into()))
                 }
                 _ => Some(Field::new(DataType::Tuple(Tuple::new(
                     non_skipped
@@ -5695,7 +5716,7 @@ fn internal_tag_payload_compatibility(
                     let replacement = variant_payload.replacement.or_else(|| {
                         variant_payload
                             .is_effectively_empty
-                            .then(|| named_fields_datatype(Vec::new()))
+                            .then(|| Struct::named().build())
                     });
                     if let Some(replacement) = replacement {
                         *rewritten_variant = clone_variant_with_unnamed_fields(
@@ -6121,7 +6142,7 @@ fn contextualize_rewritten_external_units(
         if matches!(ty, DataType::Tuple(tuple) if tuple.elements.is_empty()) {
             *variant = clone_variant_with_unnamed_fields(
                 variant,
-                vec![Field::new(named_fields_datatype(Vec::new()))],
+                vec![Field::new(Struct::named().build())],
             );
             variant.attributes = Default::default();
             changed = true;
@@ -6139,7 +6160,7 @@ fn contextualize_rewritten_external_units(
             if compatibility.is_effectively_empty {
                 *variant = clone_variant_with_unnamed_fields(
                     variant,
-                    vec![Field::new(named_fields_datatype(Vec::new()))],
+                    vec![Field::new(Struct::named().build())],
                 );
                 changed = true;
             } else if let Some(replacement) = compatibility.replacement {
@@ -6287,7 +6308,7 @@ fn external_enum_tagged_payload_datatype(
 
         if variant_attrs.as_ref().is_some_and(|attrs| attrs.untagged) {
             let payload = match &variant.fields {
-                Fields::Unit => named_fields_datatype(Vec::new()),
+                Fields::Unit => Struct::named().build(),
                 _ => {
                     let payload = variant_payload_field(&variant)
                         .ok_or_else(|| {
@@ -6309,7 +6330,7 @@ fn external_enum_tagged_payload_datatype(
                     };
 
                     if compatibility.is_effectively_empty {
-                        named_fields_datatype(Vec::new())
+                        Struct::named().build()
                     } else {
                         compatibility.replacement.unwrap_or(payload)
                     }

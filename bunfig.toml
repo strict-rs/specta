@@ -1,0 +1,599 @@
+# The typecheck packages inherit lint and formatting from this file. Keep their working-directory settings in sync with tests/bunfig.toml.
+
+logLevel = "warn"
+telemetry = false
+
+[test]
+# Coverage and JUnit reports are relative to the directory running Bun.
+coverageSkipTestFiles = false
+coverageReporter = ["text", "lcov"]
+coverageDir = "./coverage"
+coverageThreshold = { lines = 0.8, functions = 0.8 }
+coverageIgnoreSourcemaps = false
+# Run each test file three times to expose order and timing dependencies.
+rerunEach = 3
+# The Zod project checks serde-aliases.test.ts with `bun check`. Its declared inputs have no runtime values.
+pathIgnorePatterns = ["target/**", "test-target/**", "tests/.temp/**", "**/generated/**", "**/serde-aliases.test.ts"]
+
+[test.reporter]
+dots = true
+junit = "./coverage/junit.xml"
+
+[install]
+saveTextLockfile = true
+
+[run]
+bun = true
+shell = "bun"
+# Exit when the parent process exits, and on exit kill every process this one
+# started. `bun test` reads this section too. Bun passes the setting to every
+# Bun process it starts, test workers included.
+noOrphans = true
+
+[lint]
+# Run the typescript-eslint rules that need type information.
+typeAware = true
+# Use the nearest tsconfig.json so each exporter resolves its own dependencies.
+typeCheck = true
+# `bun/no-restricted-text` limits which rules a comment can disable on the following line.
+inlineConfig = true
+# A comment that turns a rule off is an error when the rule reports nothing on that line.
+reportUnusedDisableDirectives = "error"
+# A warning fails the run, as `-D warnings` does for Clippy.
+denyWarnings = true
+# Generated bindings selected for linting use the export style override below.
+ignorePatterns = [
+  "dist/",
+  "coverage/",
+  "target/",
+  "test-target/",
+  "node_modules/",
+  "tests/.temp/",
+  "specta-elm/.temp/",
+  "specta-rescript/examples/generated/lib/",
+  "tests/kotlin-typecheck/build/",
+  "tests/kotlin-typecheck/lib/",
+]
+
+# Apply all six lint categories to JavaScript and TypeScript.
+[lint.categories]
+correctness = "error"
+suspicious = "error"
+pedantic = "error"
+perf = "error"
+style = "error"
+nursery = "error"
+
+# Every rule that is on is an error. A base ESLint rule also sets the `@typescript-eslint/` rule that extends it.
+# The Clippy references below describe comparable Rust checks.
+[lint.rules]
+# The `recommended` set of ESLint.
+"constructor-super" = "error"
+"for-direction" = "error"
+"getter-return" = "error"
+"no-async-promise-executor" = "error"
+"no-case-declarations" = "error"
+"no-class-assign" = "error"
+"no-compare-neg-zero" = "error"
+"no-cond-assign" = "error"
+"no-const-assign" = "error"
+"no-constant-binary-expression" = ["error", { allowLiteralToggle = false }]
+"no-constant-condition" = "error"
+"no-control-regex" = "error"
+"no-debugger" = "error"
+"no-delete-var" = "error"
+"no-dupe-args" = "error"
+"no-dupe-class-members" = "error"
+"no-dupe-else-if" = "error"
+"no-dupe-keys" = "error"
+"no-duplicate-case" = "error"
+"no-empty" = "error"
+"no-empty-character-class" = "error"
+"no-empty-pattern" = ["error", { allowObjectPatternsAsParameters = false }]
+"no-empty-static-block" = "error"
+"no-ex-assign" = "error"
+"no-extra-boolean-cast" = "error"
+"no-fallthrough" = ["error", { commentPattern = "(?i:falls?\\s?through)" }]
+"no-func-assign" = "error"
+"no-global-assign" = "error"
+"no-import-assign" = "error"
+"no-invalid-regexp" = "error"
+# `clippy::non_ascii_literal` covers a string too.
+"no-irregular-whitespace" = [
+  "error",
+  { skipComments = false, skipJSXText = false, skipRegExps = false, skipStrings = false, skipTemplates = false },
+]
+# `clippy::lossy_float_literal`.
+"no-loss-of-precision" = ["error", { ignoreDecimals = false }]
+"no-misleading-character-class" = "error"
+"no-new-native-nonconstructor" = "error"
+"no-nonoctal-decimal-escape" = "error"
+"no-obj-calls" = "error"
+"no-octal" = "error"
+"no-prototype-builtins" = "error"
+"no-redeclare" = "error"
+"no-regex-spaces" = "error"
+"no-self-assign" = "error"
+"no-setter-return" = "error"
+"no-shadow-restricted-names" = "error"
+"no-sparse-arrays" = "error"
+"no-this-before-super" = "error"
+"no-unassigned-vars" = "error"
+"no-undef" = "error"
+"no-unexpected-multiline" = "error"
+"no-unreachable" = "error"
+"no-unsafe-finally" = "error"
+"no-unsafe-negation" = "error"
+"no-unsafe-optional-chaining" = "error"
+"no-unused-labels" = "error"
+"no-unused-private-class-members" = "error"
+# A name that starts with `_` may be unused, as in Rust. `clippy::used_underscore_binding` reports such a name that is used.
+"no-unused-vars" = ["error", { ignoreRestSiblings = false, reportUsedIgnorePattern = true }]
+"no-useless-assignment" = "error"
+"no-useless-backreference" = "error"
+"no-useless-catch" = "error"
+"no-useless-escape" = "error"
+"no-with" = "error"
+# `clippy::map_err_ignore`.
+"preserve-caught-error" = ["error", { requireCatchParameter = true }]
+"require-yield" = "error"
+"use-isnan" = "error"
+"valid-typeof" = "error"
+
+# The `strict-type-checked` set of typescript-eslint. It turns on four ESLint rules.
+"no-var" = "error"
+"prefer-const" = "error"
+"prefer-rest-params" = "error"
+"prefer-spread" = "error"
+"@typescript-eslint/await-thenable" = "error"
+# Only the negative compiler fixtures listed below may use documented `@ts-expect-error` directives.
+"@typescript-eslint/ban-ts-comment" = [
+  "error",
+  { ts-expect-error = true, ts-ignore = true, ts-nocheck = true, ts-check = false, minimumDescriptionLength = 10 },
+]
+"@typescript-eslint/no-array-constructor" = "error"
+"@typescript-eslint/no-array-delete" = "error"
+"@typescript-eslint/no-base-to-string" = "error"
+"@typescript-eslint/no-confusing-void-expression" = "error"
+"@typescript-eslint/no-deprecated" = "error"
+"@typescript-eslint/no-duplicate-enum-values" = "error"
+"@typescript-eslint/no-duplicate-type-constituents" = "error"
+"@typescript-eslint/no-dynamic-delete" = "error"
+"@typescript-eslint/no-empty-object-type" = "error"
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/no-extra-non-null-assertion" = "error"
+"@typescript-eslint/no-extraneous-class" = "error"
+# `clippy::let_underscore_future`. `void` does not mark a promise as handled.
+"@typescript-eslint/no-floating-promises" = ["error", { ignoreVoid = false }]
+"@typescript-eslint/no-for-in-array" = "error"
+"@typescript-eslint/no-generated-empty-object-type" = "error"
+"@typescript-eslint/no-implied-eval" = "error"
+"@typescript-eslint/no-invalid-void-type" = "error"
+"@typescript-eslint/no-meaningless-void-operator" = "error"
+"@typescript-eslint/no-misused-new" = "error"
+"@typescript-eslint/no-misused-promises" = [
+  "error",
+  { checksVoidReturn = { arguments = true, attributes = true, inheritedMethods = true, properties = true, returns = true, variables = true } },
+]
+"@typescript-eslint/no-misused-spread" = "error"
+"@typescript-eslint/no-mixed-enums" = "error"
+"@typescript-eslint/no-namespace" = ["error", { allowDeclarations = false }]
+"@typescript-eslint/no-non-null-asserted-nullish-coalescing" = "error"
+"@typescript-eslint/no-non-null-asserted-optional-chain" = "error"
+"@typescript-eslint/no-non-null-assertion" = "error"
+"@typescript-eslint/no-redundant-type-constituents" = "error"
+"@typescript-eslint/no-require-imports" = "error"
+"@typescript-eslint/no-this-alias" = "error"
+"@typescript-eslint/no-unnecessary-boolean-literal-compare" = "error"
+"@typescript-eslint/no-unnecessary-condition" = "error"
+"@typescript-eslint/no-unnecessary-template-expression" = "error"
+"@typescript-eslint/no-unnecessary-type-arguments" = "error"
+"@typescript-eslint/no-unnecessary-type-assertion" = "error"
+"@typescript-eslint/no-unnecessary-type-constraint" = "error"
+"@typescript-eslint/no-unnecessary-type-conversion" = "error"
+"@typescript-eslint/no-unnecessary-type-parameters" = "error"
+"@typescript-eslint/no-unsafe-argument" = "error"
+"@typescript-eslint/no-unsafe-assignment" = "error"
+"@typescript-eslint/no-unsafe-call" = "error"
+"@typescript-eslint/no-unsafe-declaration-merging" = "error"
+"@typescript-eslint/no-unsafe-enum-assignment" = "error"
+"@typescript-eslint/no-unsafe-enum-comparison" = "error"
+"@typescript-eslint/no-unsafe-function-type" = "error"
+"@typescript-eslint/no-unsafe-member-access" = "error"
+"@typescript-eslint/no-unsafe-return" = "error"
+"@typescript-eslint/no-unsafe-unary-minus" = "error"
+# `unused_results` and `unused_must_use`.
+"@typescript-eslint/no-unused-expressions" = ["error", { allowShortCircuit = false, allowTernary = false }]
+"@typescript-eslint/no-useless-constructor" = "error"
+"@typescript-eslint/no-useless-default-assignment" = "error"
+"@typescript-eslint/no-wrapper-object-types" = "error"
+"@typescript-eslint/only-throw-error" = "error"
+"@typescript-eslint/prefer-as-const" = "error"
+"@typescript-eslint/prefer-literal-enum-member" = "error"
+"@typescript-eslint/prefer-namespace-keyword" = "error"
+"@typescript-eslint/prefer-promise-reject-errors" = "error"
+"@typescript-eslint/prefer-reduce-type-parameter" = "error"
+"@typescript-eslint/prefer-return-this-type" = "error"
+"@typescript-eslint/related-getter-setter-pairs" = "error"
+"@typescript-eslint/require-await" = "error"
+"@typescript-eslint/restrict-plus-operands" = [
+  "error",
+  { allowAny = false, allowBoolean = false, allowNullish = false, allowNumberAndString = false, allowRegExp = false },
+]
+"@typescript-eslint/restrict-template-expressions" = [
+  "error",
+  { allowAny = false, allowBoolean = false, allowNever = false, allowNullish = false, allowNumber = false, allowRegExp = false },
+]
+"@typescript-eslint/return-await" = ["error", "error-handling-correctness-only"]
+"@typescript-eslint/triple-slash-reference" = "error"
+"@typescript-eslint/unbound-method" = "error"
+"@typescript-eslint/unified-signatures" = "error"
+"@typescript-eslint/use-unknown-in-catch-callback-variable" = "error"
+
+# The limit on the cyclomatic complexity of a function.
+"complexity" = ["error", { max = 100 }]
+
+# Additional rules with Clippy equivalents.
+# `clippy::unused_self`, which skips the methods of a trait implementation.
+"class-methods-use-this" = ["error", { ignoreOverrideMethods = true, ignoreClassesWithImplements = "public-fields" }]
+# `disallowed-names`.
+"id-denylist" = [
+  "error",
+  "foo",
+  "bar",
+  "baz",
+  "tmp",
+  "temp",
+  "data",
+  "val",
+  "thing",
+  "stuff",
+  "date",
+  "todo",
+  "fixme",
+  "xxx",
+  "test",
+  "qux",
+  "info",
+  "value",
+  "item",
+  "price",
+  "amount",
+]
+# `clippy::min_ident_chars` and `allowed-idents-below-min-chars`.
+"id-length" = ["error", { min = 2, exceptions = ["x", "y", "z", "i", "j", "n", "f"] }]
+# `non_ascii_idents` and `clippy::disallowed_script_idents`.
+"id-match" = ["error", "^[$_A-Za-z][$_0-9A-Za-z]*$", { properties = true, classFields = true }]
+# `excessive-nesting-threshold`.
+"max-depth" = ["error", { max = 4 }]
+# `too-many-lines-threshold`. Clippy skips comments and blank lines.
+"max-lines-per-function" = ["error", { max = 90, skipBlankLines = true, skipComments = true }]
+# `too-many-arguments-threshold`.
+"max-params" = ["error", { max = 7 }]
+# `clippy::print_stdout`, `clippy::print_stderr`, and `clippy::dbg_macro`.
+"no-console" = "error"
+# `clippy::redundant_else`.
+"no-else-return" = "error"
+# `clippy::collapsible_else_if`.
+"no-lonely-if" = "error"
+# `clippy::if_not_else`.
+"no-negated-condition" = "error"
+# `unused_results`, for an object that is created and dropped.
+"no-new" = "error"
+# `clippy::panic` for a promise and `std::process::abort` in `disallowed-methods`.
+"no-restricted-properties" = [
+  "error",
+  { object = "Promise", property = "reject", message = "Resolve to a typed failure. A rejected promise is not application control flow." },
+  { object = "process", property = "abort", message = "Set `process.exitCode` and return from the entry point." },
+]
+# `clippy::panic`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::unreachable`, `clippy::todo`, and `clippy::unimplemented`.
+"no-restricted-syntax" = [
+  "error",
+  { selector = "ThrowStatement", message = "Return a typed failure. A `throw` is not application control flow." },
+]
+# `clippy::eq_op`.
+"no-self-compare" = "error"
+# `clippy::shadow_reuse`, `clippy::shadow_same`, and `clippy::shadow_unrelated`.
+"no-shadow" = ["error", { hoist = "all" }]
+# `clippy::literal_string_with_formatting_args`.
+"no-template-curly-in-string" = "error"
+# `clippy::while_immutable_condition`.
+"no-unmodified-loop-condition" = "error"
+# `clippy::needless_bool`.
+"no-unneeded-ternary" = "error"
+# `clippy::never_loop`.
+"no-unreachable-loop" = "error"
+# `clippy::needless_return`.
+"no-useless-return" = "error"
+# `let_underscore` and `clippy::let_underscore_must_use`.
+"no-void" = "error"
+# `clippy::todo`.
+"no-warning-comments" = "error"
+# `clippy::redundant_field_names`.
+"object-shorthand" = "error"
+# `clippy::assign_op_pattern`.
+"operator-assignment" = "error"
+# `clippy::string_add` and `clippy::uninlined_format_args`.
+"prefer-template" = "error"
+# `clippy::as_conversions` and the `clippy::cast_*` lints. `as const` stays allowed.
+"@typescript-eslint/consistent-type-assertions" = ["error", { assertionStyle = "never" }]
+# `nonstandard_style`.
+"@typescript-eslint/naming-convention" = "error"
+# `clippy::redundant_type_annotations`.
+"@typescript-eslint/no-inferrable-types" = "error"
+"bun/no-redundant-catch-type" = "error"
+# `clippy::self_assignment`.
+"@typescript-eslint/no-unnecessary-parameter-property-assignment" = "error"
+# `unused_qualifications`.
+"@typescript-eslint/no-unnecessary-qualifier" = "error"
+# `clippy::filter_next`.
+"@typescript-eslint/prefer-find" = "error"
+# `clippy::needless_range_loop`.
+"@typescript-eslint/prefer-for-of" = "error"
+# `clippy::search_is_some`.
+"@typescript-eslint/prefer-includes" = "error"
+"unicorn/prefer-array-some" = "error"
+# `clippy::manual_unwrap_or`.
+"@typescript-eslint/prefer-nullish-coalescing" = "error"
+# `clippy::question_mark`.
+"@typescript-eslint/prefer-optional-chain" = "error"
+# `unused_mut`.
+"@typescript-eslint/prefer-readonly" = "error"
+# `clippy::chars_next_cmp` and `clippy::chars_last_cmp`.
+"@typescript-eslint/prefer-string-starts-ends-with" = "error"
+# `clippy::wildcard_enum_match_arm` and `clippy::match_wildcard_for_single_variants`. A `switch` on a value that is not a union needs a `default`, as a `match` on an integer needs a `_` arm.
+"@typescript-eslint/switch-exhaustiveness-check" = [
+  "error",
+  { allowDefaultCaseForExhaustiveSwitch = false, considerDefaultExhaustiveForUnions = false, requireDefaultForNonUnion = true },
+]
+# `clippy::arithmetic_side_effects` and `unconditional_panic`, for a call that throws on its argument.
+"bun/no-negative-repeat-count" = "error"
+"oxc/number-arg-out-of-range" = "error"
+# The first pattern mirrors `clippy::non_ascii_literal`.
+# The second pattern is the list of rules that a comment can turn off. It holds one rule: `@typescript-eslint/consistent-type-definitions`, for a type that code outside this repository accepts only as a type alias. Such a comment names that rule, applies to the next line, and gives the reason after ` -- `. The pattern reports every other comment that turns a rule off, turns one back on, sets a rule, or declares globals.
+"bun/no-restricted-text" = [
+  "error",
+  { patterns = [
+    { pattern = "[^\\x00-\\x7F]", message = "Write a character outside ASCII as an escape.", in = [
+      "strings",
+      "templates",
+      "jsxText",
+      "regularExpressions",
+    ] },
+    { pattern = 'oxlint-(?:disable|enable)|eslint-enable|eslint-disable(?!-next-line @typescript-eslint/consistent-type-definitions -- \S)|(?:^|/\*)\s*(?:eslint\s|eslint-env\b|globals?\s)', message = "A comment can turn off only a rule that bunfig.toml approves, for the next line, with the reason after ' -- '.", in = ["comments"] },
+  ] },
+]
+# `clippy::ignore_without_reason`.
+"bun:test/no-disabled-tests" = "error"
+# `clippy::should_panic_without_expect`.
+"bun:test/require-to-throw-message" = "error"
+# `clippy::wildcard_imports` and `clippy::enum_glob_use`.
+"import/no-namespace" = "error"
+# `clippy::exit` and `std::process::exit` in `disallowed-methods`.
+"n/no-process-exit" = "error"
+# `clippy::approx_constant`.
+"oxc/approx-constant" = "error"
+# `clippy::needless_bitwise_bool`.
+"oxc/bad-bitwise-operator" = "error"
+# `clippy::min_max`.
+"oxc/bad-min-max-func" = "error"
+# `clippy::branches_sharing_code`.
+"oxc/branches-sharing-code" = "error"
+# `clippy::impossible_comparisons` and `clippy::redundant_comparisons`.
+"oxc/const-comparisons" = "error"
+# `clippy::double_comparisons`.
+"oxc/double-comparisons" = "error"
+# `clippy::erasing_op`.
+"oxc/erasing-op" = "error"
+# `clippy::misrefactored_assign_op`.
+"oxc/misrefactored-assign-op" = "error"
+# `clippy::only_used_in_recursion`.
+"oxc/only-used-in-recursion" = "error"
+# `unconditional_recursion`.
+"unicorn/no-accessor-recursion" = "error"
+# `clippy::needless_for_each`.
+"unicorn/no-array-for-each" = "error"
+# `clippy::vec_init_then_push`.
+"unicorn/no-immediate-mutation" = "error"
+# `clippy::collapsible_if`.
+"unicorn/no-lonely-if" = "error"
+# `clippy::needless_collect`.
+"unicorn/no-useless-iterator-to-array" = "error"
+"unicorn/prefer-set-size" = "error"
+# `clippy::unnecessary_wraps`.
+"unicorn/no-useless-promise-resolve-reject" = "error"
+# `clippy::redundant_clone`.
+"unicorn/no-useless-spread" = "error"
+# `clippy::wildcard_in_or_patterns`.
+"unicorn/no-useless-switch-case" = "error"
+# `clippy::unused_unit`.
+"unicorn/no-useless-undefined" = "error"
+# `clippy::unreadable_literal` and `clippy::large_digit_groups`.
+"unicorn/numeric-separators-style" = "error"
+# `clippy::map_flatten`.
+"unicorn/prefer-array-flat-map" = "error"
+# `clippy::get_last_with_len`.
+"unicorn/prefer-at" = "error"
+"unicorn/prefer-negative-index" = "error"
+# `clippy::redundant_closure_for_method_calls`.
+"unicorn/prefer-native-coercion-functions" = "error"
+# `clippy::useless_let_if_seq`.
+"unicorn/prefer-ternary" = "error"
+
+# Enable JSX accessibility rules individually.
+"jsx-a11y/alt-text" = "error"
+"jsx-a11y/anchor-has-content" = "error"
+"jsx-a11y/anchor-is-valid" = "error"
+"jsx-a11y/aria-activedescendant-has-tabindex" = "error"
+"jsx-a11y/aria-props" = "error"
+"jsx-a11y/aria-proptypes" = "error"
+"jsx-a11y/aria-role" = "error"
+"jsx-a11y/aria-unsupported-elements" = "error"
+"jsx-a11y/autocomplete-valid" = "error"
+"jsx-a11y/click-events-have-key-events" = "error"
+"jsx-a11y/control-has-associated-label" = "error"
+"jsx-a11y/heading-has-content" = "error"
+"jsx-a11y/html-has-lang" = "error"
+"jsx-a11y/iframe-has-title" = "error"
+"jsx-a11y/img-redundant-alt" = "error"
+"jsx-a11y/interactive-supports-focus" = "error"
+# A `<label>` that contains its control passes.
+"jsx-a11y/label-has-associated-control" = "error"
+"jsx-a11y/lang" = "error"
+"jsx-a11y/media-has-caption" = "error"
+"jsx-a11y/mouse-events-have-key-events" = "error"
+"jsx-a11y/no-access-key" = "error"
+"jsx-a11y/no-aria-hidden-on-focusable" = "error"
+"jsx-a11y/no-autofocus" = "error"
+"jsx-a11y/no-distracting-elements" = "error"
+"jsx-a11y/no-interactive-element-to-noninteractive-role" = "error"
+"jsx-a11y/no-noninteractive-element-interactions" = "error"
+"jsx-a11y/no-noninteractive-element-to-interactive-role" = "error"
+"jsx-a11y/no-noninteractive-tabindex" = "error"
+"jsx-a11y/no-redundant-roles" = "error"
+"jsx-a11y/no-static-element-interactions" = "error"
+"jsx-a11y/prefer-tag-over-role" = "error"
+"jsx-a11y/role-has-required-aria-props" = "error"
+"jsx-a11y/role-supports-aria-props" = "error"
+"jsx-a11y/scope" = "error"
+"jsx-a11y/tabindex-no-positive" = "error"
+
+# Each rule below contradicts another rule, the compiler, the formatter, or an interface that code outside the repository defines. It is off, or it has the option that removes the contradiction.
+# `@typescript-eslint/switch-exhaustiveness-check` forbids a redundant `default`. Use `noImplicitReturns` in tsconfig.strict.json to detect missing returns.
+"@typescript-eslint/consistent-return" = "off"
+# `import/group-exports` asks for one named export declaration in a module. This rule forbids every named export.
+"import/no-named-export" = "off"
+# A test file has to import `bun:test`. This rule forbids the modules that a runtime builds in, and it counts `bun:test`, `bun:sqlite`, and `bun` among them.
+"import/no-nodejs-modules" = "off"
+# `import/no-default-export` forbids a default export. This rule asks for one in a module that has a single export.
+"import/prefer-default-export" = "off"
+# `unicorn/no-useless-undefined` forbids `= undefined`, so a variable that starts as `undefined` has no initializer.
+"init-declarations" = "off"
+# `unicorn/prefer-ternary` asks for a conditional expression. This rule forbids every one.
+"no-ternary" = "off"
+# A `map` callback copies an object with `{ ...item, name }` or with `Object.assign({}, item, { name })`. This rule reports the first, and `prefer-object-spread` reports the second.
+"oxc/no-map-spread" = "off"
+# This rule requires parentheses around a nested conditional expression, and `bun fmt` removes them. `no-nested-ternary` forbids the nesting.
+"unicorn/no-nested-ternary" = "off"
+# A Rust `Option` can produce `null` in JSON.
+"unicorn/no-null" = "off"
+# `import/consistent-type-specifier-style` asks for `import type` in a statement of its own. The default reports that statement as a second import of the module.
+"no-duplicate-imports" = ["error", { allowSeparateTypeImports = true }]
+# The default asks for one declaration for all the variables of a scope. A `const` that follows a guard clause depends on it and cannot move above it. Each variable has its own declaration, as a Rust `let` has.
+"one-var" = ["error", "never"]
+
+# The next two rules have an option by choice. Code can satisfy their defaults.
+# Check only the first line of a comment that spans several lines. The default reports a later line that starts with a lowercase word.
+"capitalized-comments" = ["error", "always", { ignoreConsecutiveComments = true }]
+# Require a function declaration for a named function, as Rust has `fn` items. The default requires a function expression that is assigned to a variable.
+"func-style" = ["error", "declaration"]
+
+# The next rule is on by choice, and no category turns it on.
+# An importer chooses the name of a default export, so one export can have a different name in each file. The `export * from` of a package's `src/index.ts` leaves a default export out.
+"import/no-default-export" = "error"
+
+# The next five rules are off by choice. Code can satisfy them, and none of them mirrors a lint of the Rust policy.
+# This rule allows a file to import from 10 modules. The `src/index.ts` of a package re-exports every module of that package, and each one counts.
+"import/max-dependencies" = "off"
+# This rule allows 300 lines in a file. The Rust policy limits the length of a function and not of a file, and `max-lines-per-function` mirrors that limit.
+"max-lines" = "off"
+# This rule allows 10 statements in a function, where `max-lines-per-function` allows 90 lines.
+"max-statements" = "off"
+# `JSON.stringify` and a loop over an object follow the order in which its keys are written, so sorting the keys changes output. `clippy::inconsistent_struct_constructor` asks for the order of the declaration, and this rule asks for the alphabet.
+"sort-keys" = "off"
+# This rule allows three levels of calls inside the arguments of a call. A Zod schema nests one call for each level of its data, and the Rust contracts set those levels through the generator.
+"unicorn/max-nested-calls" = "off"
+
+# `unreachable_pub` has no counterpart: Bun runs `import/no-unused-modules` with `unusedExports` only under an ESLint 8 config.
+# The rule that mirrors `clippy::mixed_case_hex_literals` is off. It wants hexadecimal digits in uppercase, and `bun fmt` writes them in lowercase.
+"unicorn/number-literal-case" = "off"
+
+# JSX treats lowercase tags as HTML elements. Allow capitalized component names.
+[[lint.overrides]]
+files = ["**/*.tsx"]
+
+[lint.overrides.rules]
+"@typescript-eslint/naming-convention" = [
+  "error",
+  { selector = "default", format = ["camelCase"], leadingUnderscore = "allow", trailingUnderscore = "allow" },
+  { selector = "import", format = ["camelCase", "PascalCase"] },
+  { selector = "variable", format = ["camelCase", "UPPER_CASE"], leadingUnderscore = "allow", trailingUnderscore = "allow" },
+  { selector = "function", format = ["camelCase", "PascalCase"], leadingUnderscore = "allow", trailingUnderscore = "allow" },
+  { selector = "typeLike", format = ["PascalCase"] },
+]
+
+# Exporters write each declaration with its own export. Match bindings from both the repository root and individual typecheck projects.
+[[lint.overrides]]
+files = ["**/generated/**/*.ts", "specta-typescript/bindings.ts", "specta-typescript/out/**/*.ts", "bindings.ts", "bindings2.ts"]
+
+[lint.overrides.rules]
+"import/group-exports" = "off"
+"import/exports-last" = "off"
+
+# Each negative case explains what the compiler must reject. An accepted input makes the directive itself an error.
+[[lint.overrides]]
+files = [
+  "tests/typescript-typecheck/verify.ts",
+  "tests/valibot-typecheck/verify.test.ts",
+  "tests/zod-typecheck/serde-aliases.test.ts",
+  "tests/zod-typecheck/verify.test.ts",
+]
+
+[lint.overrides.rules]
+"@typescript-eslint/ban-ts-comment" = [
+  "error",
+  { ts-expect-error = "allow-with-description", ts-ignore = true, ts-nocheck = true, ts-check = false, minimumDescriptionLength = 10 },
+]
+
+[fmt]
+printWidth = 140
+tabWidth = 2
+useTabs = false
+semi = true
+singleQuote = true
+jsxSingleQuote = false
+quoteProps = "as-needed"
+trailingComma = "all"
+bracketSpacing = true
+bracketSameLine = false
+arrowParens = "always"
+objectWrap = "preserve"
+endOfLine = "lf"
+experimentalTernaries = false
+experimentalOperatorPosition = "start"
+# Keep exporter output, downloaded schemas, and build artifacts intact. The ReScript example's package.json and rescript.json are build inputs.
+ignorePatterns = [
+  "dist",
+  "coverage",
+  "target/",
+  "test-target/",
+  "node_modules/",
+  "**/*.gen.ts",
+  "**/generated/**/*.ts",
+  "**/*.res",
+  "bindings.ts",
+  "bindings2.ts",
+  "specta-typescript/out/",
+  "specta-rescript/examples/generated/lib/",
+  "specta-elm/.temp/",
+  "tests/.temp/",
+  "tests/schemas/",
+  "tests/kotlin-typecheck/generated/",
+  "tests/kotlin-typecheck/build/",
+  "tests/kotlin-typecheck/lib/",
+  "specta/src/docs.md",
+  "**/settings.local.json",
+  "**/Cargo.toml",
+  ".cargo/",
+  ".github/",
+  "AGENTS.md",
+  "deny.toml",
+  "rust-toolchain.toml",
+  ".rustfmt.toml",
+  ".taplo.toml",
+]
+
+# `never` joins soft-wrapped prose and prints a table wider than `printWidth` without cell padding
+[[fmt.overrides]]
+files = ["**/*.md"]
+options = { proseWrap = "never" }

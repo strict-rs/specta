@@ -17,13 +17,7 @@ use crate::{
 /// Resolves any named types created by `func` as inline references.
 /// This is emitted when `#[specta(inline)]` is used on a field so the inner fields `Type` implementation knows to inline.
 pub fn inline<R>(types: &mut Types, func: impl FnOnce(&mut Types) -> R) -> R {
-    let prev = mem::replace(&mut types.should_inline, true);
-    let result = panic::catch_unwind(AssertUnwindSafe(|| func(types)));
-    types.should_inline = prev;
-    match result {
-        Ok(result) => result,
-        Err(payload) => panic::resume_unwind(payload),
-    }
+    types.with_inline(true, func)
 }
 
 /// Named datatype with its own export identity.
@@ -354,16 +348,10 @@ impl NamedDataType {
                 types.inline_cycles += 1;
 
                 // For container inline types we wanna passthrough instead of rejecting on the container.
-                if passthrough {
-                    let prev_inline = mem::replace(&mut types.should_inline, false);
-                    let result = panic::catch_unwind(AssertUnwindSafe(|| build_ty(types)));
-                    types.should_inline = prev_inline;
-
-                    match result {
-                        Ok(DataType::Reference(reference)) => return reference,
-                        Ok(_) => {}
-                        Err(payload) => panic::resume_unwind(payload),
-                    }
+                if passthrough
+                    && let DataType::Reference(reference) = types.with_inline(false, build_ty)
+                {
+                    return reference;
                 }
 
                 let mut cycle = types.stack[cycle_start..]
@@ -380,7 +368,7 @@ impl NamedDataType {
                     id,
                     inner: NamedReferenceType::Recursive(RecursiveInlineType::from_cycle(
                         cycle,
-                        instantiation_generics.to_vec(),
+                        instantiation_generics,
                     )),
                 });
             }

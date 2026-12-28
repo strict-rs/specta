@@ -1,6 +1,6 @@
 # Examples
 
-Each example focuses on a different aspect of ReScript code generation. Pre-generated `.res` files live in `generated/` for quick inspection without running Cargo.
+Each example writes its `.res` files to `generated/`. The compiler configuration (`rescript.json`), dependency manifest (`package.json`), and lockfile (`bun.lock`) in that directory are inputs to the example checks. Update the compiler dependency there with Bun.
 
 ## Usage
 
@@ -16,8 +16,8 @@ cargo run -p specta-rescript --example rescript_basic_types
 
 ```bash
 cd examples/generated
-npm install        # installs the rescript compiler
-npm run check      # runs: rescript build
+bun install --frozen-lockfile
+bun run check
 ```
 
 The `lib/` directory produced by `rescript build` is gitignored.

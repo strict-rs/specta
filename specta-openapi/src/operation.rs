@@ -100,7 +100,7 @@ impl Param {
     }
 
     /// Marks the parameter required.
-    pub fn required(mut self) -> Self {
+    pub const fn required(mut self) -> Self {
         self.0.required = true;
         self
     }

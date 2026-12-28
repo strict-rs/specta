@@ -22,10 +22,10 @@ fn validate_map_key_inner(
     visiting: &mut HashSet<Reference>,
 ) -> Result<(), Error> {
     match key_ty {
-        DataType::Primitive(primitive) if primitive_is_valid_key(primitive.clone()) => Ok(()),
+        DataType::Primitive(primitive) if primitive_is_valid_key(*primitive) => Ok(()),
         DataType::Primitive(primitive) => Err(Error::invalid_map_key(
             path,
-            invalid_primitive_reason(primitive.clone()),
+            invalid_primitive_reason(*primitive),
         )),
         DataType::Enum(enm) => {
             let untagged = enm.attributes.contains_key("serde:container:untagged");

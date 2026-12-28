@@ -1,40 +1,45 @@
 //! Primitives provide building blocks for Specta-based libraries.
+//!
+//! These functions render an already formatted graph. Use [`Error::render_error`] to inspect the rejected type or reference. Pass the same [`Zod`] configuration when rendering a declaration and its references so the layout, schema names, and [`TypeAnnotations`] agree.
 
 use std::{borrow::Cow, collections::HashSet, fmt::Write as _};
 
 use specta::{
     Types,
     datatype::{
-        DataType, Enum, Fields, Generic, List, Map, NamedDataType, NamedReference,
-        NamedReferenceType, OpaqueReference, Primitive, Reference, Struct, Tuple,
+        DataType, Enum, Field, Fields, Generic, List, Map, NamedDataType, NamedFields,
+        NamedReference, NamedReferenceType, OpaqueReference, Primitive, Reference, Struct, Tuple,
+        Variant,
     },
 };
 use specta_typescript::{Layout as TypescriptLayout, Typescript};
 
-use crate::{Error, Layout, Zod, map_keys, opaque, reserved_names::RESERVED_TYPE_NAMES};
+use crate::{
+    Error, Layout, RenderError, TypeAnnotations, Zod, map_keys, opaque,
+    reserved_names::RESERVED_TYPE_NAMES,
+};
 
 pub(crate) type TypeRenderStack = Vec<(Cow<'static, str>, Cow<'static, str>)>;
 
-fn named_reference_generics(r: &NamedReference) -> Result<&[(Generic, DataType)], Error> {
+fn named_reference_generics(r: &NamedReference) -> Result<&[(Generic, DataType)], RenderError> {
     match &r.inner {
         NamedReferenceType::Reference { generics, .. } => Ok(generics),
         NamedReferenceType::Inline { .. } => Ok(&[]),
-        NamedReferenceType::Recursive(_) => Err(Error::dangling_named_reference(format!(
-            "recursive inline named reference {r:?}"
-        ))),
+        NamedReferenceType::Recursive(_) => Err(RenderError::dangling_named_reference(r.clone())),
     }
 }
 
-fn named_reference_ty<'a>(types: &'a Types, r: &'a NamedReference) -> Result<&'a DataType, Error> {
+fn named_reference_ty<'a>(
+    types: &'a Types,
+    r: &'a NamedReference,
+) -> Result<&'a DataType, RenderError> {
     match &r.inner {
         NamedReferenceType::Reference { .. } => types
             .get(r)
             .and_then(|ndt| ndt.ty.as_ref())
-            .ok_or_else(|| Error::dangling_named_reference(format!("{r:?}"))),
+            .ok_or_else(|| RenderError::dangling_named_reference(r.clone())),
         NamedReferenceType::Inline { dt, .. } => Ok(dt),
-        NamedReferenceType::Recursive(_) => Err(Error::dangling_named_reference(format!(
-            "recursive inline named reference {r:?}"
-        ))),
+        NamedReferenceType::Recursive(_) => Err(RenderError::dangling_named_reference(r.clone())),
     }
 }
 
@@ -67,7 +72,7 @@ pub(crate) fn export_internal<'a>(
     ndts: impl Iterator<Item = &'a NamedDataType>,
     indent: &str,
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     for (index, ndt) in ndts.enumerate() {
         if index != 0 {
             s.push('\n');
@@ -85,7 +90,7 @@ fn export_single_internal(
     ndt: &NamedDataType,
     indent: &str,
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     let base_name = exported_type_name(exporter, ndt);
     let name_path = if ndt.module_path.is_empty() {
         ndt.name.to_string()
@@ -99,6 +104,7 @@ fn export_single_internal(
         return Ok(());
     };
 
+    validate_declaration(exporter, ndt)?;
     type_render_stack.push((ndt.module_path.clone(), ndt.name.clone()));
 
     let result = (|| {
@@ -131,10 +137,7 @@ fn export_single_internal(
             specta_typescript::with_module_path(&ndt.module_path, render_type_alias)
         } else {
             render_type_alias()
-        }
-        .map_err(|source| {
-            Error::framework("failed to render the inferred TypeScript type", source)
-        })?;
+        }?;
         if exporter.layout == Layout::Files {
             let current_alias = if ndt.module_path.is_empty() {
                 "$root".to_string()
@@ -223,6 +226,10 @@ fn export_single_internal(
                 type_render_stack,
             )?;
             let schema_expr = indent_continuations(&schema_expr, indent);
+            let schema_expr = match exporter.type_annotations {
+                TypeAnnotations::Inferred => schema_expr,
+                TypeAnnotations::Explicit => Cow::Owned(format!("z.lazy(() => {schema_expr})")),
+            };
 
             writeln!(
                 s,
@@ -344,9 +351,15 @@ fn export_single_internal(
                     "{indent}export function {schema_name}{generics}({params}): z.ZodType<{base_name}{type_arguments}>;"
                 )?;
             }
+            let outputs = ndt
+                .generics
+                .iter()
+                .map(|generic| format!("z.output<typeof {}>", generic.name))
+                .collect::<Vec<_>>()
+                .join(", ");
             writeln!(
                 s,
-                "{indent}export function {schema_name}({}): z.ZodType<any> {{\n{indent}\treturn {schema_expr};\n{indent}}}",
+                "{indent}export function {schema_name}({}): z.ZodType<{base_name}<{outputs}>> {{\n{indent}\treturn {schema_expr};\n{indent}}}",
                 fn_params
                     .into_iter()
                     .flatten()
@@ -431,8 +444,10 @@ fn resolved_typescript_map_key_alias(
 fn typescript_alias_datatype(dt: &mut DataType, map_key: bool, types: &Types) {
     match dt {
         DataType::Primitive(_) => {}
-        DataType::Generic(_) if map_key => {
-            *dt = DataType::Reference(specta_typescript::define("string"));
+        DataType::Generic(generic) if map_key => {
+            *dt = DataType::Reference(specta_typescript::primitives::serialized_generic_key(
+                generic,
+            ));
         }
         DataType::Generic(_) => {}
         DataType::List(list) => typescript_alias_datatype(&mut list.ty, map_key, types),
@@ -499,6 +514,12 @@ fn typescript_alias_datatype(dt: &mut DataType, map_key: bool, types: &Types) {
     }
 }
 
+fn alias_exclusion(field: &Field) -> bool {
+    field
+        .attributes
+        .contains_key("specta_serde:alias_exclusion")
+}
+
 fn typescript_alias_fields(fields: &mut Fields, types: &Types) {
     match fields {
         Fields::Unit => {}
@@ -507,11 +528,26 @@ fn typescript_alias_fields(fields: &mut Fields, types: &Types) {
             .iter_mut()
             .filter_map(|field| field.ty.as_mut())
             .for_each(|dt| typescript_alias_datatype(dt, false, types)),
-        Fields::Named(fields) => fields
-            .fields
-            .iter_mut()
-            .filter_map(|(_, field)| field.ty.as_mut())
-            .for_each(|dt| typescript_alias_datatype(dt, false, types)),
+        Fields::Named(fields) => {
+            for (_, field) in &mut fields.fields {
+                let Some(mut dt) = field.ty.take() else {
+                    continue;
+                };
+                typescript_alias_datatype(&mut dt, false, types);
+                // Zod preserves an explicitly supplied undefined on ordinary optional keys.
+                // An excluded alias must be absent even when its value would be undefined.
+                if field.optional && !alias_exclusion(field) {
+                    let mut union = Enum::default();
+                    for ty in [dt, specta_typescript::define("undefined").into()] {
+                        union
+                            .variants
+                            .push(("".into(), Variant::unnamed().field(Field::new(ty)).build()));
+                    }
+                    dt = union.into();
+                }
+                field.ty = Some(dt);
+            }
+        }
     }
 }
 
@@ -889,7 +925,7 @@ pub(crate) fn datatype_with_inline_attr(
     generics: &[(Generic, DataType)],
     inline: bool,
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     datatype(
         s,
         exporter,
@@ -911,7 +947,7 @@ fn datatype(
     generics: &[(Generic, DataType)],
     force_inline_ref: bool,
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     match dt {
         DataType::Primitive(p) => s.push_str(primitive_dt(p, location)?),
         DataType::List(l) => list_dt(s, exporter, types, l, location, generics, type_render_stack)?,
@@ -962,6 +998,11 @@ fn datatype(
             if force_inline_ref {
                 match r {
                     Reference::Named(named) => {
+                        if !matches!(named.inner, NamedReferenceType::Inline { .. })
+                            && let Some(declaration) = types.get(named)
+                        {
+                            validate_declaration(exporter, declaration)?;
+                        }
                         let ty = named_reference_ty(types, named)?;
                         let reference_generics = named_reference_generics(named)?;
                         datatype(
@@ -983,7 +1024,7 @@ fn datatype(
                 reference_dt(s, exporter, types, r, location, generics, type_render_stack)?;
             }
         }
-        DataType::Generic(g) => generic_dt(s, g),
+        DataType::Generic(g) => generic_dt(s, exporter, g, false)?,
         DataType::Intersection(intersection) => {
             if intersection.is_empty() {
                 s.push_str("z.unknown()");
@@ -991,19 +1032,25 @@ fn datatype(
             }
             // Zod strips unknown keys while parsing an object. Check the original input against the combined key set before any member strips its siblings' fields.
             // Each spelling is optional here. The member schemas below enforce required fields and reject duplicate spellings of the same field.
-            let closed_keys = intersection
-                .iter()
-                .any(closes_intersection)
-                .then(|| object_field_keys(dt, types, generics, &mut HashSet::new()))
-                .flatten();
-            if let Some(keys) = closed_keys.as_ref() {
-                let mut keys = keys.iter().collect::<Vec<_>>();
-                keys.sort_unstable();
-                s.push_str("z.strictObject({");
-                for key in keys {
-                    write!(s, "\n\t{}: z.unknown().optional(),", sanitise_key(key))?;
+            let closed = intersection.iter().any(closes_intersection);
+            if closed {
+                let mut keys = std::collections::BTreeSet::new();
+                for part in intersection {
+                    let Some(known) = object_field_keys(part, types, generics, &mut HashSet::new())
+                    else {
+                        return Err(RenderError::UnsupportedStrictIntersection {
+                            path: location,
+                            part: Box::new(part.clone()),
+                        });
+                    };
+                    keys.extend(known);
                 }
-                s.push_str("\n}).pipe(");
+                let mut object = ObjectSchema::default();
+                for key in &keys {
+                    object.insert(key, "z.unknown().optional()", true)?;
+                }
+                s.push_str(&object.render(true));
+                s.push_str(".pipe(");
             }
             let allowed_object_keys = intersection
                 .iter()
@@ -1055,7 +1102,7 @@ fn datatype(
             for _ in 1..parts.len() {
                 s.push(')');
             }
-            if closed_keys.is_some() {
+            if closed {
                 s.push(')');
             }
         }
@@ -1084,7 +1131,7 @@ fn intersection_member<'a>(
     part: &'a DataType,
     types: &Types,
     generics: &[(Generic, DataType)],
-) -> Result<Cow<'a, DataType>, Error> {
+) -> Result<Cow<'a, DataType>, RenderError> {
     let reference = match part {
         DataType::Reference(Reference::Named(named))
             if !matches!(named.inner, NamedReferenceType::Recursive(_)) =>
@@ -1133,7 +1180,10 @@ const STR_SCHEMA: &str = r"z.string().refine((value) => !/[\uD800-\uDFFF]/u.test
 const CHAR_SCHEMA: &str =
     r"z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))";
 
-fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
+fn primitive_dt(
+    p: &Primitive,
+    location: Vec<Cow<'static, str>>,
+) -> Result<&'static str, RenderError> {
     use Primitive::*;
 
     Ok(match p {
@@ -1146,7 +1196,7 @@ fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'sta
         // JSON serializers encode non-finite floats as `null`.
         f16 | f32 | f64 => "z.number().nullable()",
         usize | isize | i64 | u64 | i128 | u128 | f128 => {
-            return Err(Error::bigint_forbidden(location.join(".")));
+            return Err(RenderError::bigint_forbidden(*p, location));
         }
         Primitive::bool => "z.boolean()",
         str => STR_SCHEMA,
@@ -1162,7 +1212,7 @@ fn list_dt(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     let mut dt = String::new();
     datatype(
         &mut dt,
@@ -1199,7 +1249,7 @@ fn map_dt(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     let mut resolved_key = m.key_ty().clone();
     substitute_generics(&mut resolved_key, generics);
     map_keys::validate_map_key(
@@ -1294,7 +1344,7 @@ fn map_key_datatype(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     match dt {
         DataType::Primitive(Primitive::str) => s.push_str(STR_SCHEMA),
         DataType::Primitive(Primitive::char) => s.push_str(CHAR_SCHEMA),
@@ -1308,8 +1358,8 @@ fn map_key_datatype(
         DataType::Primitive(Primitive::i32) => s.push_str(
             r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647)",
         ),
-        DataType::Primitive(Primitive::isize | Primitive::usize) => {
-            return Err(Error::bigint_forbidden(location.join(".")));
+        DataType::Primitive(p @ (Primitive::isize | Primitive::usize)) => {
+            return Err(RenderError::bigint_forbidden(*p, location));
         }
         DataType::Primitive(Primitive::u8) => s.push_str(
             r"z.string().regex(/^\d+$/).refine((value) => Number(value) <= 255)",
@@ -1428,12 +1478,11 @@ fn map_key_datatype(
             }
         }
         DataType::Reference(Reference::Named(reference)) => {
-            // Inline references (e.g. `std::string::String`) have no declaration
-            // to import; their definition is rendered in place below. Tracking one
-            // here would emit a dangling `import * as std$string from "./std/string"`
-            // in `Layout::Files`. `reference_named_dt` guards the same way.
-            if !matches!(reference.inner, NamedReferenceType::Inline { .. }) {
-                crate::references::track_nr(reference);
+            // Map keys use their serialized shape directly, including named newtypes. Validate a named declaration here without recording a schema import.
+            // For example, tracking an inline `String` key in `Layout::Files` would emit a dangling `import * as std$string from "./std/string"`. No file defines that schema.
+            if !matches!(reference.inner, NamedReferenceType::Inline { .. })
+                && let Some(declaration) = types.get(reference) {
+                validate_declaration(exporter, declaration)?;
             }
             let ty = named_reference_ty(types, reference)?;
             let reference_generics = resolved_reference_generics(reference, generics)?;
@@ -1461,7 +1510,7 @@ fn map_key_datatype(
                     type_render_stack,
                 )?;
             } else {
-                s.push_str(&map_key_generic_name(generic.name()));
+                generic_dt(s, exporter, generic, true)?;
             }
         }
         _ => datatype(
@@ -1481,7 +1530,7 @@ fn map_key_datatype(
 fn resolved_reference_generics(
     reference: &NamedReference,
     outer_generics: &[(Generic, DataType)],
-) -> Result<Vec<(Generic, DataType)>, Error> {
+) -> Result<Vec<(Generic, DataType)>, RenderError> {
     named_reference_generics(reference).map(|generics| {
         generics
             .iter()
@@ -1560,7 +1609,7 @@ fn tuple_dt(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     match t.elements.as_slice() {
         [] => s.push_str("z.null()"),
         elements => {
@@ -1595,7 +1644,7 @@ fn struct_dt(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     match &st.fields {
         Fields::Unit => s.push_str("z.null()"),
         Fields::Unnamed(unnamed) => {
@@ -1653,51 +1702,119 @@ fn struct_dt(
                 }
             }
         }
-        Fields::Named(named) => {
-            let all_fields = named
-                .fields
-                .iter()
-                .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, field, ty)))
-                .collect::<Vec<_>>();
-
-            let mut schema = if st
-                .attributes
-                .contains_key("serde:container:deny_unknown_fields")
-            {
-                String::from("z.strictObject({")
-            } else {
-                String::from("z.object({")
-            };
-            for (name, field, ty) in &all_fields {
-                let key = sanitise_key(name.as_ref());
-                write!(schema, "\n\t{key}: ")?;
-                let mut value = String::new();
-                datatype_with_inline_attr(
-                    &mut value,
-                    exporter,
-                    types,
-                    ty,
-                    child_location(&location, name.to_string()),
-                    generics,
-                    false,
-                    type_render_stack,
-                )?;
-                if field.optional {
-                    write!(schema, "{value}.optional(),")?;
-                } else {
-                    write!(schema, "{value},")?;
-                }
-            }
-            if !all_fields.is_empty() {
-                schema.push('\n');
-            }
-            schema.push_str("})");
-
-            s.push_str(&schema);
-        }
+        Fields::Named(named) => s.push_str(&named_object(
+            exporter,
+            types,
+            named,
+            st.attributes
+                .contains_key("serde:container:deny_unknown_fields"),
+            &location,
+            generics,
+            type_render_stack,
+            &[],
+        )?),
     }
 
     Ok(())
+}
+
+/// Collect all declared keys before choosing a temporary name for `__proto__`. A later field or a sibling from a flattened object may already use `$proto`.
+#[derive(Default)]
+struct ObjectSchema {
+    shape: String,
+    /// `None` means this object has no `__proto__` field. For an optional field, an absent input must stay absent after the key is restored.
+    proto_optional: Option<bool>,
+    /// The longest run of leading dollar signs on any declared key. One more dollar sign puts the temporary key outside that set.
+    reserved_prefix: usize,
+}
+
+impl ObjectSchema {
+    fn insert(&mut self, name: &str, schema: &str, optional: bool) -> Result<(), RenderError> {
+        if name == "__proto__" {
+            self.proto_optional = Some(optional);
+        }
+        self.reserved_prefix = self
+            .reserved_prefix
+            .max(name.bytes().take_while(|&c| c == b'$').count());
+        write!(self.shape, "\n\t{}: {schema},", sanitise_key(name))?;
+        Ok(())
+    }
+
+    fn render(mut self, strict: bool) -> String {
+        let constructor = if strict { "z.strictObject" } else { "z.object" };
+        if !self.shape.is_empty() {
+            self.shape.push('\n');
+        }
+        let shape = self.shape;
+        let Some(optional) = self.proto_optional else {
+            return format!("{constructor}({{{shape}}})");
+        };
+        // Zod skips __proto__ even when declared. Choose a slot outside the
+        // declared key space and escape any input that could impersonate it.
+        let slot = format!("{}proto", "$".repeat(self.reserved_prefix + 1));
+        let absent = if optional {
+            format!("if (!Object.hasOwn(value, \"{slot}\")) return rest; ")
+        } else {
+            String::new()
+        };
+        format!(
+            r#"(() => {{
+    const {{ ["__proto__"]: $property, ...$shape }} = {{{shape}}};
+    return z.preprocess(
+        (input) => typeof input === "object" && input !== null && !Array.isArray(input)
+            ? Object.fromEntries(Object.entries(input).map(([key, value]) => [key === "__proto__" ? "{slot}" : key.startsWith("{slot}") ? "$" + key : key, value]))
+            : input,
+        {constructor}({{ ...$shape, {slot}: $property }}),
+    ).transform((value) => {{
+        const {{ {slot}: property, ...rest }} = value;
+        {absent}return {{ ...rest, ["__proto__"]: property }};
+    }});
+}})()"#
+        )
+    }
+}
+
+fn named_object(
+    exporter: &Zod,
+    types: &Types,
+    named: &NamedFields,
+    strict: bool,
+    location: &[Cow<'static, str>],
+    generics: &[(Generic, DataType)],
+    type_render_stack: &mut TypeRenderStack,
+    allowed_object_keys: &[&str],
+) -> Result<String, RenderError> {
+    let mut object = ObjectSchema::default();
+    for (name, field) in &named.fields {
+        let Some(ty) = field.ty.as_ref() else {
+            continue;
+        };
+        let mut value = String::new();
+        datatype_with_inline_attr(
+            &mut value,
+            exporter,
+            types,
+            ty,
+            child_location(location, name.to_string()),
+            generics,
+            false,
+            type_render_stack,
+        )?;
+        value.push_str(optional_suffix(field));
+        object.insert(name, &value, field.optional)?;
+    }
+    if strict {
+        for &name in allowed_object_keys {
+            if !named
+                .fields
+                .iter()
+                .any(|(key, field)| field.ty.is_some() && key == name)
+            {
+                object.insert(name, "z.unknown().optional()", true)?;
+            }
+        }
+    }
+    Ok(object.render(strict))
 }
 
 fn object_field_keys(
@@ -1791,7 +1908,7 @@ fn enum_dt(
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
     allowed_object_keys: &[&str],
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     let optional_flatten_union = e
         .attributes
         .contains_key("specta_serde:optional_flatten_union");
@@ -1814,43 +1931,45 @@ fn enum_dt(
 
     let variants = entries
         .into_iter()
-        .map(|(name, variant, keys)| -> Result<Option<String>, Error> {
-            let strict_object = e
-                .attributes
-                .contains_key("serde:container:deny_unknown_fields")
-                || variant.attributes.contains_key("specta:strict_object");
-            let rendered = enum_variant_dt(
-                exporter,
-                types,
-                name.as_ref(),
-                variant,
-                strict_object,
-                child_location(&location, name.to_string()),
-                generics,
-                type_render_stack,
-                allowed_object_keys,
-            )?;
-            let Some(mut rendered) = rendered else {
-                return Ok(None);
-            };
+        .map(
+            |(name, variant, keys)| -> Result<Option<String>, RenderError> {
+                let strict_object = e
+                    .attributes
+                    .contains_key("serde:container:deny_unknown_fields")
+                    || variant.attributes.contains_key("specta:strict_object");
+                let rendered = enum_variant_dt(
+                    exporter,
+                    types,
+                    name.as_ref(),
+                    variant,
+                    strict_object,
+                    child_location(&location, name.to_string()),
+                    generics,
+                    type_render_stack,
+                    allowed_object_keys,
+                )?;
+                let Some(mut rendered) = rendered else {
+                    return Ok(None);
+                };
 
-            if let Some(keys) = keys {
-                let mut missing = all_optional_flatten_keys
-                    .difference(&keys)
-                    .map(String::as_str)
-                    .collect::<Vec<_>>();
-                missing.sort_unstable();
-                if !missing.is_empty() {
-                    rendered.push_str(".and(z.object({");
-                    for key in missing {
-                        write!(rendered, "\n\t{}: z.never().optional(),", sanitise_key(key))?;
+                if let Some(keys) = keys {
+                    let mut missing = all_optional_flatten_keys
+                        .difference(&keys)
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    missing.sort_unstable();
+                    if !missing.is_empty() {
+                        let mut object = ObjectSchema::default();
+                        for key in missing {
+                            object.insert(key, "z.never().exactOptional()", true)?;
+                        }
+                        write!(rendered, ".and({})", object.render(false))?;
                     }
-                    rendered.push_str("\n}))");
                 }
-            }
 
-            Ok(Some(rendered))
-        })
+                Ok(Some(rendered))
+            },
+        )
         .collect::<Result<Vec<_>, _>>()?;
 
     let variants = variants.into_iter().flatten().collect::<Vec<_>>();
@@ -1877,75 +1996,41 @@ fn enum_dt(
     Ok(())
 }
 
+// An alias exclusion means the key must be absent. With `.optional()`, Zod would accept `{ name: "Ada", display: undefined }` even though both spellings are present. Keep this distinction in sync with `typescript_alias_fields`.
+fn optional_suffix(field: &Field) -> &'static str {
+    if !field.optional {
+        ""
+    } else if alias_exclusion(field) {
+        ".exactOptional()"
+    } else {
+        ".optional()"
+    }
+}
+
 fn enum_variant_dt(
     exporter: &Zod,
     types: &Types,
     name: &str,
-    variant: &specta::datatype::Variant,
+    variant: &Variant,
     strict_object: bool,
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
     allowed_object_keys: &[&str],
-) -> Result<Option<String>, Error> {
+) -> Result<Option<String>, RenderError> {
     match &variant.fields {
         Fields::Unit => Ok(Some(format!("z.literal(\"{}\")", escape_string(name)))),
-        Fields::Named(named) => {
-            let mut schema = if strict_object {
-                String::from("z.strictObject({")
-            } else {
-                String::from("z.object({")
-            };
-            let mut has_field = false;
-
-            for (field_name, field) in &named.fields {
-                let Some(ty) = field.ty.as_ref() else {
-                    continue;
-                };
-
-                has_field = true;
-                let mut value = String::new();
-                datatype_with_inline_attr(
-                    &mut value,
-                    exporter,
-                    types,
-                    ty,
-                    child_location(&location, field_name.to_string()),
-                    generics,
-                    false,
-                    type_render_stack,
-                )?;
-
-                let key = sanitise_key(field_name);
-                if field.optional {
-                    write!(schema, "\n\t{key}: {value}.optional(),")?;
-                } else {
-                    write!(schema, "\n\t{key}: {value},")?;
-                }
-            }
-
-            if strict_object {
-                for field_name in allowed_object_keys {
-                    if named
-                        .fields
-                        .iter()
-                        .any(|(name, field)| field.ty.is_some() && name.as_ref() == *field_name)
-                    {
-                        continue;
-                    }
-                    has_field = true;
-                    let key = sanitise_key(field_name);
-                    write!(schema, "\n\t{key}: z.unknown().optional(),")?;
-                }
-            }
-
-            if has_field {
-                schema.push('\n');
-            }
-            schema.push_str("})");
-
-            Ok(Some(schema))
-        }
+        Fields::Named(named) => named_object(
+            exporter,
+            types,
+            named,
+            strict_object,
+            &location,
+            generics,
+            type_render_stack,
+            allowed_object_keys,
+        )
+        .map(Some),
         Fields::Unnamed(unnamed) => {
             let fields = unnamed
                 .fields
@@ -2020,7 +2105,7 @@ fn reference_dt(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     match r {
         Reference::Named(r) => {
             reference_named_dt(s, exporter, types, r, location, generics, type_render_stack)
@@ -2029,11 +2114,34 @@ fn reference_dt(
     }
 }
 
-fn generic_dt(s: &mut String, g: &Generic) {
-    s.push_str(g.name());
+// Check the target declaration even when rendering only a reference. Concrete arguments at this use site still require the generic factory that explicit mode cannot emit.
+fn validate_declaration(exporter: &Zod, declaration: &NamedDataType) -> Result<(), RenderError> {
+    if exporter.type_annotations == TypeAnnotations::Explicit && !declaration.generics.is_empty() {
+        return Err(RenderError::UnsupportedGeneric(Box::new(
+            declaration.clone(),
+        )));
+    }
+    Ok(())
 }
 
-fn reference_opaque_dt(s: &mut String, r: &OpaqueReference) -> Result<(), Error> {
+fn generic_dt(
+    s: &mut String,
+    exporter: &Zod,
+    g: &Generic,
+    map_key: bool,
+) -> Result<(), RenderError> {
+    if exporter.type_annotations == TypeAnnotations::Explicit {
+        return Err(RenderError::UnboundGeneric(g.clone()));
+    }
+    if map_key {
+        s.push_str(&map_key_generic_name(g.name()));
+    } else {
+        s.push_str(g.name());
+    }
+    Ok(())
+}
+
+fn reference_opaque_dt(s: &mut String, r: &OpaqueReference) -> Result<(), RenderError> {
     if let Some(def) = r.downcast_ref::<opaque::Define>() {
         s.push_str(&def.0);
         return Ok(());
@@ -2051,7 +2159,7 @@ fn reference_opaque_dt(s: &mut String, r: &OpaqueReference) -> Result<(), Error>
         return Ok(());
     }
 
-    Err(Error::unsupported_opaque_reference(r.clone()))
+    Err(RenderError::unsupported_opaque_reference(r.clone()))
 }
 
 fn reference_named_dt(
@@ -2062,11 +2170,10 @@ fn reference_named_dt(
     location: Vec<Cow<'static, str>>,
     generics: &[(Generic, DataType)],
     type_render_stack: &mut TypeRenderStack,
-) -> Result<(), Error> {
+) -> Result<(), RenderError> {
     let ndt = types
         .get(r)
-        .ok_or_else(|| Error::dangling_named_reference(format!("{r:?}")))?;
-
+        .ok_or_else(|| RenderError::dangling_named_reference(r.clone()))?;
     if matches!(r.inner, NamedReferenceType::Inline { .. }) {
         let ty = named_reference_ty(types, r)?;
         let reference_generics = named_reference_generics(r)?;
@@ -2082,6 +2189,9 @@ fn reference_named_dt(
         );
     }
 
+    // An inline use such as Vec<Tree> already carries its concrete body.
+    // Only an emitted declaration would require a generic schema factory.
+    validate_declaration(exporter, ndt)?;
     crate::references::track_nr(r);
 
     let schema_name = match exporter.layout {
@@ -2206,21 +2316,21 @@ pub(crate) fn exported_type_name(exporter: &Zod, ndt: &NamedDataType) -> Cow<'st
     }
 }
 
-fn validate_type_name(name: &str, path: String) -> Result<(), Error> {
+fn validate_type_name(name: &str, path: String) -> Result<(), RenderError> {
     if RESERVED_TYPE_NAMES.contains(&name) {
-        return Err(Error::forbidden_name(path, name.to_string()));
+        return Err(RenderError::forbidden_name(path, name.to_string()));
     }
 
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
-        return Err(Error::invalid_name(path, name.to_string()));
+        return Err(RenderError::invalid_name(path, name.to_string()));
     };
 
     if !(first.is_alphabetic() || first == '_') {
-        return Err(Error::invalid_name(path, name.to_string()));
+        return Err(RenderError::invalid_name(path, name.to_string()));
     }
     if chars.any(|ch| !(ch.is_alphanumeric() || ch == '_')) {
-        return Err(Error::invalid_name(path, name.to_string()));
+        return Err(RenderError::invalid_name(path, name.to_string()));
     }
 
     Ok(())

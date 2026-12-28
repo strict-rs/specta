@@ -42,13 +42,13 @@ impl ReScript {
     }
 
     /// Enable Serde transformation.
-    pub fn with_serde(mut self) -> Self {
+    pub const fn with_serde(mut self) -> Self {
         self.serde = true;
         self
     }
 
     /// Disable Serde transformation.
-    pub fn without_serde(mut self) -> Self {
+    pub const fn without_serde(mut self) -> Self {
         self.serde = false;
         self
     }

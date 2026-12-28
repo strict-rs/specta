@@ -177,10 +177,10 @@ fn validate_map_key_inner(
     }
 
     match key_ty {
-        DataType::Primitive(primitive) if primitive_is_valid_key(primitive.clone()) => Ok(()),
+        DataType::Primitive(primitive) if primitive_is_valid_key(*primitive) => Ok(()),
         DataType::Primitive(other) => Err(Error::invalid_map_key(
             path,
-            invalid_primitive_reason(other.clone()),
+            invalid_primitive_reason(*other),
         )),
         DataType::Enum(enm) => {
             for (variant_name, variant) in &enm.variants {

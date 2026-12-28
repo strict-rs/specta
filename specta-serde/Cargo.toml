@@ -1,15 +1,17 @@
 [package]
 name = "specta-serde"
+publish = ["cargo-strict"]
 description = "Serde support for Specta"
 version = "0.0.16"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-serde/latest/specta-serde"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
+readme = "README.md"
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -19,8 +21,8 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta" }
+specta.workspace = true
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+serde = { workspace = true, default-features = true, features = ["derive"] }

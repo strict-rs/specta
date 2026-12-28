@@ -1,17 +1,21 @@
 [package]
 name = "example-readme"
+description = "Runnable examples from the Specta README"
 version = "0.0.0"
-edition = "2024"
-publish = false
+edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
 
 [dependencies]
-specta = { path = "../../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../../specta-serde" }
-specta-typescript = { path = "../../specta-typescript" }
-specta-swift = { path = "../../specta-swift" }
-specta-effect = { path = "../../specta-effect" }
-serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-serde.workspace = true
+specta-typescript.workspace = true
+specta-swift.workspace = true
+specta-effect.workspace = true
+serde = { workspace = true, default-features = true, features = ["derive"] }
 
 [lints]
 workspace = true

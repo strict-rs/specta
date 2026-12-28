@@ -197,13 +197,13 @@ impl Exporter {
     }
 
     /// Configure the bindings layout
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
     /// Select the [`ObjectDeclaration`] style for TypeScript output. JSDoc ignores this setting.
-    pub fn object_declaration(mut self, declaration: ObjectDeclaration) -> Self {
+    pub const fn object_declaration(mut self, declaration: ObjectDeclaration) -> Self {
         self.object_declaration = declaration;
         self
     }

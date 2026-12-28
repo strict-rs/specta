@@ -700,6 +700,29 @@ fn valibot_layout_namespaces() {
 }
 
 #[test]
+fn valibot_runtime_helpers_follow_references_in_each_file() {
+    use specta_valibot::{runtime_helpers, runtime_helpers_for};
+
+    let required = runtime_helpers_for(
+        r#"// $spectaFlattened
+        const value = $spectaObject({ "$spectaPick": v.literal("$spectaRecord") });
+        /* $spectaIntersect */"#,
+    );
+    assert!(required.contains("function $spectaObject"));
+    assert!(required.contains("const $spectaEncodeKey"));
+    assert!(required.contains("const $spectaDecodeObject"));
+    assert!(!required.contains("$spectaRecord"));
+    assert!(!required.contains("$spectaIntersect"));
+    assert!(!required.contains("$spectaPick"));
+    assert!(!required.contains("$spectaFlattened"));
+    assert!(runtime_helpers_for("export const schema = v.string();").is_empty());
+    let all = runtime_helpers_for(
+        "$spectaObject $spectaRecord $spectaPick $spectaIntersect $spectaFlattened",
+    );
+    assert_eq!(all, const { runtime_helpers() });
+}
+
+#[test]
 fn valibot_layout_namespaces_reexports_root_schema() {
     let mut types = Types::default();
     {
@@ -713,7 +736,7 @@ fn valibot_layout_namespaces_reexports_root_schema() {
         .layout(Layout::Namespaces)
         .export(&types, specta_serde::Format)
         .unwrap();
-    assert!(rendered.contains("export import Root = $s$.Root;"));
+    assert!(rendered.contains("export type Root = $s$.Root;"));
     assert!(rendered.contains("export import RootSchema = $s$.RootSchema;"));
 }
 
@@ -1963,7 +1986,7 @@ fn valibot_framework_export_formats_generic_named_datatypes() {
         .unwrap();
     assert_eq!(rendered.matches("export type Manual = string").count(), 1);
     assert!(rendered.contains("v.lazy(() => $s$.ManualSchema)"));
-    assert!(rendered.contains("export import Manual = $s$.Manual;"));
+    assert!(rendered.contains("export type Manual = $s$.Manual;"));
 
     let rendered = Valibot::default()
         .layout(Layout::Namespaces)
@@ -1971,9 +1994,7 @@ fn valibot_framework_export_formats_generic_named_datatypes() {
         .export(&references, specta_serde::Format)
         .unwrap();
     assert_eq!(
-        rendered
-            .matches("export import Manual = $s$.Manual;")
-            .count(),
+        rendered.matches("export type Manual = $s$.Manual;").count(),
         1,
         "{rendered}"
     );

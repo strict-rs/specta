@@ -1,15 +1,19 @@
 [package]
 name = "serde-metadata-no-direct-deps"
+description = "Check Serde metadata in derived types without a dependency on specta-serde"
 version = "0.0.0"
-edition = "2024"
-publish = false
+edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
 
 # Deliberately no `specta-serde` dependency. See `src/main.rs` for why.
 [dependencies]
-specta = { path = "../../specta", features = ["derive"] }
-specta-typescript = { path = "../../specta-typescript" }
-serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+specta-typescript.workspace = true
+serde = { workspace = true, default-features = true, features = ["derive"] }
 
 [lints]
 workspace = true

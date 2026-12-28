@@ -25,6 +25,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: oven-sh/setup-bun@v2
+      - name: Install the locked TypeScript compiler for Rust tests
+        working-directory: tests/typescript-typecheck
+        run: bun install --frozen-lockfile
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
       - name: Build
@@ -56,6 +60,11 @@ jobs:
           )
       - name: Build without default features
         run: cargo build --all --no-default-features
+      - name: Check function reflection and collection without default features
+        run: |
+          cargo check -p specta --no-default-features --features function
+          cargo test -p specta --no-default-features --features function,derive --doc
+          cargo test -p specta --no-default-features --features collect --doc
       - name: Check every third-party feature in isolation
         shell: bash
         run: |
@@ -202,15 +211,9 @@ jobs:
         working-directory: tests/effect-typecheck
         run: bun run test
 
-  # `tests/tests/typescript_precedence.rs` and `tests/tests/jsdoc_typecheck.rs`
-  # shell out to a TypeScript compiler to assert assignability of the generated
-  # types. They skip when no compiler is installed, so this job installs one
-  # and pins `SPECTA_TSC` to make a missing compiler a hard failure rather than
-  # a silent skip.
+  # Require both checkers for the Rust fixtures and use the same TypeScript release as the exporter project.
   typescript-precedence:
     runs-on: ubuntu-latest
-    env:
-      SPECTA_TSC: tsc
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
@@ -218,12 +221,11 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
-      - name: Install TypeScript
-        run: bun install --global typescript@5.9.3
-      - name: Typecheck generated TypeScript
-        run: cargo test -p specta-tests --test test typescript_precedence
-      - name: Typecheck generated JSDoc
-        run: cargo test -p specta-tests --test test jsdoc_typecheck
+      - name: Install the locked TypeScript compiler
+        working-directory: tests/typescript-typecheck
+        run: bun install --frozen-lockfile
+      - name: Check generated TypeScript and JSDoc with tsc and bun check
+        run: cargo test -p specta-tests --test test -- --show-output typescript_precedence jsdoc_typecheck
 
   # `tests/kotlin-typecheck` compiles the generated Kotlin with `kotlinc -Werror` and
   # round-trips the Serde JSON samples. Nothing in `cargo test` needs Kotlin, so the

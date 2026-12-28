@@ -126,13 +126,13 @@ impl CSharp {
     }
 
     /// Set the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
     /// Set generated top-level visibility.
-    pub fn visibility(mut self, visibility: Visibility) -> Self {
+    pub const fn visibility(mut self, visibility: Visibility) -> Self {
         self.visibility = visibility;
         self
     }

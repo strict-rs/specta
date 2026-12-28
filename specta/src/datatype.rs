@@ -3,6 +3,8 @@
 mod attributes;
 mod r#enum;
 mod fields;
+#[cfg(feature = "function")]
+mod function;
 mod generic;
 mod list;
 mod map;
@@ -15,6 +17,9 @@ mod tuple;
 pub use attributes::Attributes;
 pub use r#enum::{Enum, Variant, VariantBuilder};
 pub use fields::{Field, Fields, NamedFields, StructBuilder, UnnamedFields};
+#[cfg(feature = "function")]
+#[cfg_attr(docsrs, doc(cfg(feature = "function")))]
+pub use function::Function;
 pub use generic::{Generic, GenericDefinition};
 pub use list::List;
 pub use map::Map;

@@ -1,15 +1,19 @@
 [package]
 name = "example-basic-ts"
+description = "Export related Rust types and Serde field names to TypeScript"
 version = "0.0.0"
-edition = "2024"
-publish = false
+edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
 
 [dependencies]
-specta = { path = "../../specta", features = ["derive"] }
-specta-typescript = { path = "../../specta-typescript" }
-specta-serde = { path = "../../specta-serde" }
-serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+specta-typescript.workspace = true
+specta-serde.workspace = true
+serde = { workspace = true, default-features = true, features = ["derive"] }
 
 [lints]
 workspace = true

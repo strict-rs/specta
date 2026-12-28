@@ -2,95 +2,12 @@
 //! to resolve with `--checkJs`.
 //!
 //! The generated bindings are plain JavaScript, so a broken type description
-//! only fails when a consumer typechecks the file. These tests assert the
-//! emitted tags and, when a TypeScript compiler is available, feed the output
-//! to `tsc` directly.
-
-use std::{path::Path, process::Command};
+//! only fails when a consumer typechecks the file. Check the emitted tags and run the same JavaScript through `tsc` and `bun check`.
 
 use specta::{Type, Types};
 use specta_typescript::JSDoc;
-use tempfile::TempDir;
 
-/// Locate a TypeScript compiler, if one is installed.
-///
-/// Mirrors the lookup in `typescript_precedence.rs`: `SPECTA_TSC` overrides
-/// it, and setting it to an empty value is an error rather than a silent skip.
-fn typescript_compiler() -> Option<Vec<String>> {
-    if let Ok(command) = std::env::var("SPECTA_TSC") {
-        let parts = command
-            .split_whitespace()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        assert!(
-            !parts.is_empty(),
-            "SPECTA_TSC is set but does not resolve to a command"
-        );
-        return Some(parts);
-    }
-
-    [
-        vec!["tsc".to_string()],
-        vec!["bunx".to_string(), "tsc".to_string()],
-        vec![
-            "npx".to_string(),
-            "--yes".to_string(),
-            "--package".to_string(),
-            "typescript".to_string(),
-            "tsc".to_string(),
-        ],
-    ]
-    .into_iter()
-    .find(|candidate| {
-        Command::new(&candidate[0])
-            .args(&candidate[1..])
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    })
-}
-
-/// Typecheck a generated JSDoc file plus the assertions appended to it.
-fn typecheck(name: &str, source: &str) {
-    let Some(mut compiler) = typescript_compiler() else {
-        eprintln!("skipping JSDoc typecheck: no `tsc` on PATH (set SPECTA_TSC to override)");
-        return;
-    };
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
-    std::fs::create_dir_all(&root).unwrap();
-    let temp = TempDir::new_in(root).unwrap();
-    let file = temp.path().join(format!("{name}.js"));
-    std::fs::write(&file, source).unwrap();
-
-    let program = compiler.remove(0);
-    let output = Command::new(&program)
-        .args(&compiler)
-        .args([
-            "--allowJs",
-            "--checkJs",
-            "--noEmit",
-            "--strict",
-            "--skipLibCheck",
-            "--target",
-            "es2022",
-            "--module",
-            "esnext",
-            "--moduleResolution",
-            "bundler",
-            file.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run {program:?}: {error}"));
-
-    assert!(
-        output.status.success(),
-        "generated JSDoc failed to typecheck:\n{}\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-        std::fs::read_to_string(&file).unwrap(),
-    );
-}
+use super::typescript_check::typecheck;
 
 #[derive(Type)]
 #[specta(collect = false)]
@@ -143,7 +60,7 @@ fn generic_typedefs_typecheck() {
     );
 
     typecheck(
-        "generic-typedefs",
+        "generic-typedefs.js",
         &format!(
             r#"{output}
 /** @type {{Generic<string>}} */
@@ -204,7 +121,7 @@ fn multiline_generic_default_typechecks() {
     }
 
     typecheck(
-        "multiline-generic-default",
+        "multiline-generic-default.js",
         &format!(
             r#"{output}
 /** @type {{Defaulting<string>}} */
@@ -273,7 +190,7 @@ fn module_prefixed_names_typecheck() {
     }
 
     typecheck(
-        "module-prefixed-names",
+        "module-prefixed-names.js",
         &format!(
             r#"{output}
 /** @type {{{wrapper}}} */

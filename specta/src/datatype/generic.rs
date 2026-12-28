@@ -24,7 +24,7 @@ impl Generic {
     }
 
     /// The source-level name of this generic parameter.
-    pub fn name(&self) -> &Cow<'static, str> {
+    pub const fn name(&self) -> &Cow<'static, str> {
         &self.0
     }
 }

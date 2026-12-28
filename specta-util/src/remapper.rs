@@ -366,14 +366,14 @@ mod tests {
 
         for p in [Primitive::i64, Primitive::i128, Primitive::isize] {
             assert_eq!(
-                remapper.remap_dt(DataType::Primitive(p.clone())),
+                remapper.remap_dt(DataType::Primitive(p)),
                 Primitive::i32.into(),
                 "{p:?} should remap to i32",
             );
         }
         for p in [Primitive::u64, Primitive::u128, Primitive::usize] {
             assert_eq!(
-                remapper.remap_dt(DataType::Primitive(p.clone())),
+                remapper.remap_dt(DataType::Primitive(p)),
                 Primitive::u32.into(),
                 "{p:?} should remap to u32",
             );

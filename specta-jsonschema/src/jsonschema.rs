@@ -26,7 +26,7 @@ impl JsonSchema {
     }
 
     /// Configure the JSON Schema draft version.
-    pub fn schema_version(mut self, version: SchemaVersion) -> Self {
+    pub const fn schema_version(mut self, version: SchemaVersion) -> Self {
         self.schema_version = version;
         self
     }
@@ -66,7 +66,7 @@ impl JsonSchema {
     /// `#[serde(deny_unknown_fields)]` stays closed either way, because Serde
     /// itself rejects the extra keys. Synthetic externally-tagged variant
     /// wrappers are also always closed, since they accept exactly one key.
-    pub fn allow_additional_properties(mut self, allow: bool) -> Self {
+    pub const fn allow_additional_properties(mut self, allow: bool) -> Self {
         self.allow_additional_properties = allow;
         self
     }
@@ -78,7 +78,7 @@ impl JsonSchema {
     /// Off by default: `format` is an annotation keyword in JSON Schema, and
     /// the numeric bounds already state the exact range. Generators that map
     /// formats to language types (OpenAPI tooling in particular) can opt in.
-    pub fn number_formats(mut self, enabled: bool) -> Self {
+    pub const fn number_formats(mut self, enabled: bool) -> Self {
         self.number_formats = enabled;
         self
     }
@@ -92,7 +92,7 @@ impl JsonSchema {
     /// satisfies the format are listed (`chrono::NaiveDateTime` serializes
     /// without an offset, so it carries no format). Off by default so plain
     /// JSON Schema output is unchanged.
-    pub fn string_formats(mut self, enabled: bool) -> Self {
+    pub const fn string_formats(mut self, enabled: bool) -> Self {
         self.string_formats = enabled;
         self
     }

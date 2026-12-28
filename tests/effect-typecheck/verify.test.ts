@@ -72,7 +72,7 @@ describe("specta-effect generated schemas", () => {
   test("decodes generic maps with default and explicit key schemas", () => {
     const defaultMap = GenericMapSchema();
     const decodedDefaultMap = Schema.decodeUnknownSync(defaultMap)({ values: { true: "yes" } });
-    expect(decodedDefaultMap.values.true).toBe("yes");
+    expect(decodedDefaultMap.values["true"]).toBe("yes");
 
     const integerMap = GenericMapSchema(Schema.Int, Schema.Int, Schema.String);
     const decodedMap = Schema.decodeUnknownSync(integerMap)({ values: { 1: "one" } });
@@ -80,7 +80,7 @@ describe("specta-effect generated schemas", () => {
 
     const chainedMap = ChainedMapSchema();
     const decodedChainedMap = Schema.decodeUnknownSync(chainedMap)({ marker: null, values: { false: "no" } });
-    expect(decodedChainedMap.values.false).toBe("no");
+    expect(decodedChainedMap.values["false"]).toBe("no");
   });
 
   test("decodes tagged generic enums", () => {
@@ -123,7 +123,7 @@ describe("specta-effect generated schemas", () => {
     const decoded = Schema.decodeUnknownSync(DefaultedKeyMapSchema)({
       values: { true: "yes" },
     });
-    expect(decoded.values.true).toBe("yes");
+    expect(decoded.values["true"]).toBe("yes");
   });
 
   test("rejects partial optional flattened payloads", () => {

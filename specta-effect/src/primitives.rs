@@ -131,13 +131,41 @@ fn export_single(
         let mut type_parameters = Vec::new();
         let mut value_parameters = Vec::new();
         let mut scope = Vec::new();
+        let mut values = HashSet::new();
+        collect_generic_names(ty, &mut values, false);
+        // A parameter used only as a key in the body may still supply the default value schema for a later parameter. Follow defaults backward before deciding which bindings can be omitted.
+        for generic in ndt.generics.iter().rev() {
+            if values.contains(generic.name.as_ref())
+                && let Some(default) = &generic.default
+            {
+                collect_generic_names(default, &mut values, false);
+            }
+        }
+        // A key-only parameter still occupies its public argument position. A tuple
+        // pattern can leave it unbound while retaining inference and later defaults.
+        let tuple = key_generics.iter().any(|name| !values.contains(name));
+        let mut argument_types = Vec::new();
+        let mut argument = |name: &str, ty: &str, optional: bool, bind: bool| {
+            if tuple {
+                let marker = if optional { "?" } else { "" };
+                argument_types.push(format!("{name}{marker}: {ty}"));
+                if bind {
+                    name.to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                format!("{name}: {ty}")
+            }
+        };
 
         for generic in ndt.generics.iter() {
             let name = generic.name.as_ref();
             validate_type_name(name, format!("{}<{name}>", rust_type_path(ndt)))?;
 
             let mut declaration = format!("{name} extends Schema.Constraint");
-            let mut parameter = format!("{name}: {name}");
+            let bind = !key_generics.contains(name) || values.contains(name);
+            let mut parameter = argument(name, name, generic.default.is_some(), bind);
             if let Some(default) = &generic.default {
                 let default_type = schema_type(default, exporter, types, &scope)?;
                 declaration.push_str(" = ");
@@ -154,10 +182,12 @@ fn export_single(
                     false,
                     stack,
                 )?;
-                parameter.push_str(" = ");
-                parameter.push_str(&default_schema);
-                parameter.push_str(" as unknown as ");
-                parameter.push_str(name);
+                if bind {
+                    parameter.push_str(" = ");
+                    parameter.push_str(&default_schema);
+                    parameter.push_str(" as unknown as ");
+                    parameter.push_str(name);
+                }
             }
             type_parameters.push(declaration);
             value_parameters.push(parameter);
@@ -166,7 +196,8 @@ fn export_single(
                 let key_type = map_key_generic_name(name);
                 let key_value = map_key_generic_value(name);
                 let mut key_declaration = format!("{key_type} extends Schema.Record.Key");
-                let mut key_parameter = format!("{key_value}: {key_type}");
+                let mut key_parameter =
+                    argument(&key_value, &key_type, generic.default.is_some(), true);
                 if let Some(default) = &generic.default {
                     key_declaration.push_str(" = ");
                     key_declaration.push_str(&map_key_schema_type(default, types, &scope)?);
@@ -193,11 +224,14 @@ fn export_single(
             scope.push((generic.reference(), DataType::Generic(generic.reference())));
         }
 
+        let mut args = value_parameters.join(", ");
+        if tuple {
+            args = format!("...[{args}]: [{}]", argument_types.join(", "));
+        }
         writeln!(
             out,
-            "{indent}export const {schema_name} = <{}>({}) => {};",
+            "{indent}export const {schema_name} = <{}>({args}) => {};",
             type_parameters.join(", "),
-            value_parameters.join(", "),
             indent_continuations(&body, indent)
         )?;
         Ok(())
@@ -1755,6 +1789,7 @@ fn substitute_field_generics(fields: &mut Fields, generics: &Generics) {
     }
 }
 
+/// Find the parameters that need an encoded key schema. For `Table<K, L = K, M = L>` keyed by `M`, the factory may also need the key schemas for `L` and `K` when callers omit the later arguments.
 fn key_generics_for(ndt: &NamedDataType, types: &Types) -> HashSet<String> {
     let Some(ty) = ndt.ty.as_ref() else {
         return HashSet::new();
@@ -1768,7 +1803,7 @@ fn key_generics_for(ndt: &NamedDataType, types: &Types) -> HashSet<String> {
             };
             result.extend(generic_map_key_parameters(default, types));
             if result.contains(generic.name.as_ref()) {
-                collect_generic_names(default, &mut result);
+                collect_generic_names(default, &mut result, true);
             }
         }
         if result.len() == previous_len {
@@ -1777,28 +1812,31 @@ fn key_generics_for(ndt: &NamedDataType, types: &Types) -> HashSet<String> {
     }
 }
 
-fn collect_generic_names(dt: &DataType, result: &mut HashSet<String>) {
+fn collect_generic_names(dt: &DataType, result: &mut HashSet<String>, include_keys: bool) {
+    let mut visit = |child: &DataType| collect_generic_names(child, result, include_keys);
     match dt {
         DataType::Generic(generic) => {
             result.insert(generic.name().to_string());
         }
-        DataType::List(list) => collect_generic_names(&list.ty, result),
+        DataType::List(list) => visit(&list.ty),
         DataType::Map(map) => {
-            collect_generic_names(map.key_ty(), result);
-            collect_generic_names(map.value_ty(), result);
+            if include_keys {
+                visit(map.key_ty());
+            }
+            visit(map.value_ty());
         }
-        DataType::Nullable(inner) => collect_generic_names(inner, result),
+        DataType::Nullable(inner) => visit(inner),
         DataType::Struct(strct) => match &strct.fields {
             Fields::Unit => {}
             Fields::Unnamed(fields) => {
                 for field in fields.fields.iter().filter_map(|field| field.ty.as_ref()) {
-                    collect_generic_names(field, result);
+                    visit(field);
                 }
             }
             Fields::Named(fields) => {
                 for (_, field) in &fields.fields {
                     if let Some(ty) = &field.ty {
-                        collect_generic_names(ty, result);
+                        visit(ty);
                     }
                 }
             }
@@ -1809,13 +1847,13 @@ fn collect_generic_names(dt: &DataType, result: &mut HashSet<String>) {
                     Fields::Unit => {}
                     Fields::Unnamed(fields) => {
                         for field in fields.fields.iter().filter_map(|field| field.ty.as_ref()) {
-                            collect_generic_names(field, result);
+                            visit(field);
                         }
                     }
                     Fields::Named(fields) => {
                         for (_, field) in &fields.fields {
                             if let Some(ty) = &field.ty {
-                                collect_generic_names(ty, result);
+                                visit(ty);
                             }
                         }
                     }
@@ -1824,19 +1862,19 @@ fn collect_generic_names(dt: &DataType, result: &mut HashSet<String>) {
         }
         DataType::Tuple(tuple) => {
             for element in &tuple.elements {
-                collect_generic_names(element, result);
+                visit(element);
             }
         }
         DataType::Intersection(parts) => {
             for part in parts {
-                collect_generic_names(part, result);
+                visit(part);
             }
         }
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Inline { dt, .. } => collect_generic_names(dt, result),
+            NamedReferenceType::Inline { dt, .. } => visit(dt),
             NamedReferenceType::Reference { generics, .. } => {
                 for (_, ty) in generics {
-                    collect_generic_names(ty, result);
+                    visit(ty);
                 }
             }
             NamedReferenceType::Recursive(_) => {}

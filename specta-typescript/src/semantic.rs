@@ -263,9 +263,9 @@ impl Configuration {
     ///
     /// Prefer [`Configuration::default`] when possible; the default
     /// rules cover common ecosystem types and may grow over time.
-    pub fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
-            rules: Default::default(),
+            rules: Vec::new(),
             lossless_bigint: false,
             lossless_floats: false,
         }
@@ -274,7 +274,7 @@ impl Configuration {
     /// Exposes the rules applies to this instance for manual manipulation.
     ///
     /// This could be used to filter the default rules if you want to exclude certain ones.
-    pub fn rules_mut(&mut self) -> &mut Vec<Rule> {
+    pub const fn rules_mut(&mut self) -> &mut Vec<Rule> {
         &mut self.rules
     }
 
@@ -335,11 +335,8 @@ impl Configuration {
     /// This is only safe if your serialization and deserialization layer can losslessly transmit `BigInt`s to the frontend.
     ///
     /// Refer to [specta-rs/specta#203](https://github.com/specta-rs/specta/issues/203) for implementation details.
-    pub fn enable_lossless_bigints(mut self) -> Self {
-        if !self.lossless_bigint {
-            self.lossless_bigint = true;
-        }
-
+    pub const fn enable_lossless_bigints(mut self) -> Self {
+        self.lossless_bigint = true;
         self
     }
 
@@ -349,11 +346,8 @@ impl Configuration {
     /// `Infinity`, and `-Infinity` values from JavaScript to Rust and we will flatten `number | null` into `number`.
     ///
     /// Refer to [specta-rs/specta#203](https://github.com/specta-rs/specta/issues/203) for implementation details.
-    pub fn enable_lossless_floats(mut self) -> Self {
-        if !self.lossless_floats {
-            self.lossless_floats = true;
-        }
-
+    pub const fn enable_lossless_floats(mut self) -> Self {
+        self.lossless_floats = true;
         self
     }
 
@@ -1214,12 +1208,8 @@ fn apply_builtin_remaps(
     lossless_floats: bool,
 ) {
     if let DataType::Primitive(primitive) = dt
-        && let Some(remapped) = remap_primitive(
-            primitive.clone(),
-            remap_bigint,
-            lossless_bigint,
-            lossless_floats,
-        )
+        && let Some(remapped) =
+            remap_primitive(*primitive, remap_bigint, lossless_bigint, lossless_floats)
     {
         *dt = remapped;
         return;

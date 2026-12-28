@@ -1167,10 +1167,13 @@ impl Types {
                     identity,
                     definition,
                 } => {
-                    instantiation_generics.push((
-                        Generic::new((*name).into()),
-                        self.define_param_with(identity, *definition),
-                    ));
+                    // A passthrough wrapper forwards the inline request to the wrapped value. Its cycle must still end at the inner type.
+                    let argument = if passthrough {
+                        self.define_param_with(identity, *definition)
+                    } else {
+                        self.instantiation_argument(identity, *definition)
+                    };
+                    instantiation_generics.push((Generic::new((*name).into()), argument));
                 }
                 InstantiationParam::Generic { name } => {
                     let generic = Generic::new((*name).into());
@@ -1309,12 +1312,34 @@ impl Types {
         self.define_param_with(std::any::type_name::<T>(), T::definition)
     }
 
-    /// The non-generic body of [`Types::define_param`].
-    pub(crate) fn define_param_with(
+    /// Scope an inline request to a single definition. If user code unwinds, restore the enclosing mode before resuming the original panic. A caller that catches it can then keep building the same registry.
+    pub(crate) fn with_inline<R>(&mut self, inline: bool, f: impl FnOnce(&mut Types) -> R) -> R {
+        let previous = mem::replace(&mut self.should_inline, inline);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| f(self)));
+        self.should_inline = previous;
+        match result {
+            Ok(value) => value,
+            Err(payload) => panic::resume_unwind(payload),
+        }
+    }
+
+    /// An inline request applies to the body being expanded. Record each argument as it would appear on a direct reference, so a recursive use retains the argument's declaration and substitutions.
+    ///
+    /// For example, expanding `Tree<Leaf>` can encounter a child of type `Tree<Leaf>` again. The reference that ends the cycle needs the original `Leaf` argument. Inlining `Leaf` here would leave the exporter with its fields but no reference to its declaration.
+    pub(crate) fn instantiation_argument(
         &mut self,
         name: &'static str,
         f: fn(&mut Types) -> DataType,
     ) -> DataType {
+        if self.should_inline {
+            self.with_inline(false, |types| types.define_param_with(name, f))
+        } else {
+            self.define_param_with(name, f)
+        }
+    }
+
+    /// The non-generic body of [`Types::define_param`].
+    fn define_param_with(&mut self, name: &'static str, f: fn(&mut Types) -> DataType) -> DataType {
         let nested = {
             let Some(scope) = self.generic_substitutions.last_mut() else {
                 return f(self);
@@ -1840,13 +1865,7 @@ impl Types {
     /// are not counted; iterate [`Types::roots`] for those. This is why the
     /// count is named explicitly rather than `len`: a collection holding only a
     /// root has no entries here.
-    pub fn named_len(&self) -> usize {
-        debug_assert_eq!(
-            self.len,
-            self.types.values().filter(|slot| slot.is_done()).count(),
-            "Types count logic mismatch"
-        );
-
+    pub const fn named_len(&self) -> usize {
         self.len
     }
 
@@ -1860,7 +1879,7 @@ impl Types {
     /// Every named entry counts, including a container-inline declaration such
     /// as `Vec`'s, whose body is `None` and which therefore has no standalone
     /// declaration to render.
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.named_len() == 0
     }
 
@@ -1870,7 +1889,7 @@ impl Types {
     /// anonymous shapes such as primitives and references. Exporters that build
     /// a document from a single root, such as JSON Schema, use them as the
     /// entry point.
-    pub fn has_roots(&self) -> bool {
+    pub const fn has_roots(&self) -> bool {
         !self.roots.is_empty()
     }
 
@@ -1961,9 +1980,15 @@ impl Types {
 
     /// Returns an unsorted iterator over completed named datatypes.
     pub fn iter_unsorted(&self) -> impl ExactSizeIterator<Item = &NamedDataType> {
+        // The iterator promises an exact length. Entries still being defined occupy slots but cannot contribute to that length.
+        debug_assert_eq!(
+            self.named_len(),
+            self.types.values().filter(|slot| slot.is_done()).count(),
+            "Types count logic mismatch"
+        );
         UnsortedIter {
             iter: self.types.iter(),
-            count: self.len,
+            count: self.named_len(),
         }
     }
 
@@ -2399,6 +2424,34 @@ mod tests {
 
         // Outside any scope the parameter resolves concretely again.
         assert_eq!(types.define::<u32>(), DataType::Primitive(Primitive::u32));
+    }
+
+    #[test]
+    fn resolving_generic_arguments_restores_the_enclosing_inline_request() {
+        #[derive(Debug, PartialEq)]
+        struct RejectedArgument;
+
+        let mut types = Types::default();
+        datatype::inline(&mut types, |types| {
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                types.instantiation_argument("RejectedArgument", |types| {
+                    assert!(!types.should_inline);
+                    panic::panic_any(RejectedArgument)
+                })
+            }));
+            let cause = result.expect_err("the argument rejected resolution");
+            assert_eq!(
+                cause.downcast_ref::<RejectedArgument>(),
+                Some(&RejectedArgument)
+            );
+            assert!(types.should_inline);
+            let resolved = types.with_generic_substitution(&[u32_slot()], |types| {
+                types.instantiation_argument(std::any::type_name::<u32>(), u32::definition)
+            });
+            assert_eq!(resolved, DataType::Generic(Generic::new("T".into())));
+            assert!(types.should_inline);
+        });
+        assert!(!types.should_inline);
     }
 
     #[test]

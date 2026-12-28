@@ -1,16 +1,17 @@
 [package]
 name = "specta-go"
+publish = ["cargo-strict"]
 description = "Export your Rust types to Go"
 version = "0.0.7"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-go/latest/specta-go"
 keywords = ["async", "specta", "rspc", "go", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
+readme = "README.md"
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -20,9 +21,9 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta" }
-unicode-general-category = "1.1.0"
+specta.workspace = true
+unicode-general-category.workspace = true
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive", "collect"] }
-specta_serde = { package = "specta-serde", version = "=0.0.16", path = "../specta-serde" }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta-serde.workspace = true

@@ -3,11 +3,102 @@ members = ["specta", "specta-*", "tests", "examples/*"]
 resolver = "3"
 
 [workspace.package]
+edition = "2024"
 rust-version = "1.101.0"
+license = "MIT"
+repository = "https://github.com/specta-rs/specta"
 
 [workspace.dependencies]
+# Published dependencies use the local checkout and exact release versions.
+specta = { path = "specta", version = "=2.0.0-rc.29", registry = "cargo-strict" }
+specta-jsonschema = { path = "specta-jsonschema", version = "=0.0.7", registry = "cargo-strict" }
+specta-macros = { path = "specta-macros", version = "=2.0.0-rc.29", registry = "cargo-strict" }
+specta-serde = { path = "specta-serde", version = "=0.0.16", registry = "cargo-strict" }
+specta-typescript = { path = "specta-typescript", version = "=0.0.16", registry = "cargo-strict" }
+
+# Cargo omits versionless development dependencies when packaging. Underscores preserve the Rust imports in local tests.
+specta_serde = { package = "specta-serde", path = "specta-serde" }
+specta_typescript = { package = "specta-typescript", path = "specta-typescript" }
+specta-csharp = { path = "specta-csharp" }
+specta-effect = { path = "specta-effect" }
+specta-elm = { path = "specta-elm" }
+specta-go = { path = "specta-go" }
+specta-java = { path = "specta-java" }
+specta-kotlin = { path = "specta-kotlin" }
+specta-openapi = { path = "specta-openapi" }
+specta-python = { path = "specta-python" }
+specta-rescript = { path = "specta-rescript" }
+specta-rust = { path = "specta-rust" }
+specta-swift = { path = "specta-swift" }
+specta-util = { path = "specta-util" }
+specta-valibot = { path = "specta-valibot" }
+specta-zod = { path = "specta-zod" }
+
+Inflector = { version = "0.11", default-features = false }
+arrayvec = { version = ">=0.6, <0.8", default-features = false }
+bevy_ecs = { version = "0.20", default-features = false }
+bevy_input = { version = "0.20", default-features = false }
+bigdecimal = { version = "0.4", default-features = false }
+bit-vec = { version = "0.10", default-features = false }
+bson = { version = "3", default-features = false }
+bytes = { version = "1", default-features = false }
+bytesize = { version = "2", default-features = false }
+camino = { version = "1", default-features = false }
+chrono = { version = "0.4.49", registry = "cargo-upgrade", default-features = false }
+either = { version = "1.19", default-features = false }
+error-stack = { version = "0.8", default-features = false }
+geojson = { version = "1.0", default-features = false }
+glam = { version = "0.34", default-features = false }
+heapless = { version = "0.9", default-features = false }
+indexmap = { version = "2", default-features = false }
+insta = "1.49.0"
+ipnetwork = { version = "0.21", default-features = false }
+jiff = { version = "1.1", default-features = false }
+jsonschema = { version = "0.68.0", default-features = false }
+mac_address = { version = "1", default-features = false }
+ordered-float = { version = ">=3, <6", default-features = false }
+parking_lot = { version = "0.13.4", registry = "cargo-upgrade", default-features = false }
+proc-macro2 = { version = "1.0.114", registry = "cargo-upgrade" }
+quote = { version = "1.0.50", registry = "cargo-upgrade" }
+rust_decimal = { version = "1", default-features = false }
+rustc_version = "0.4.1"
+rustix = "1.1.7"
+semver = { version = "1", default-features = false }
+serde = { version = "1.0.230", default-features = false }
+serde_html_form = "0.4.2"
+serde_json = { version = "1.0.157", default-features = false }
+serde_yaml = { version = "0.9.34", default-features = false }
+small_ctor = "0.1.2"
 smallvec1 = { package = "smallvec", version = "=1", default-features = false }
 smallvec = { version = "2", default-features = false }
+smol_str = { version = "0.3", default-features = false }
+syn = { version = "3.0.15", registry = "cargo-upgrade", default-features = false }
+tempfile = "3.27.0"
+thiserror = { version = "2.1.3", registry = "cargo-strict" }
+time = { version = "0.3", default-features = false }
+tokio = { version = "1", default-features = false }
+toml = { version = "1.2.3", default-features = false }
+trybuild = { version = "1.0.131", registry = "cargo-strict" }
+uhlc = { version = "0.9", default-features = false }
+ulid = { version = "3.0", default-features = false }
+unicode-general-category = "1.1.0"
+unicode-ident = "1"
+unicode-normalization = "0.1"
+url = { version = "2", default-features = false }
+uuid = { version = "1.30.0", default-features = false }
+
+[patch.crates-io]
+# Derives and their callers must agree on the types used for tokens and syntax.
+proc-macro2 = { version = "1.0.114", registry = "cargo-upgrade" }
+quote = { version = "1.0.50", registry = "cargo-upgrade" }
+syn = { version = "3.0.15", registry = "cargo-upgrade" }
+thiserror = { version = "2.1.3", registry = "cargo-strict" }
+
+# Keep a single wasm-bindgen-shared provider across the browser bindings.
+js-sys = { version = "0.3.109", registry = "cargo-upgrade" }
+wasm-bindgen = { version = "0.2.132", registry = "cargo-upgrade" }
+wasm-bindgen-futures = { version = "0.4.82", registry = "cargo-upgrade" }
+web-sys = { version = "0.3.109", registry = "cargo-upgrade" }
 
 [workspace.lints.rust]
 unsafe_code = { level = "warn", priority = -1 } # ctor requires unsafe but is an optional feature

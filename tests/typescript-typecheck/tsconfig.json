@@ -1,12 +1,5 @@
 {
-  "compilerOptions": {
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "noEmit": true,
-    "skipLibCheck": true,
-    "strict": true,
-    "target": "es2022",
-    "types": []
-  },
+  "extends": "../../tsconfig.strict.json",
+  "compilerOptions": { "types": [] },
   "include": ["verify.ts", "generated/*.ts"]
 }

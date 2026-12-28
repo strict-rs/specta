@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.strict.json",
+  "files": [],
+  "references": [
+    { "path": "./tests/effect-typecheck" },
+    { "path": "./tests/typescript-typecheck" },
+    { "path": "./tests/valibot-typecheck" },
+    { "path": "./tests/zod-typecheck" }
+  ]
+}

@@ -1,12 +1,13 @@
 [package]
 name = "specta-python"
+publish = ["cargo-strict"]
 description = "Export your Rust types to Python"
 version = "0.0.5"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-python/latest/specta-python"
 keywords = ["specta", "python", "typesafe", "typing", "codegen"]
 categories = ["development-tools"]
@@ -23,12 +24,12 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta" }
-serde = { version = "1", default-features = false, optional = true }
-unicode-ident = "1"
-unicode-normalization = "0.1"
+specta.workspace = true
+serde = { workspace = true, optional = true }
+unicode-ident.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
-serde = { version = "1", features = ["derive"] }
-specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../specta-serde" }
+serde = { workspace = true, default-features = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta_serde.workspace = true

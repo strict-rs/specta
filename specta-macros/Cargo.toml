@@ -1,15 +1,17 @@
 [package]
 name = "specta-macros"
-rust-version.workspace = true
+publish = ["cargo-strict"]
 description = "Macros for specta. Don't use directly!"
 version = "2.0.0-rc.29"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta/latest/specta"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
+readme = "README.md"
 
 [lib]
 proc-macro = true
@@ -21,14 +23,16 @@ default = []
 serde = []
 # These will be enabled by `specta` or `specta-util` automatically as required. They depend on certain exports of it so enabling them manually is not useful.
 DO_NOT_USE_collect = []
+internal_fn_reflection = ["syn/full", "dep:Inflector"]
 
 [lints]
 workspace = true
 
 [dependencies]
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "3", default-features = false, features = [
+Inflector = { workspace = true, optional = true }
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = [
   "clone-impls",
   "derive",
   "parsing",
@@ -37,3 +41,6 @@ syn = { version = "3", default-features = false, features = [
   "visit",
   "visit-mut",
 ] }
+
+[dev-dependencies]
+syn = { workspace = true, features = ["extra-traits"] }

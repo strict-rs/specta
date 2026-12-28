@@ -2,10 +2,10 @@
   "private": true,
   "scripts": {
     "generate": "cargo run -p specta-tests --example typescript_typecheck",
-    "typecheck": "bun run generate && tsc -p tsconfig.json",
+    "typecheck": "bun run generate && bun check && tsc --project tsconfig.json",
     "test": "bun run typecheck"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   }
 }

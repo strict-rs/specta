@@ -1,16 +1,17 @@
 [package]
 name = "specta-util"
+publish = ["cargo-strict"]
 description = "High-level utilities for working with Specta"
 version = "0.0.16"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-util/latest/specta-util"
 keywords = ["async", "specta", "rspc", "typescript", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
+readme = "README.md"
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -20,7 +21,7 @@ all-features = true
 default = []
 
 ## Support for [serde](https://serde.rs)
-serde = ["dep:serde", "serde/derive", "serde/std", "specta/derive"]
+serde = ["dep:serde", "serde/derive", "serde/std", "specta/derive", "dep:specta-macros"]
 
 ## Enable the experimental `ty!` macro (builds a value implementing `Type` from a `json!`-style literal).
 unstable_ty_macro = ["dep:serde"]
@@ -29,8 +30,9 @@ unstable_ty_macro = ["dep:serde"]
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta" }
-serde = { version = "1", optional = true, default-features = false }
+specta.workspace = true
+specta-macros = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = "1"
+serde_json = { workspace = true, default-features = true }

@@ -26,20 +26,16 @@ impl Struct {
     }
 
     /// Starts building a struct with named fields.
-    pub fn named() -> StructBuilder<NamedFields> {
+    pub const fn named() -> StructBuilder<NamedFields> {
         StructBuilder {
-            fields: NamedFields {
-                fields: Default::default(),
-            },
+            fields: NamedFields { fields: Vec::new() },
         }
     }
 
     /// Starts building a tuple struct with unnamed fields.
-    pub fn unnamed() -> StructBuilder<UnnamedFields> {
+    pub const fn unnamed() -> StructBuilder<UnnamedFields> {
         StructBuilder {
-            fields: UnnamedFields {
-                fields: Default::default(),
-            },
+            fields: UnnamedFields { fields: Vec::new() },
         }
     }
 }

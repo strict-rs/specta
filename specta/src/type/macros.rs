@@ -1,13 +1,3 @@
-macro_rules! _impl_primitives {
-    ($($i:ident)+) => {$(
-        impl Type for $i {
-            fn definition(_: &mut Types) -> DataType {
-                DataType::Primitive(datatype::Primitive::$i)
-            }
-        }
-    )+};
-}
-
 macro_rules! _impl_tuple {
     ( impl $($i:ident),* ) => {
         #[allow(non_snake_case)]
@@ -529,7 +519,6 @@ macro_rules! _impl_passthrough {
 pub(crate) use _impl_ndt as impl_ndt;
 #[allow(unused_imports)]
 pub(crate) use _impl_passthrough as impl_passthrough;
-pub(crate) use _impl_primitives as impl_primitives;
 pub(crate) use _impl_tuple as impl_tuple;
 
 #[cfg(test)]
@@ -544,6 +533,45 @@ mod tests {
     struct InlineWrapper<T>(T);
     struct StringAlias<T>(T);
     struct Unused;
+
+    #[cfg(feature = "bevy_ecs020")]
+    #[test]
+    fn entity_maps_keep_the_key_fixed_when_the_value_is_also_an_entity() {
+        use bevy_ecs::entity::{Entity, EntityHashMap, EntityIndexMap};
+
+        let mut types = Types::default();
+        // Choosing `Entity` for V makes the concrete key and value identical. Only the value position should become a generic in the declaration.
+        let key = Entity::definition(&mut types);
+        for (name, root) in [
+            (
+                "EntityHashMap",
+                EntityHashMap::<Entity>::definition(&mut types),
+            ),
+            (
+                "EntityIndexMap",
+                EntityIndexMap::<Entity>::definition(&mut types),
+            ),
+        ] {
+            let DataType::Reference(Reference::Named(reference)) = root else {
+                panic!("expected a named map");
+            };
+            let declaration = types.get(&reference).expect("registered map");
+            assert_eq!(declaration.name, name);
+            let [value] = declaration.generics.as_ref() else {
+                panic!("only the value is generic");
+            };
+            assert_eq!(value.name, "V");
+            let Some(DataType::Map(map)) = &declaration.ty else {
+                panic!("expected the map body");
+            };
+            assert_eq!(map.key_ty(), &key);
+            assert_eq!(map.value_ty(), &DataType::Generic(value.reference()));
+            assert!(
+                matches!(reference.inner, NamedReferenceType::Reference { generics, .. }
+                if generics == [(value.reference(), key.clone())])
+            );
+        }
+    }
 
     impl_ndt!(
         "specta::type::macros::tests" NamedWrapper<T> where { T: Type } as T = named;

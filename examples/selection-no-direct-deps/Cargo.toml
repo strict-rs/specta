@@ -1,12 +1,16 @@
 [package]
 name = "selection-no-direct-deps"
+description = "Exercise selection! with specta-util as the only direct dependency"
 version = "0.0.0"
-edition = "2024"
-publish = false
+edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
 
 [dependencies]
-specta-util = { path = "../../specta-util", features = ["serde"] }
+specta-util = { workspace = true, features = ["serde"] }
 
 [lints]
 workspace = true

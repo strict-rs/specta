@@ -9,7 +9,38 @@ use specta::{
 };
 use specta_typescript::Typescript;
 use specta_util::Remapper;
-use specta_zod::{Layout, ObjectDeclaration, SchemaNames, Zod};
+use specta_zod::{Layout, ObjectDeclaration, SchemaNames, TypeAnnotations, Zod};
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntegerDomains {
+    signed8: i8,
+    signed16: i16,
+    signed32: i32,
+    unsigned8: u8,
+    unsigned16: u16,
+    unsigned32: u32,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct TextDomains {
+    text: String,
+    scalar: char,
+    words: HashMap<String, u8>,
+    scalars: HashMap<char, u8>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tree {
+    value: u8,
+    children: Vec<Tree>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct Forward {
+    tree: Tree,
+}
 
 #[derive(Type, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,6 +184,16 @@ struct OptionalFlatten {
 struct ProtoField {
     #[serde(rename = "__proto__")]
     prototype: String,
+}
+
+// Reserve the first candidate for the temporary key. The decoder must keep both properties when present and leave an omitted `__proto__` absent.
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptionalProto {
+    #[serde(rename = "$proto")]
+    label: String,
+    #[serde(rename = "__proto__")]
+    prototype: Option<u8>,
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -527,6 +568,7 @@ fn main() {
                 .register::<DefinedMapKey>()
                 .register::<OptionalFlatten>()
                 .register::<ProtoField>()
+                .register::<OptionalProto>()
                 .register::<GenericMapHolder>()
                 .register::<OpaqueTypes>()
                 .register::<ExternalEnum>()
@@ -603,11 +645,28 @@ fn main() {
         .register::<External>()
         .register::<Untagged>()
         .register::<Recursive>()
-        .register::<Generic>();
-    Zod::default()
+        .register::<Forward>()
+        .register::<TextDomains>()
+        .register::<IntegerDomains>();
+    let exporter = Zod::default()
         .schema_names(SchemaNames::ByDeclaration)
-        .object_declaration(ObjectDeclaration::Interface)
-        .export_to(out.join("records.ts"), &records, specta_serde::PhasesFormat)
+        .object_declaration(ObjectDeclaration::Interface);
+    // Both modules exercise the same concrete records. Add the generic factory only to the inferred export because explicit annotations require concrete declarations.
+    exporter
+        .clone()
+        .type_annotations(TypeAnnotations::Explicit)
+        .export_to(
+            out.join("explicit.ts"),
+            &records,
+            specta_serde::PhasesFormat,
+        )
+        .unwrap();
+    exporter
+        .export_to(
+            out.join("records.ts"),
+            &records.register::<Generic>(),
+            specta_serde::PhasesFormat,
+        )
         .unwrap();
 
     Zod::default()

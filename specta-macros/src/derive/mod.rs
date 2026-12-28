@@ -14,6 +14,8 @@ use self::generics::{
     pack_placeholder_name, path_type, resolve_ty_spec, rewrite_generics_with_placeholders,
     shares_field_isolation, type_with_inferred_ref_lifetimes, used_type_params,
 };
+#[cfg(feature = "internal_fn_reflection")]
+pub(crate) use self::serde::RenameRule;
 use self::serde::{ContainerRuntimeAttrs, Conversions};
 
 pub(crate) mod attr;

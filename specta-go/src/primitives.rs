@@ -11,8 +11,8 @@ use std::{
 use specta::{
     Types,
     datatype::{
-        DataType, Deprecated, Enum, Fields, Generic, NamedDataType, NamedReferenceType, Primitive,
-        Reference, Struct,
+        DataType, Deprecated, Enum, Fields, Generic, NamedDataType, NamedFields,
+        NamedReferenceType, Primitive, Reference, Struct, StructBuilder,
     },
 };
 use unicode_general_category::{GeneralCategory, get_general_category};
@@ -496,37 +496,32 @@ fn render_intersection(
     path: &mut Vec<String>,
     ctx: &mut Context,
 ) -> Result<String, Error> {
-    let mut fields = Vec::new();
+    let mut fields = Struct::named();
     let mut visited = BTreeSet::new();
     for element in elements {
         if !collect_intersection_fields(types, element, &mut fields, &mut visited) {
             return Ok("any".into());
         }
     }
-    if fields.is_empty() {
+    let combined = fields.build_struct();
+    if matches!(&combined.fields, Fields::Named(fields) if fields.fields.is_empty()) {
         return Ok("any".into());
     }
-    let mut combined = match Struct::named().build() {
-        DataType::Struct(strct) => strct,
-        _ => unreachable!("Struct::named builds a struct datatype"),
-    };
-    let Fields::Named(combined_fields) = &mut combined.fields else {
-        unreachable!("constructed a named struct")
-    };
-    combined_fields.fields = fields;
     render_struct(exporter, types, &combined, generics, path, ctx)
 }
 
 fn collect_intersection_fields(
     types: &Types,
     dt: &DataType,
-    output: &mut Vec<(Cow<'static, str>, specta::datatype::Field)>,
+    output: &mut StructBuilder<NamedFields>,
     visited: &mut BTreeSet<String>,
 ) -> bool {
     match dt {
         DataType::Struct(strct) => match &strct.fields {
             Fields::Named(fields) => {
-                output.extend(fields.fields.clone());
+                for (name, field) in &fields.fields {
+                    output.field_mut(name.clone(), field.clone());
+                }
                 true
             }
             Fields::Unit | Fields::Unnamed(_) => false,

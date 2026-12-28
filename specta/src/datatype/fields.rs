@@ -157,7 +157,7 @@ pub struct StructBuilder<F = ()> {
 impl StructBuilder<NamedFields> {
     /// Adds a named field and returns the updated builder.
     pub fn field(mut self, name: impl Into<Cow<'static, str>>, field: impl Into<Field>) -> Self {
-        self.fields.fields.push((name.into(), field.into()));
+        self.field_mut(name, field);
         self
     }
 
@@ -166,19 +166,39 @@ impl StructBuilder<NamedFields> {
         self.fields.fields.push((name.into(), field.into()));
     }
 
+    /// Builds a named struct ready for container metadata.
+    ///
+    /// Use this when a formatter needs to attach attributes to the whole record. The individual fields retain their own attributes. [`Self::build`] wraps the same struct in [`DataType::Struct`] immediately.
+    ///
+    /// ```rust
+    /// use specta::datatype::{DataType, Field, Fields, Primitive, Struct};
+    ///
+    /// let mut record = Struct::named()
+    ///     .field("id", Field::new(Primitive::u32.into()))
+    ///     .build_struct();
+    /// record.attributes.insert("api:version", 2_u32);
+    ///
+    /// assert!(matches!(record.fields, Fields::Named(_)));
+    /// assert_eq!(record.attributes.get_as::<u32>("api:version"), Some(&2));
+    /// assert!(matches!(DataType::from(record), DataType::Struct(_)));
+    /// ```
+    pub fn build_struct(self) -> Struct {
+        Struct {
+            fields: Fields::Named(self.fields),
+            attributes: Attributes::default(),
+        }
+    }
+
     /// Finalizes this builder into a [`DataType::Struct`] with named fields.
     pub fn build(self) -> DataType {
-        DataType::Struct(Struct {
-            fields: Fields::Named(self.fields),
-            attributes: Default::default(),
-        })
+        self.build_struct().into()
     }
 }
 
 impl StructBuilder<UnnamedFields> {
     /// Adds an unnamed field and returns the updated builder.
     pub fn field(mut self, field: impl Into<Field>) -> Self {
-        self.fields.fields.push(field.into());
+        self.field_mut(field);
         self
     }
 
@@ -187,11 +207,18 @@ impl StructBuilder<UnnamedFields> {
         self.fields.fields.push(field.into());
     }
 
+    /// Builds a tuple struct ready for container metadata.
+    ///
+    /// The fields remain in insertion order, including skipped positions. An empty tuple struct still has [`Fields::Unnamed`]. Use [`Struct::unit`] for a unit struct or [`Self::build`] to wrap the tuple struct directly in a [`DataType`].
+    pub fn build_struct(self) -> Struct {
+        Struct {
+            fields: Fields::Unnamed(self.fields),
+            attributes: Attributes::default(),
+        }
+    }
+
     /// Finalizes this builder into a [`DataType::Struct`] with unnamed fields.
     pub fn build(self) -> DataType {
-        DataType::Struct(Struct {
-            fields: Fields::Unnamed(self.fields),
-            attributes: Default::default(),
-        })
+        self.build_struct().into()
     }
 }

@@ -73,7 +73,7 @@ impl Python {
     }
 
     /// Configures the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }

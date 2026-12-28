@@ -27,6 +27,7 @@ mod errors;
 mod format_consistency;
 mod format_contract;
 mod format_fragments;
+mod functions;
 mod go;
 mod java;
 mod jsdoc;
@@ -42,6 +43,7 @@ mod macro_repr_transparent_enum;
 mod macro_structured_deprecated;
 mod macro_thiserror_attrs;
 mod maybe_undefined;
+mod native_outcomes;
 mod openapi;
 mod python;
 mod references;
@@ -79,6 +81,7 @@ mod swift;
 mod types;
 mod typescript;
 mod typescript_alias_analysis;
+mod typescript_check;
 mod typescript_precedence;
 mod utils;
 mod valibot;
@@ -88,9 +91,10 @@ pub use types::{types, types_phased};
 pub use utils::fs_to_string;
 
 #[test]
-fn compile_errors() {
-    let t = trybuild::TestCases::new();
+fn compile_errors() -> Result<(), trybuild::TryBuildError> {
+    let mut t = trybuild::TestCases::new();
     t.compile_fail("tests/macro/associated_items.rs");
     t.compile_fail("tests/macro/compile_error.rs");
     t.compile_fail("tests/macro/deprecated_type_override.rs");
+    t.run()
 }

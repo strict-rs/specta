@@ -230,21 +230,21 @@ impl OpenApi {
     }
 
     /// Configure JSON or YAML serialization.
-    pub fn output_format(mut self, output_format: OutputFormat) -> Self {
+    pub const fn output_format(mut self, output_format: OutputFormat) -> Self {
         self.output_format = output_format;
         self
     }
 
     /// Configure the OpenAPI Specification version of the emitted document.
     /// Documents target OpenAPI 3.1 unless told otherwise; see [`OasVersion`].
-    pub fn oas_version(mut self, oas_version: OasVersion) -> Self {
+    pub const fn oas_version(mut self, oas_version: OasVersion) -> Self {
         self.oas_version = oas_version;
         self
     }
 
     /// Configure whether OpenAPI 3.0-incompatible shapes are approximated or
     /// rejected. See [`SchemaMode`].
-    pub fn schema_mode(mut self, schema_mode: SchemaMode) -> Self {
+    pub const fn schema_mode(mut self, schema_mode: SchemaMode) -> Self {
         self.schema_mode = schema_mode;
         self
     }

@@ -607,6 +607,14 @@ fn conversion_parameter_is_part_of_the_declaration() {
             .collect::<Vec<_>>(),
         ["T"]
     );
+    let source = ConversionOnlyParameter::<String> {
+        marker: std::marker::PhantomData,
+        value: "omitted".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(source).expect("converted payload"),
+        serde_json::json!([])
+    );
 }
 
 #[test]
@@ -1143,15 +1151,24 @@ impl<T: Clone> From<GenericConversion<T>> for Vec<T> {
 
 #[test]
 fn conversion_attributes_use_generic_placeholders() {
-    let types = Types::default()
-        .register::<GenericConversion<String>>()
-        .register::<GenericConversion<bool>>();
-    let output = Typescript::default()
-        .export(&types, specta_serde::PhasesFormat)
-        .expect("generic conversions should export");
-
-    assert!(
-        output.contains("export type GenericConversion_Serialize<T> = T[];"),
-        "the conversion shape must depend on T, not on the first registered instantiation:\n{output}"
-    );
+    for types in [
+        Types::default()
+            .register::<GenericConversion<String>>()
+            .register::<GenericConversion<bool>>(),
+        Types::default()
+            .register::<GenericConversion<bool>>()
+            .register::<GenericConversion<String>>(),
+    ] {
+        let output = Typescript::default()
+            .export(&types, specta_serde::PhasesFormat)
+            .expect("generic conversions should export");
+        assert!(
+            output.contains("export type GenericConversion_Serialize<T> = T[];"),
+            "the conversion shape must depend on T, not on the first registered instantiation:\n{output}"
+        );
+        assert!(
+            output.contains("export type GenericConversion_Deserialize<T> = {\n\tvalue: T,"),
+            "{output}"
+        );
+    }
 }

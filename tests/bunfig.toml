@@ -1,0 +1,26 @@
+# The typecheck packages link to this file because Bun reads test, install, and run settings in the working directory.
+# Keep lint and formatting in the repository root. Bun looks up those sections in parent directories and resolves overrides from that directory.
+logLevel = "warn"
+telemetry = false
+
+[test]
+coverageSkipTestFiles = false
+coverageReporter = ["text", "lcov"]
+coverageDir = "./coverage"
+coverageThreshold = { lines = 0.8, functions = 0.8 }
+coverageIgnoreSourcemaps = false
+rerunEach = 3
+# The alias fixture declares inputs that exist only during type checking.
+pathIgnorePatterns = ["target/**", "test-target/**", "tests/.temp/**", "**/generated/**", "**/serde-aliases.test.ts"]
+
+[test.reporter]
+dots = true
+junit = "./coverage/junit.xml"
+
+[install]
+saveTextLockfile = true
+
+[run]
+bun = true
+shell = "bun"
+noOrphans = true

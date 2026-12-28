@@ -22,6 +22,7 @@ mod remapper;
 pub mod __private {
     pub use serde;
     pub use specta;
+    pub use specta_macros::selection_fields;
 
     /// Strip the `r#` prefix from a raw identifier.
     #[inline]

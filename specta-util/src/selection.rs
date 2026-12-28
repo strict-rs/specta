@@ -4,6 +4,10 @@
 /// implements [`serde::Serialize`] and [`specta::Type`], so it can be returned from
 /// an API without exposing the fields it leaves out.
 ///
+/// Selecting fields from a local variable moves only the selected fields. For a function call or other expression, the macro evaluates the input once before selecting fields. A list selection consumes the input iterator.
+///
+/// Use `as Name` to name the generated record. The field labels remain independent of that name and of the type parameters used for serialization. A field called `serde`, `specta`, or even `Name` keeps its spelling in both the serialized value and the reflected type.
+///
 /// ```
 /// use specta_util::selection;
 ///
@@ -98,8 +102,6 @@ macro_rules! selection {
     // Emit the module holding the selection type for a nested struct field.
     ( @module $field:ident { $($fields:tt)+ } ) => {
         pub mod $field {
-            use super::{__sp, __sd, __u};
-
             $crate::selection!(@declare Selection [] [] { $($fields)+ });
         }
     };
@@ -108,11 +110,9 @@ macro_rules! selection {
     ( @build $name:ident [$recv:tt] [] [] [] { $($field:ident),* $(,)? } ) => {{
         #[allow(non_camel_case_types)]
         mod selection {
-            use $crate::__private::{serde as __sd, specta as __sp, unraw as __u};
-
             $crate::selection!(@type $name [] [$($field,)*]);
         }
-        selection::$name { $($field: $recv.$field),* }
+        selection::record::$name { $($field: $recv.$field),* }
     }};
 
     // Declare the type *and* build the value in a single walk. Every field
@@ -122,11 +122,9 @@ macro_rules! selection {
     ( @build $name:ident [$($recv:tt)*] [$($items:tt)*] [$($fields:ident,)*] [$($init:tt)*] { } ) => {{
         #[allow(non_camel_case_types)]
         mod selection {
-            use $crate::__private::{serde as __sd, specta as __sp, unraw as __u};
-
             $crate::selection!(@type $name [$($items)*] [$($fields,)*]);
         }
-        selection::$name { $($init)* }
+        selection::record::$name { $($init)* }
     }};
     ( @build $name:ident [$($recv:tt)*] [$($items:tt)*] [$($fields:ident,)*] [$($init:tt)*]
         { $field:ident: { $($nested:tt)+ } $(, $($rest:tt)*)? } ) => {
@@ -135,7 +133,7 @@ macro_rules! selection {
             [$($items)* $crate::selection!(@module $field { $($nested)+ });]
             [$($fields,)* $field,]
             [$($init)* $field: $crate::selection!(@construct
-                [$($recv)*.$field] [selection::$field] Selection [] { $($nested)+ }),]
+                [$($recv)*.$field] [selection::nested::$field] Selection [] { $($nested)+ }),]
             { $($($rest)*)? })
     };
     ( @build $name:ident [$($recv:tt)*] [$($items:tt)*] [$($fields:ident,)*] [$($init:tt)*]
@@ -147,7 +145,7 @@ macro_rules! selection {
             [$($init)* $field: $($recv)*.$field
                 .into_iter()
                 .map(|v| $crate::selection!(@construct
-                    [v] [selection::$field] Selection [] { $($nested)+ }))
+                    [v] [selection::nested::$field] Selection [] { $($nested)+ }))
                 .collect::<Vec<_>>(),]
             { $($($rest)*)? })
     };
@@ -211,17 +209,17 @@ macro_rules! selection {
 
     ( @construct [$recv:tt] [$($module:tt)*] $name:ident []
         { $($field:ident),* $(,)? } ) => {
-        $($module)*::$name { $($field: $recv.$field),* }
+        $($module)*::record::$name { $($field: $recv.$field),* }
     };
     ( @construct [$($recv:tt)*] [$($module:tt)*] $name:ident [$($init:tt)*] { } ) => {
-        $($module)*::$name { $($init)* }
+        $($module)*::record::$name { $($init)* }
     };
     ( @construct [$($recv:tt)*] [$($module:tt)*] $name:ident [$($init:tt)*]
         { $field:ident: { $($nested:tt)+ } $(, $($rest:tt)*)? } ) => {
         $crate::selection!(@construct
             [$($recv)*] [$($module)*] $name
             [$($init)* $field: $crate::selection!(@construct
-                [$($recv)*.$field] [$($module)*::$field] Selection [] { $($nested)+ }),]
+                [$($recv)*.$field] [$($module)*::nested::$field] Selection [] { $($nested)+ }),]
             { $($($rest)*)? })
     };
     ( @construct [$($recv:tt)*] [$($module:tt)*] $name:ident [$($init:tt)*]
@@ -231,7 +229,7 @@ macro_rules! selection {
             [$($init)* $field: $($recv)*.$field
                 .into_iter()
                 .map(|v| $crate::selection!(@construct
-                    [v] [$($module)*::$field] Selection [] { $($nested)+ }))
+                    [v] [$($module)*::nested::$field] Selection [] { $($nested)+ }))
                 .collect::<Vec<_>>(),]
             { $($($rest)*)? })
     };
@@ -258,43 +256,53 @@ macro_rules! selection {
     // named field types stay named references, matching what the derive emits
     // for an inline type.
     ( @type $name:ident [$($items:tt)*] [$($fields:ident,)*] ) => {
-        $($items)*
+        // A nested field may have the same name as the enclosing record.
+        pub mod nested { $($items)* }
+        pub mod record {
+            $crate::__private::selection_fields!($crate::selection, $name, $($fields,)*);
+        }
+    };
 
-        pub struct $name<$($fields,)*> {
-            $(pub $fields: $fields,)*
+    ( @record $name:ident [$($field:ident: $parameter:ident),*] ) => {
+        // Each field gets its own type parameter, even if two selected values have the same Rust type. The field label is used only for access and the exported name.
+        pub struct $name<$($parameter,)*> {
+            $(pub $field: $parameter,)*
         }
 
-        impl<$($fields: self::__sd::Serialize,)*> self::__sd::Serialize
-            for $name<$($fields,)*>
+        impl<$($parameter: $crate::__private::serde::Serialize,)*> $crate::__private::serde::Serialize
+            for self::$name<$($parameter,)*>
         {
             fn serialize<__S>(
                 &self,
                 __serializer: __S,
             ) -> ::core::result::Result<__S::Ok, __S::Error>
             where
-                __S: self::__sd::Serializer,
+                __S: $crate::__private::serde::Serializer,
             {
-                let mut __state = self::__sd::Serializer::serialize_struct(
+                use $crate::__private::{serde, unraw};
+                let mut __state = serde::Serializer::serialize_struct(
                     __serializer,
-                    __u(stringify!($name)),
-                    const { [$(stringify!($fields)),*].len() },
+                    unraw(stringify!($name)),
+                    const { [$(stringify!($field)),*].len() },
                 )?;
-                $(self::__sd::ser::SerializeStruct::serialize_field(
+                $(serde::ser::SerializeStruct::serialize_field(
                     &mut __state,
-                    __u(stringify!($fields)),
-                    &self.$fields,
+                    unraw(stringify!($field)),
+                    &self.$field,
                 )?;)*
-                self::__sd::ser::SerializeStruct::end(__state)
+                serde::ser::SerializeStruct::end(__state)
             }
         }
 
-        impl<$($fields: self::__sp::Type,)*> self::__sp::Type for $name<$($fields,)*>
+        impl<$($parameter: $crate::__private::specta::Type,)*> $crate::__private::specta::Type
+            for self::$name<$($parameter,)*>
         {
-            fn definition(types: &mut self::__sp::Types) -> self::__sp::datatype::DataType {
-                self::__sp::datatype::Struct::named()
+            fn definition(types: &mut $crate::__private::specta::Types) -> $crate::__private::specta::datatype::DataType {
+                use $crate::__private::{specta, unraw};
+                specta::datatype::Struct::named()
                     $(.field(
-                        __u(stringify!($fields)),
-                        self::__sp::datatype::Field::new($fields::definition(types)),
+                        unraw(stringify!($field)),
+                        $parameter::definition(types),
                     ))*
                     .build()
             }
@@ -637,6 +645,51 @@ mod tests {
 
         let datatype = datatype_of(&selection, &mut types);
         assert_eq!(field_names(&datatype), ["type", "match"]);
+    }
+
+    #[test]
+    fn field_labels_cannot_shadow_record_or_serializer_types() {
+        use specta::{
+            Type, Types,
+            datatype::{DataType, Primitive, Struct},
+        };
+
+        fn reflected<T: Type>(_: &T) -> DataType {
+            T::definition(&mut Types::default())
+        }
+
+        #[expect(
+            non_snake_case,
+            reason = "the field must be named `__S` to exercise the serializer parameter collision"
+        )]
+        let selected = crate::selection!(owner(), {
+            name,
+            __S: 17_u8,
+            r#type: true,
+            pets: [{ name, age }],
+        } as name);
+        assert_eq!(
+            serde_json::to_value(&selected).expect("serialized fields"),
+            serde_json::json!({
+                "name": "Ada",
+                "__S": 17,
+                "type": true,
+                "pets": [{"name": "Tux", "age": 2}, {"name": "Pebble", "age": 4}],
+            })
+        );
+        assert_eq!(
+            reflected(&selected),
+            Struct::named()
+                .field("name", DataType::Primitive(Primitive::str))
+                .field("__S", DataType::Primitive(Primitive::u8))
+                .field("type", DataType::Primitive(Primitive::bool))
+                .field("pets", reflected(&selected.pets))
+                .build()
+        );
+        let nested = crate::selection!(owner(), { pets: [{ name }] } as pets);
+        assert_eq!(nested.pets[0].name, "Tux");
+        let bare = crate::selection!(owner(), { name } as name);
+        assert_eq!(bare.name, selected.name);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use specta::{
     datatype::{DataType, Fields, NamedReferenceType, Primitive, Reference},
 };
 
-fn inline_data_type(data_type: &DataType) -> &DataType {
+pub(super) fn inline_data_type(data_type: &DataType) -> &DataType {
     match data_type {
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
             NamedReferenceType::Inline { dt, .. } => inline_data_type(dt),
@@ -67,11 +67,68 @@ struct RecursiveNode {
 
 #[test]
 fn concrete_wrapper_generics_preserve_named_recursion() {
-    let data_type = named_data_type::<RecursiveNode>("RecursiveNode");
-    let debug = format!("{data_type:#?}");
+    let mut types = Types::default();
+    let root = RecursiveNode::definition(&mut types);
+    let DataType::Reference(Reference::Named(handle)) = &root else {
+        panic!("expected a named node");
+    };
+    let Some(DataType::Struct(node)) = &types.get(handle).expect("registered node").ty else {
+        panic!("expected a node body");
+    };
+    let Fields::Named(fields) = &node.fields else {
+        panic!("expected named fields");
+    };
+    assert!(matches!(fields.fields.as_slice(), [(name, child)]
+        if name == "child" && child.ty == Some(DataType::Nullable(Box::new(root)))));
+}
 
-    assert!(debug.contains("Reference"), "{debug}");
-    assert!(!debug.contains("Recursive("), "{debug}");
+/// A list or nullable wrapper contributes structure on the way back to the recursive declaration. Stopping at the wrapper would make an exporter report a cycle through `Vec` or `Option` instead of the user's type.
+#[test]
+fn inline_cycles_end_at_the_node_inside_passthrough_wrappers() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Tree {
+        #[specta(inline)]
+        children: Vec<Tree>,
+    }
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Chain {
+        #[specta(inline)]
+        next: Option<Box<Chain>>,
+    }
+
+    let mut types = Types::default();
+    for node in [Tree::definition(&mut types), Chain::definition(&mut types)] {
+        let DataType::Reference(Reference::Named(handle)) = &node else {
+            panic!("expected a named root");
+        };
+        let mut body = types
+            .get(handle)
+            .and_then(|ty| ty.ty.as_ref())
+            .expect("node body");
+        loop {
+            body = match inline_data_type(body) {
+                DataType::Struct(record) => {
+                    let Fields::Named(fields) = &record.fields else {
+                        panic!("expected named fields");
+                    };
+                    let [(_, edge)] = fields.fields.as_slice() else {
+                        panic!("expected one recursive field");
+                    };
+                    edge.ty.as_ref().expect("recursive field")
+                }
+                DataType::List(list) => &list.ty,
+                DataType::Nullable(inner) => inner,
+                DataType::Reference(Reference::Named(edge)) => {
+                    assert!(matches!(edge.inner, NamedReferenceType::Recursive(_)));
+                    assert_eq!(edge.with_generics(Vec::new()), *handle);
+                    break;
+                }
+                other => panic!("unexpected child {other:?}"),
+            };
+        }
+    }
 }
 
 #[test]
@@ -88,6 +145,36 @@ fn serialized_value_enums_are_untagged() {
     assert_untagged(&toml::Value::definition(&mut types));
 
     assert_untagged(&named_data_type::<bson::Bson>("Bson"));
+}
+
+/// A lookup by concrete type alone would bind both payloads to `T`. Check the symbolic declaration as well as the use site, where both arguments really are `u32`.
+#[test]
+fn same_concrete_result_arguments_keep_distinct_parameter_positions() {
+    let mut types = Types::default();
+    let DataType::Reference(Reference::Named(reference)) =
+        Result::<u32, u32>::definition(&mut types)
+    else {
+        panic!("expected a named Result");
+    };
+    let declaration = types.get(&reference).expect("registered Result");
+    let Some(DataType::Enum(result)) = &declaration.ty else {
+        panic!("expected a Result enum");
+    };
+    let NamedReferenceType::Reference { generics, .. } = &reference.inner else {
+        panic!("expected concrete Result arguments");
+    };
+    assert_eq!(generics.len(), 2);
+    assert_eq!(declaration.generics.len(), 2);
+    assert_eq!(result.variants.len(), 2);
+    for (index, (variant, parameter)) in [("Ok", "T"), ("Err", "E")].into_iter().enumerate() {
+        let generic = declaration.generics[index].reference();
+        assert_eq!(generic.name().as_ref(), parameter);
+        assert_eq!(generics[index], (generic.clone(), Primitive::u32.into()));
+        let (name, payload) = &result.variants[index];
+        assert_eq!(name, variant);
+        assert!(matches!(&payload.fields, Fields::Unnamed(fields)
+            if matches!(fields.fields.as_slice(), [field] if field.ty == Some(DataType::Generic(generic)))));
+    }
 }
 
 #[test]

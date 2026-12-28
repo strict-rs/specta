@@ -38,7 +38,16 @@ pub(crate) enum RenameRule {
 
 impl RenameRule {
     fn parse(lit: &LitStr) -> Result<Self> {
-        Ok(match lit.value().as_str() {
+        Self::from_spelling(&lit.value()).ok_or_else(|| {
+            syn::Error::new(
+                lit.span(),
+                format!("unsupported serde casing: `{}`", lit.value()),
+            )
+        })
+    }
+
+    pub(crate) fn from_spelling(spelling: &str) -> Option<Self> {
+        Some(match spelling {
             "lowercase" => Self::Lower,
             "UPPERCASE" => Self::Upper,
             "PascalCase" => Self::Pascal,
@@ -47,12 +56,7 @@ impl RenameRule {
             "SCREAMING_SNAKE_CASE" => Self::ScreamingSnake,
             "kebab-case" => Self::Kebab,
             "SCREAMING-KEBAB-CASE" => Self::ScreamingKebab,
-            _ => {
-                return Err(syn::Error::new(
-                    lit.span(),
-                    format!("unsupported serde casing: `{}`", lit.value()),
-                ));
-            }
+            _ => return None,
         })
     }
 

@@ -178,7 +178,9 @@ impl fmt::Debug for RecursiveInlineFrame {
 
 fn render_recursive_inline_generic(types: &Types, dt: &DataType) -> Cow<'static, str> {
     match dt {
-        DataType::Primitive(primitive) => Cow::Borrowed(primitive_type_name(primitive)),
+        // The cycle describes the Rust instantiation seen by the caller. Owned strings reflect as `str`, but a cycle through `Tree<String>` should still display `Tree<String>`.
+        DataType::Primitive(Primitive::str) => Cow::Borrowed("String"),
+        DataType::Primitive(primitive) => Cow::Borrowed(primitive.spelling()),
         DataType::Generic(generic) => generic.name().clone(),
         DataType::Reference(Reference::Named(reference)) => {
             render_recursive_inline_named(types, reference)
@@ -243,30 +245,6 @@ fn render_recursive_inline_map(types: &Types, map: &Map) -> Cow<'static, str> {
         render_recursive_inline_generic(types, map.key_ty()),
         render_recursive_inline_generic(types, map.value_ty())
     ))
-}
-
-fn primitive_type_name(primitive: &Primitive) -> &'static str {
-    match primitive {
-        Primitive::i8 => "i8",
-        Primitive::i16 => "i16",
-        Primitive::i32 => "i32",
-        Primitive::i64 => "i64",
-        Primitive::i128 => "i128",
-        Primitive::u8 => "u8",
-        Primitive::u16 => "u16",
-        Primitive::u32 => "u32",
-        Primitive::u64 => "u64",
-        Primitive::u128 => "u128",
-        Primitive::isize => "isize",
-        Primitive::usize => "usize",
-        Primitive::f16 => "f16",
-        Primitive::f32 => "f32",
-        Primitive::f64 => "f64",
-        Primitive::f128 => "f128",
-        Primitive::bool => "bool",
-        Primitive::str => "String",
-        Primitive::char => "char",
-    }
 }
 
 /// Reference to a type not understood by Specta's core datatype model.

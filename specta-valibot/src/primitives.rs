@@ -1,4 +1,6 @@
 //! Primitives provide building blocks for Specta-based libraries.
+//!
+//! When composing several expressions, collect the complete body of each output file and pass it to [`crate::runtime_helpers_for`]. This selects the support code for that file. [`crate::runtime_helpers`] provides the full set if you emit code incrementally.
 
 use std::{borrow::Cow, collections::HashSet, fmt::Write as _};
 
@@ -360,9 +362,20 @@ fn export_single_internal(
                     "{indent}export function {schema_name}{generics}({params}): v.GenericSchema<{input_type}, {output_type}>;"
                 )?;
             }
+            let projection = |direction: &str| {
+                let arguments = ndt
+                    .generics
+                    .iter()
+                    .map(|generic| format!("v.Infer{direction}<typeof {}>", generic.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{base_name}<{arguments}>")
+            };
+            let input = projection("Input");
+            let output = projection("Output");
             writeln!(
                 s,
-                "{indent}export function {schema_name}({}): v.GenericSchema<any> {{\n{indent}\treturn {schema_expr};\n{indent}}}",
+                "{indent}export function {schema_name}({}): v.GenericSchema<{input}, {output}> {{\n{indent}\treturn {schema_expr};\n{indent}}}",
                 fn_params
                     .into_iter()
                     .flatten()
@@ -458,8 +471,10 @@ fn resolved_typescript_map_key_alias(
 fn typescript_alias_datatype(dt: &mut DataType, map_key: bool, types: &Types) {
     match dt {
         DataType::Primitive(_) => {}
-        DataType::Generic(_) if map_key => {
-            *dt = DataType::Reference(specta_typescript::define("string"));
+        DataType::Generic(generic) if map_key => {
+            *dt = DataType::Reference(specta_typescript::primitives::serialized_generic_key(
+                generic,
+            ));
         }
         DataType::Generic(_) => {}
         DataType::List(list) => typescript_alias_datatype(&mut list.ty, map_key, types),
@@ -796,6 +811,21 @@ fn fields_contain_valibot_define(
 }
 
 fn replace_typescript_code(input: &str, from: &str, to: &str) -> String {
+    let mut copied_to = 0;
+    let mut output = String::with_capacity(input.len());
+    visit_identifiers(input, |index, _| {
+        if index >= copied_to && input[index..].starts_with(from) {
+            output.push_str(&input[copied_to..index]);
+            output.push_str(to);
+            copied_to = index + from.len();
+        }
+    });
+    output.push_str(&input[copied_to..]);
+    output
+}
+
+/// Visit code identifiers while leaving quoted field names, literal values, and documentation alone.
+pub(crate) fn visit_identifiers<'a>(input: &'a str, mut visit: impl FnMut(usize, &'a str)) {
     #[derive(Clone, Copy)]
     enum State {
         Code,
@@ -809,22 +839,22 @@ fn replace_typescript_code(input: &str, from: &str, to: &str) -> String {
     let bytes = input.as_bytes();
     let mut state = State::Code;
     let mut index = 0;
-    let mut copied_to = 0;
-    let mut output = String::with_capacity(input.len());
-
     while index < bytes.len() {
-        if matches!(state, State::Code)
-            && input.is_char_boundary(index)
-            && input[index..].starts_with(from)
-            && input[..index]
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
-        {
-            output.push_str(&input[copied_to..index]);
-            output.push_str(to);
-            index += from.len();
-            copied_to = index;
+        if matches!(state, State::Code) && input.is_char_boundary(index) {
+            let start = index;
+            for ch in input[index..].chars() {
+                if !ch.is_alphanumeric() && !matches!(ch, '_' | '$') {
+                    break;
+                }
+                index += ch.len_utf8();
+            }
+            if index != start {
+                visit(start, &input[start..index]);
+                continue;
+            }
+        }
+        if !input.is_char_boundary(index) {
+            index += 1;
             continue;
         }
 
@@ -863,9 +893,6 @@ fn replace_typescript_code(input: &str, from: &str, to: &str) -> String {
         }
         index += 1;
     }
-
-    output.push_str(&input[copied_to..]);
-    output
 }
 
 /// Generate an inline Valibot expression for a [`DataType`].
@@ -1827,7 +1854,7 @@ fn struct_dt(
                     type_render_stack,
                 )?;
                 if field.optional {
-                    write!(schema, "v.optional({value}),")?;
+                    write!(schema, "v.exactOptional({value}),")?;
                 } else {
                     write!(schema, "{value},")?;
                 }
@@ -2134,7 +2161,7 @@ fn enum_dt(
                     for key in missing {
                         write!(
                             exclusions,
-                            "\n\t{}: v.optional(v.never()),",
+                            "\n\t{}: v.exactOptional(v.never()),",
                             sanitise_key(key)
                         )?;
                     }
@@ -2209,7 +2236,7 @@ fn enum_variant_dt(
 
                 let key = sanitise_key(field_name);
                 if field.optional {
-                    write!(schema, "\n\t{key}: v.optional({value}),")?;
+                    write!(schema, "\n\t{key}: v.exactOptional({value}),")?;
                 } else {
                     write!(schema, "\n\t{key}: {value},")?;
                 }

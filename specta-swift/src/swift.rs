@@ -154,25 +154,25 @@ impl Swift {
     }
 
     /// Set the indentation style.
-    pub fn indent(mut self, style: IndentStyle) -> Self {
+    pub const fn indent(mut self, style: IndentStyle) -> Self {
         self.indent = style;
         self
     }
 
     /// Set the naming convention.
-    pub fn naming(mut self, convention: NamingConvention) -> Self {
+    pub const fn naming(mut self, convention: NamingConvention) -> Self {
         self.naming = convention;
         self
     }
 
     /// Set the generic type style.
-    pub fn generics(mut self, style: GenericStyle) -> Self {
+    pub const fn generics(mut self, style: GenericStyle) -> Self {
         self.generics = style;
         self
     }
 
     /// Set the optional type style.
-    pub fn optionals(mut self, style: OptionalStyle) -> Self {
+    pub const fn optionals(mut self, style: OptionalStyle) -> Self {
         self.optionals = style;
         self
     }
@@ -211,7 +211,7 @@ impl Swift {
     /// keep decoding against a newer producer (and re-encode what it read
     /// unchanged). The `JSONValue` type the case refers to is emitted alongside
     /// the types when it is needed.
-    pub fn unknown_variants(mut self, enabled: bool) -> Self {
+    pub const fn unknown_variants(mut self, enabled: bool) -> Self {
         self.unknown_variants = enabled;
         self
     }

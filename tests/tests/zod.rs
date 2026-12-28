@@ -681,7 +681,7 @@ fn zod_layout_namespaces_reexports_root_schema() {
         .layout(Layout::Namespaces)
         .export(&types, specta_serde::Format)
         .unwrap();
-    assert!(rendered.contains("export import Root = $s$.Root;"));
+    assert!(rendered.contains("export type Root = $s$.Root;"));
     assert!(rendered.contains("export import RootSchema = $s$.RootSchema;"));
 }
 

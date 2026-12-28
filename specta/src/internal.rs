@@ -1173,7 +1173,7 @@ impl Types {
                     let identity = *identities_iter.next().expect("one identity per parameter");
                     instantiation_generics.push((
                         Generic::new(Cow::Borrowed(name)),
-                        self.define_param_with(identity, definition),
+                        self.instantiation_argument(identity, definition),
                     ));
                 }
                 None => self.skip_param_slot(),

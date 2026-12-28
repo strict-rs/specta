@@ -52,9 +52,9 @@ function consumeEntry(entry: Pick<CatalogEntry, "modelId" | "modelPricing">) {
   return entry.modelPricing?.outputCost;
 }
 
-const structurallyAssigned: { modelId?: string | null } = raw.entries[0];
+const structurallyAssigned: { modelId?: string | null }[] = raw.entries;
 type EntryPresentation = Pick<CatalogEntry, "modelId" | "modelPricing" | "modelThinking" | "modelLimits" | "modelMetadata">;
-const presentation: EntryPresentation = raw.entries[0];
+const presentation: EntryPresentation[] = raw.entries;
 
 type QueryResult<T> = { data: T };
 function consumeQuery<T extends { entries: CatalogEntry[] }>(query: QueryResult<T>) {

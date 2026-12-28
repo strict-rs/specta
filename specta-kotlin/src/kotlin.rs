@@ -141,31 +141,31 @@ impl Kotlin {
     }
 
     /// Sets the output layout.
-    pub fn layout(mut self, layout: Layout) -> Self {
+    pub const fn layout(mut self, layout: Layout) -> Self {
         self.layout = layout;
         self
     }
 
     /// Sets indentation.
-    pub fn indent(mut self, indent: IndentStyle) -> Self {
+    pub const fn indent(mut self, indent: IndentStyle) -> Self {
         self.indent = indent;
         self
     }
 
     /// Sets identifier naming conversion.
-    pub fn naming(mut self, naming: NamingConvention) -> Self {
+    pub const fn naming(mut self, naming: NamingConvention) -> Self {
         self.naming = naming;
         self
     }
 
     /// Enables or disables serialization annotations.
-    pub fn serialization(mut self, serialization: Serialization) -> Self {
+    pub const fn serialization(mut self, serialization: Serialization) -> Self {
         self.serialization = serialization;
         self
     }
 
     /// Controls whether constructor properties are mutable.
-    pub fn mutable_properties(mut self, mutable: bool) -> Self {
+    pub const fn mutable_properties(mut self, mutable: bool) -> Self {
         self.mutable_properties = mutable;
         self
     }
@@ -176,13 +176,13 @@ impl Kotlin {
     /// Enabling it turns every enum into a sealed interface with a `Unknown(tag, content)`
     /// fallback so newer wire values survive a round trip. It has no effect unless
     /// [`Serialization::Kotlinx`] is selected.
-    pub fn unknown_variants(mut self, enabled: bool) -> Self {
+    pub const fn unknown_variants(mut self, enabled: bool) -> Self {
         self.unknown_variants = enabled;
         self
     }
 
     /// Configures how unknown exporter-specific opaque references are rendered.
-    pub fn unknown_types(mut self, policy: UnknownType) -> Self {
+    pub const fn unknown_types(mut self, policy: UnknownType) -> Self {
         self.unknown_types = policy;
         self
     }

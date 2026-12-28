@@ -1,16 +1,17 @@
 [package]
 name = "specta-jsonschema"
+publish = ["cargo-strict"]
 description = "Export your Rust types to a JSON Schema"
 version = "0.0.7"
-authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-jsonschema/latest/specta-jsonschema"
 keywords = ["async", "specta", "rspc", "jsonschema", "typesafe"]
 categories = ["web-programming", "asynchronous"]
-readme = "../README.md"
+readme = "README.md"
 
 # /bin/sh RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
 [package.metadata."docs.rs"]
@@ -23,14 +24,14 @@ workspace = true
 default = []
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
+specta.workspace = true
+serde = { workspace = true, default-features = true, features = ["derive"] }
+serde_json = { workspace = true, default-features = true }
+thiserror.workspace = true
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { path = "../specta-serde" }
-specta-util = { path = "../specta-util", features = ["serde"] }
-insta = { version = "1", features = ["json"] }
-jsonschema = { version = "0.68.0", default-features = false }
+specta = { workspace = true, features = ["derive", "collect"] }
+specta_serde.workspace = true
+specta-util = { workspace = true, features = ["serde"] }
+insta = { workspace = true, features = ["json"] }
+jsonschema.workspace = true

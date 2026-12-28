@@ -1,12 +1,13 @@
 [package]
 name = "specta-elm"
+publish = ["cargo-strict"]
 description = "Export your Rust types to Elm"
 version = "0.2.0"
-authors = ["vivi <javlocan@tutamail.com>", "Oscar Beaumont <oscar@otbeaumont.me>"]
-edition = "2024"
+authors = ["vivi <javlocan@tutamail.com>", "Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/specta-rs/specta"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/specta-elm/latest/specta-elm"
 keywords = ["elm", "specta", "typesafe"]
 categories = ["web-programming", "development-tools"]
@@ -20,10 +21,10 @@ all-features = true
 workspace = true
 
 [dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta" }
-serde_json = "1"
+specta.workspace = true
+serde_json = { workspace = true, default-features = true }
 
 [dev-dependencies]
-specta = { version = "=2.0.0-rc.29", path = "../specta", features = ["derive"] }
-insta = "1.49.0"
-tempfile = "3.27.0"
+specta = { workspace = true, features = ["derive"] }
+insta.workspace = true
+tempfile.workspace = true
