@@ -18,7 +18,9 @@
 //!     .unwrap();
 //! ```
 //!
-//! The default [`TypeAnnotations::Inferred`] supports generic schema factories. Call [`Zod::type_annotations`] with [`TypeAnnotations::Explicit`] to emit lazy schemas with a concrete `z.ZodType<T>` output. If a declaration still needs a generic factory, [`Error::render_error`] exposes [`RenderError::UnsupportedGeneric`] with the rejected declaration.
+//! The default [`TypeAnnotations::Inferred`] supports generic schema factories. Call [`Zod::type_annotations`] with [`TypeAnnotations::Explicit`] to emit lazy schemas with a concrete `z.ZodType<T>` output. By default, a declaration that still needs a factory produces [`RenderError::UnsupportedGeneric`]. Inspect it through [`Error::render_error`].
+//!
+//! Enable [`Zod::checked_factories`] to combine lazy concrete schemas and factories that declare their input and output types. Use [`Zod::export_projected`] to check every name in a graph that a formatter has already projected. When combining fragments from [`primitives`], check names across fragments in the surrounding module.
 //!
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc(
@@ -27,7 +29,7 @@
 )]
 
 mod error;
-mod map_keys;
+mod inputs;
 mod opaque;
 pub mod primitives;
 mod references;
@@ -37,11 +39,13 @@ mod schema_names;
 mod types;
 mod zod;
 
-pub use error::Error;
+pub use error::{Error, ErrorKind};
 pub use opaque::define;
 pub use references::collect_references;
-pub use render_error::RenderError;
+pub use render_error::{GenericIssue, RenderError};
 pub use schema_names::SchemaNames;
-pub use specta_typescript::ObjectDeclaration;
+pub use specta_typescript::{
+    ExportSource, MapKeyError, MapKeyIssue, NameCollision, ObjectDeclaration,
+};
 pub use types::{Any, Never, Unknown};
 pub use zod::{FrameworkExporter, Layout, TypeAnnotations, Zod};

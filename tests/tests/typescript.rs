@@ -915,27 +915,43 @@ fn typescript_errors_include_recursive_inline_error() {
             &Types::default().register::<RecursiveInlineContainer>(),
             specta_serde::Format,
         )
-        .unwrap_err();
+        .expect_err("the nested list would expand the same inline type again");
+    assert_eq!(
+        err.path().expect("recursive edge"),
+        [
+            "test::typescript::RecursiveInlineContainer",
+            "child",
+            "<list_item>",
+            "child",
+            "<list_item>",
+        ]
+    );
     assert_eq!(
         err.to_string(),
         format!(
-            "Found infinitely recursive inline named reference NamedReference {{ id: i:test::typescript::RecursiveInlineContainer, inner: Recursive(test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer) }} at \"test::typescript::RecursiveInlineContainer.child.child\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer\nRust type: test::typescript::RecursiveInlineContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::RecursiveInlineContainer.child -> std::vec::Vec\n  test::typescript::RecursiveInlineContainer.child -> test::typescript::RecursiveInlineContainer\n  test::typescript::RecursiveInlineContainer.child.child -> std::vec::Vec",
+            "Found infinitely recursive inline named reference NamedReference {{ id: i:test::typescript::RecursiveInlineContainer, inner: Recursive(test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer) }} at \"test::typescript::RecursiveInlineContainer.child.<list_item>.child.<list_item>\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer\nRust type: test::typescript::RecursiveInlineContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::RecursiveInlineContainer.child -> std::vec::Vec\n  test::typescript::RecursiveInlineContainer.child.<list_item> -> test::typescript::RecursiveInlineContainer\n  test::typescript::RecursiveInlineContainer.child.<list_item>.child -> std::vec::Vec",
             file!(),
             recursive_inline_line,
             14
         )
     );
 
-    let mut dt = DataType::Primitive(specta::datatype::Primitive::str);
-    for _ in 0..25 {
+    let mut dt = DataType::Primitive(Primitive::str);
+    for _ in 0..24 {
         dt = DataType::Nullable(Box::new(dt));
     }
-
-    let err = primitives::inline(&Typescript::default(), &Types::default(), &dt).unwrap_err();
-
+    let render = |ty: &DataType| primitives::inline(&Typescript::default(), &Types::default(), ty);
+    assert_eq!(render(&dt).expect("below the depth limit"), "string | null");
+    let err = render(&DataType::Nullable(Box::new(dt))).expect_err("at the depth limit");
+    assert!(matches!(
+        err.kind(),
+        specta_typescript::ErrorKind::InlineRecursionLimitExceeded { datatype, depth: 25, .. }
+            if **datatype == DataType::Primitive(Primitive::str)
+    ));
+    assert_eq!(err.path().expect("the complete path"), ["<nullable>"; 25]);
     assert_eq!(
         err.to_string(),
-        "Type recursion limit exceeded while expanding the provided inline type. Recursive inline types cannot be expanded because they would produce an infinite Typescript type."
+        "Type recursion limit exceeded after 25 inline expansions at \"<nullable>\" (25 times). Use a named reference to stop expanding a deeply nested or recursive type."
     );
 }
 
@@ -945,7 +961,6 @@ fn typescript_errors_include_recursive_inline_generic_cycle() {
     #[specta(collect = false)]
     struct UserId(String);
 
-    let node_line = line!() + 1;
     #[derive(Type)]
     #[specta(collect = false)]
     struct Node<T> {
@@ -967,17 +982,31 @@ fn typescript_errors_include_recursive_inline_generic_cycle() {
             &Types::default().register::<GenericCycleContainer>(),
             specta_serde::Format,
         )
-        .unwrap_err();
+        .expect_err("an inline Node<UserId> recurs through the children list");
+    assert_eq!(
+        err.path().expect("recursive edge"),
+        [
+            "test::typescript::GenericCycleContainer",
+            "node",
+            "children",
+            "<list_item>",
+        ]
+    );
+    let target = Node::<UserId>::definition(&mut Types::default());
+    assert!(matches!(
+        err.kind(),
+        specta_typescript::ErrorKind::InfiniteRecursiveInlineType { reference, cycle, .. }
+            if DataType::Reference(Reference::Named(reference.with_generics(cycle.generics().to_vec()))) == target
+    ));
     assert_eq!(
         err.to_string(),
         format!(
-            "Found infinitely recursive inline named reference NamedReference {{ id: i:test::typescript::Node, inner: Recursive(test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>) }} at \"test::typescript::GenericCycleContainer.node.children\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>\nRust type: test::typescript::GenericCycleContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::GenericCycleContainer.node -> test::typescript::Node\n  test::typescript::GenericCycleContainer.node.children -> std::vec::Vec",
+            "Found infinitely recursive inline named reference NamedReference {{ id: i:test::typescript::Node, inner: Recursive(test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>) }} at \"test::typescript::GenericCycleContainer.node.children.<list_item>\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>\nRust type: test::typescript::GenericCycleContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::GenericCycleContainer.node -> test::typescript::Node\n  test::typescript::GenericCycleContainer.node.children -> std::vec::Vec",
             file!(),
             container_line,
             14
         )
     );
-    let _ = node_line;
 }
 
 #[test]

@@ -20,9 +20,9 @@ type Location = Vec<Cow<'static, str>>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct RenderContext<'a, 'state> {
-    pub exporter: &'a Python,
-    pub types: &'a Types,
-    pub current_module: &'a str,
+    exporter: &'a Python,
+    types: &'a Types,
+    current_module: &'a str,
     state: Option<&'state RefCell<RenderState>>,
     generic_helper: Option<usize>,
 }

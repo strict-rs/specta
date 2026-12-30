@@ -6,6 +6,15 @@ use specta::datatype::{OpaqueReference, RecursiveInlineType};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// A wire constraint is invalid or cannot be expressed by this JSON Schema vocabulary.
+    #[error("invalid refinement at {path}: {source}")]
+    InvalidRefinement {
+        /// The location of the constrained value.
+        path: String,
+        /// The original rule, subject, and reason.
+        source: Box<specta::datatype::InvalidRefinement>,
+    },
+
     /// Failed to create the parent directory for an exported schema.
     #[error("failed to create directory '{}': {source}", path.display())]
     CreateDir {

@@ -2,7 +2,7 @@
 name = "specta-serde"
 publish = ["cargo-strict"]
 description = "Serde support for Specta"
-version = "0.0.16"
+version = "0.1.0"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
 edition.workspace = true
 rust-version.workspace = true

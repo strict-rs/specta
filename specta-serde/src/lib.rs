@@ -7,10 +7,11 @@
 //! - Use [`PhasesFormat`] when serde behavior differs by direction (for example
 //!   deserialize-widening enums, asymmetric conversion attributes, or explicit
 //!   [`Phased`] overrides).
+//! - Pass [`Phase::Serialize`] or [`Phase::Deserialize`] directly to an exporter when the entire module describes one direction. This also selects the wire types of generic bounds and defaults before rendering.
 //!
 //! # Inspecting a projection
 //!
-//! Pass the formatter directly to an exporter when you only need the generated output. To inspect the graph or handle a Serde failure yourself, call [`Format::resolve_types`] or [`PhasesFormat::resolve_types`]. The [`specta::Format`] implementations use the same operations. The direct methods return [`Error`] so you can match [`Error::kind`] without downcasting.
+//! Pass the formatter directly to an exporter when you only need the generated output. To inspect the graph or handle a Serde failure yourself, call [`Format::resolve_types`], [`PhasesFormat::resolve_types`], or [`Phase::resolve_types`]. The [`specta::Format`] implementations use the same operations. The direct methods return [`Error`] so you can match [`Error::kind`] without downcasting. [`Error::declaration`] identifies the source declaration and [`Error::path`] preserves each step within it. Two declarations expanded at one macro invocation can share a name and source location.
 //!
 //! For example, a service might accept `Request` and send `Response` for the same Rust type. A shared declaration cannot have both names. Inspect the two names in the error, then use the original registry to build separate declarations.
 //!
@@ -38,6 +39,10 @@
 //! ```
 //!
 //! To follow a reference in one direction, use [`select_phase_datatype`] with the projected registry. Its example follows the same root type through both phases.
+//!
+//! For a failure with several possible causes, inspect [`Error::issue`]. For example, [`ProjectionIssue::NonTrailingOmission`] identifies both the tuple element that can disappear and the one that would shift into its place. [`Error::subject`] borrows the rejected input even when projection had already renamed fields in its working copy.
+//!
+//! A wire validator checks values before Rust constructs a domain value. For example, a set can read `["a", "a"]` and store one element. Its serialized array contains unique elements. The input graph therefore permits repeated values, while the output graph retains [`specta::datatype::List::unique`]. Use [`specta::datatype::Refinement::Unique`] to require unique scalar values on input as well. In that case the Rust decoder must enforce the same rule.
 //!
 //! # Field aliases and unknown keys
 //!
@@ -169,6 +174,7 @@ use specta::{
 
 mod error;
 mod inflection;
+mod issue;
 mod keys;
 mod parser;
 mod phased;
@@ -180,11 +186,34 @@ use parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs};
 use phased::PhasedTy;
 use repr::EnumRepr;
 
-pub use error::{Error, ErrorKind};
+pub use error::{Conversion, Error, ErrorKind, ProjectionStep};
+pub use issue::ProjectionIssue;
 pub use keys::{DeserializeKey, DeserializeKeys, OpenReason, ValueKind, deserialize_keys};
 pub use phased::{Phased, phased};
 
-/// Selects which directional type shape to use with [`PhasesFormat`].
+/// The direction of the Rust operation at the wire boundary.
+///
+/// Use a `Phase` directly as a [`specta::Format`] when the entire export serves one direction. This keeps one declaration per Rust type, including recursion and generic defaults. Use [`PhasesFormat`] to emit both directions in one graph, then [`select_phase_datatype`] to select a use site.
+///
+/// ```rust
+/// use serde::{Deserialize, Serialize};
+/// use specta::{Type, Types};
+/// use specta_serde::Phase;
+///
+/// #[derive(Type, Serialize, Deserialize)]
+/// #[serde(rename(serialize = "Sent", deserialize = "Received"))]
+/// struct Message {
+///     body: String,
+/// }
+///
+/// let types = Types::default().register::<Message>();
+/// let sent = Phase::Serialize.resolve_types(&types)?;
+/// let received = Phase::Deserialize.resolve_types(&types)?;
+/// assert!(sent.iter_unsorted().any(|ty| ty.name == "Sent"));
+/// assert!(received.iter_unsorted().any(|ty| ty.name == "Received"));
+/// assert!(types.iter_unsorted().any(|ty| ty.name == "Message"));
+/// # Ok::<(), specta_serde::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     /// The shape used when Rust serializes data to the wire.
@@ -218,6 +247,7 @@ macro_rules! impl_format {
 
 impl_format!(Format);
 impl_format!(PhasesFormat);
+impl_format!(Phase);
 
 /// Applies serde-aware rewrites to a single shared type graph.
 ///
@@ -252,44 +282,7 @@ impl Format {
     /// Returns an [`Error`] if the attributes are invalid or the two directions require incompatible declarations. For directional differences, see [the projection example](crate#inspecting-a-projection) and [`PhasesFormat`].
     pub fn resolve_types(&self, types: &Types) -> Result<Cow<'_, Types>, Error> {
         validate::validate_for_mode(types, validate::ApplyMode::Unified)?;
-
-        let mut out = types.clone();
-        let registered = HashMap::<NamedReference, SplitHandles>::new();
-        let mut rewrite_err = None;
-
-        out.for_each_named_mut(|ndt| {
-            if rewrite_err.is_some() {
-                return;
-            }
-
-            let ndt_name = ndt.name.to_string();
-            // Compute the container rename before `rewrite_datatype_for_phase` runs: some
-            // rewrites (e.g. enum representation lowering) clear the container's serde
-            // attributes once applied, so the rename must be read from the untouched type.
-            if let Err(err) = rewrite_named_type_for_phase(ndt, PhaseRewrite::Unified) {
-                rewrite_err = Some(err);
-                return;
-            }
-
-            if let Some(ty) = ndt.ty.as_mut()
-                && let Err(err) = rewrite_datatype_for_phase(
-                    ty,
-                    PhaseRewrite::Unified,
-                    types,
-                    &registered,
-                    Some(ndt_name.as_str()),
-                )
-            {
-                rewrite_err = Some(err);
-            }
-        });
-
-        if let Some(err) = rewrite_err {
-            return Err(err);
-        }
-
-        specialise_optional_flattened_references(&mut out);
-        Ok(Cow::Owned(out))
+        resolve_unsplit_graph(types, PhaseRewrite::Unified).map(Cow::Owned)
     }
 
     /// Apply unified Serde rules to a single node using the registry returned by [`Self::resolve_types`]. That registry supplies the validated definitions for named references.
@@ -316,16 +309,17 @@ impl Format {
                 validate::ApplyMode::Unified,
             )?;
 
-            let mut dt = dt.clone();
+            let mut projected = dt.clone();
             rewrite_datatype_for_phase(
-                &mut dt,
+                &mut projected,
                 PhaseRewrite::Unified,
                 types,
                 &HashMap::new(),
                 None,
-            )?;
-            specialise_optional_flattened_reference(&mut dt, types, &mut HashSet::new());
-            Ok(dt)
+            )
+            .map_err(|error| error.with_rewrite_input(dt))?;
+            specialise_optional_flattened_reference(&mut projected, types, &mut HashSet::new());
+            Ok(projected)
         })?;
 
         Ok(Cow::Owned(mapped))
@@ -378,15 +372,19 @@ impl PhasesFormat {
         // this only runs for a graph that has at least one such declaration.
         let mut split = vec![false; originals.len()];
         let mut splits_locally = false;
-        for (position, (_, ndt)) in originals.iter().enumerate() {
+        for (position, (key, ndt)) in originals.iter().enumerate() {
             // An overridden type keeps its container attributes on the
             // declaration, so a per-phase container rename splits it even when
             // the replacement body is phase-symmetric.
-            let body_differs = ndt
-                .ty
-                .as_ref()
-                .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false));
-            let (serialize_name, deserialize_name) = phase_container_names(ndt)?;
+            let mut body_differs = false;
+            for ty in declaration_types(ndt) {
+                if has_local_phase_difference(ty).map_err(|err| err.in_reference(types, key))? {
+                    body_differs = true;
+                    break;
+                }
+            }
+            let (serialize_name, deserialize_name) =
+                phase_container_names(ndt).map_err(|err| err.in_reference(types, key))?;
             split[position] = body_differs || serialize_name != deserialize_name;
             splits_locally |= split[position];
         }
@@ -404,10 +402,11 @@ impl PhasesFormat {
 
             let mut dependents = vec![Vec::new(); originals.len()];
             let mut deps = HashSet::new();
-            for (position, (_, original)) in originals.iter().enumerate() {
+            for (position, (key, original)) in originals.iter().enumerate() {
                 deps.clear();
-                if let Some(ty) = &original.ty {
-                    collect_dependencies(ty, types, &mut deps)?;
+                for ty in declaration_types(original) {
+                    collect_dependencies(ty, types, &mut deps)
+                        .map_err(|err| err.in_reference(types, key))?;
                 }
                 for dep in &deps {
                     if let Some(&target) = index.get(dep) {
@@ -473,24 +472,18 @@ impl PhasesFormat {
                 continue;
             };
 
-            if let Some(ty) = generated_types_for_phase.serialize.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
+            for (ndt, phase) in [
+                (
+                    &mut generated_types_for_phase.serialize,
                     PhaseRewrite::Serialize,
-                    types,
-                    &registered,
-                    Some(original.name.as_ref()),
-                )?;
-            }
-
-            if let Some(ty) = generated_types_for_phase.deserialize.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
+                ),
+                (
+                    generated_types_for_phase.deserialize.as_mut(),
                     PhaseRewrite::Deserialize,
-                    types,
-                    &registered,
-                    Some(original.name.as_ref()),
-                )?;
+                ),
+            ] {
+                rewrite_declaration(ndt, original, types, &registered, phase)
+                    .map_err(|err| err.in_reference(types, key))?;
             }
         }
 
@@ -522,24 +515,21 @@ impl PhasesFormat {
         // tagged variant refuses to merge a payload that is already a phase
         // wrapper — so nothing repeats once the handles exist.
         for generated_types_for_phase in generated.values_mut() {
-            let remap = |phase, ty: &mut Option<DataType>| {
-                if let Some(ty) = ty.as_mut() {
-                    SplitReferenceRemap {
-                        phase,
-                        original_types: types,
-                        registered: &registered,
-                    }
-                    .datatype(ty);
+            let remap = |phase, ndt: &mut NamedDataType| {
+                let remap = SplitReferenceRemap {
+                    phase,
+                    original_types: types,
+                    registered: &registered,
+                };
+                for ty in declaration_types_mut(ndt) {
+                    remap.datatype(ty);
                     defer_fully_optional_alias_unions(ty);
                 }
             };
-            remap(
-                Phase::Serialize,
-                &mut generated_types_for_phase.serialize.ty,
-            );
+            remap(Phase::Serialize, &mut generated_types_for_phase.serialize);
             remap(
                 Phase::Deserialize,
-                &mut generated_types_for_phase.deserialize.ty,
+                &mut generated_types_for_phase.deserialize,
             );
         }
 
@@ -560,11 +550,12 @@ impl PhasesFormat {
             {
                 if let Some(registered) = out.get_mut(reference) {
                     registered.ty = generated.ty;
+                    registered.generics = generated.generics;
                 }
             }
         }
 
-        for (position, (key, _)) in originals.iter().enumerate() {
+        for (position, (key, original)) in originals.iter().enumerate() {
             if split[position] {
                 continue;
             }
@@ -572,21 +563,8 @@ impl PhasesFormat {
                 continue;
             };
 
-            let ndt_name = ndt.name.to_string();
-            // As above: apply the container rename before `rewrite_datatype_for_phase`
-            // mutates (and, for some enum representations, clears) the container's
-            // serde attributes.
-            rewrite_named_type_for_phase(ndt, PhaseRewrite::Unified)?;
-
-            if let Some(ty) = ndt.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
-                    PhaseRewrite::Unified,
-                    types,
-                    &registered,
-                    Some(ndt_name.as_str()),
-                )?;
-            }
+            rewrite_unsplit_declaration(ndt, original, types, &registered, PhaseRewrite::Unified)
+                .map_err(|err| err.in_reference(types, key))?;
         }
 
         for (key, original) in &originals {
@@ -607,7 +585,8 @@ impl PhasesFormat {
             // the untouched original; authored-distinct per-phase renames keep
             // the Rust name because there is no single user-authored name to
             // give the wrapper.
-            let wrapper_rename = symmetric_container_rename(original)?;
+            let wrapper_rename =
+                symmetric_container_rename(original).map_err(|err| err.in_reference(types, key))?;
 
             let generic_args = ndt
                 .generics
@@ -654,11 +633,49 @@ impl PhasesFormat {
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, Error> {
+        Phase::Serialize.resolve_type(types, dt)
+    }
+}
+
+impl Phase {
+    /// Build the selected wire graph, preserving the original declaration handles.
+    ///
+    /// A default or bound can itself be a [`Phased`] type. Choosing the direction before rendering gives the parameter a single meaning throughout the graph. A container's directional rename still applies. No synthetic phase suffix is added.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native projection error for an invalid declaration or a missing wire representation. Every registered declaration is an export root.
+    pub fn resolve_types(&self, types: &Types) -> Result<Cow<'_, Types>, Error> {
+        validate::validate_for_mode(types, validate::ApplyMode::Single(*self))?;
+        resolve_unsplit_graph(types, self.rewrite()).map(Cow::Owned)
+    }
+
+    const fn rewrite(self) -> PhaseRewrite {
+        match self {
+            Self::Serialize => PhaseRewrite::Serialize,
+            Self::Deserialize => PhaseRewrite::Deserialize,
+        }
+    }
+
+    /// Resolve a single node using the graph returned by [`Self::resolve_types`].
+    ///
+    /// As with [`PhasesFormat::resolve_type`], the caller descends into unchanged nodes. [`Types::format`] performs that walk for registered roots.
+    ///
+    /// # Errors
+    ///
+    /// Returns the rejected node's projection failure in the selected direction.
+    pub fn resolve_type<'a>(
+        &self,
+        types: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, Error> {
         // A primitive, container or plain reference is unchanged, and the
         // caller descends into it. Answering that first keeps the body index
         // below out of the walk's hot path, which visits far more of those
         // nodes than containers.
-        if unchanged_by_map_type(dt, types) {
+        if unchanged_by_map_type(dt, types)
+            && !matches!(dt, DataType::List(list) if *self == Self::Deserialize && list.unique)
+        {
             return Ok(Cow::Borrowed(dt));
         }
 
@@ -679,26 +696,13 @@ impl PhasesFormat {
         }
 
         let map = || {
-            let mut selected = select_phase_datatype(dt, types, Phase::Serialize);
+            let mut selected = select_phase_datatype(dt, types, *self);
 
-            // Only the serialize phase is selected and rewritten here, so
-            // validation must treat deserialize-only shapes (e.g. a
-            // `#[serde(flatten, skip_serializing)]` field, dropped by the
-            // serialize rewrite) as unreachable.
-            validate::validate_datatype_for_mode_shallow(
-                &selected,
-                types,
-                validate::ApplyMode::Phases,
-                Phase::Serialize,
-            )?;
+            // A field such as `#[serde(flatten, skip_serializing)]` participates only in deserialization. Validate its shape only in the direction that can reach it.
+            validate::validate_datatype_for_phase_shallow(&selected, types, *self)?;
 
-            rewrite_datatype_for_phase(
-                &mut selected,
-                PhaseRewrite::Serialize,
-                types,
-                &HashMap::new(),
-                None,
-            )?;
+            rewrite_datatype_for_phase(&mut selected, self.rewrite(), types, &HashMap::new(), None)
+                .map_err(|error| error.with_rewrite_input(dt))?;
             specialise_optional_flattened_reference(&mut selected, types, &mut HashSet::new());
             Ok(selected)
         };
@@ -909,7 +913,10 @@ fn select_phase_datatype_inner(ty: &mut DataType, types: &Types, phase: Phase) {
                 select_phase_datatype_inner(ty, types, phase);
             }
         }
-        DataType::List(list) => select_phase_datatype_inner(&mut list.ty, types, phase),
+        DataType::List(list) => {
+            project_set(list, phase);
+            select_phase_datatype_inner(&mut list.ty, types, phase);
+        }
         DataType::Map(map) => {
             select_phase_datatype_inner(map.key_ty_mut(), types, phase);
             select_phase_datatype_inner(map.value_ty_mut(), types, phase);
@@ -934,12 +941,14 @@ fn select_phase_datatype_inner(ty: &mut DataType, types: &Types, phase: Phase) {
                 .as_ref()
                 .and_then(|ty| select_split_wrapper_variant(ty, phase))
             {
-                // Project the arguments on the selected copy, leaving the original recursion trace intact.
-                instantiate_phase_selection(&mut selected, named_reference_generics(reference));
+                // A wrapper refers to the twins with symbolic arguments. Keep exactly the arguments the caller supplied, including those on a recursive edge. Omitted arguments use the selected twin's defaults. Leaving a symbolic slot there would introduce a free parameter.
+                if let DataType::Reference(Reference::Named(target)) = &mut selected {
+                    *target = target.with_generics(reference.generics().to_vec());
+                }
                 select_phase_datatype_inner(&mut selected, types, phase);
                 *ty = selected;
             } else {
-                for (_, dt) in named_reference_generics_mut(reference) {
+                for dt in reference.arguments_mut() {
                     select_phase_datatype_inner(dt, types, phase);
                 }
             }
@@ -947,6 +956,13 @@ fn select_phase_datatype_inner(ty: &mut DataType, types: &Types, phase: Phase) {
         DataType::Reference(Reference::Opaque(_))
         | DataType::Generic(_)
         | DataType::Primitive(_) => {}
+    }
+}
+
+/// A set inserts each decoded item, so repeated input is valid even though the encoder visits each value only once. An explicit `Refinement::Unique` lives on the surrounding newtype and still rejects repeated inputs.
+fn project_set(list: &mut specta::datatype::List, phase: Phase) {
+    if phase == Phase::Deserialize {
+        list.unique = false;
     }
 }
 
@@ -1015,51 +1031,6 @@ fn select_split_wrapper_variant(ty: &DataType, phase: Phase) -> Option<DataType>
     field.ty.clone()
 }
 
-/// Applies a use-site generic environment to a selected phase projection.
-///
-/// Generated wrappers store symbolic `Generic` arguments because their
-/// declaration is shared. Selecting one from a concrete reference must carry
-/// the concrete arguments across, or the projection escapes with an unbound T.
-fn instantiate_phase_selection(
-    selected: &mut DataType,
-    source_generics: &[(specta::datatype::Generic, DataType)],
-) {
-    let DataType::Reference(Reference::Named(reference)) = selected else {
-        return;
-    };
-    let NamedReferenceType::Reference { generics, .. } = &mut reference.inner else {
-        return;
-    };
-
-    for (generic, ty) in generics {
-        if matches!(ty, DataType::Generic(_))
-            && let Some((_, concrete)) =
-                source_generics.iter().find(|(source, _)| source == generic)
-        {
-            *ty = concrete.clone();
-        }
-    }
-}
-
-fn named_reference_generics(
-    reference: &NamedReference,
-) -> &[(specta::datatype::Generic, DataType)] {
-    match &reference.inner {
-        NamedReferenceType::Reference { generics, .. } => generics,
-        NamedReferenceType::Recursive(cycle) => cycle.generics(),
-        NamedReferenceType::Inline { .. } => &[],
-    }
-}
-
-fn named_reference_generics_mut(
-    reference: &mut NamedReference,
-) -> &mut [(specta::datatype::Generic, DataType)] {
-    match &mut reference.inner {
-        NamedReferenceType::Reference { generics, .. } => generics,
-        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &mut [],
-    }
-}
-
 #[derive(Debug, Clone)]
 struct SplitGeneratedTypes {
     serialize: NamedDataType,
@@ -1112,6 +1083,89 @@ impl FlattenedKeys {
     fn contains(&self, key: &str) -> bool {
         self.any || self.exact.contains(key)
     }
+}
+
+// Bounds and defaults can be the only edges to a declaration with two wire shapes. Discover those edges and rewrite them in the same order as the body.
+fn declaration_types(ndt: &NamedDataType) -> impl Iterator<Item = &DataType> {
+    ndt.ty
+        .iter()
+        .chain(ndt.generics.iter().flat_map(|g| g.datatypes()))
+}
+
+fn declaration_types_mut(ndt: &mut NamedDataType) -> impl Iterator<Item = &mut DataType> {
+    // Keep shared static parameter lists borrowed when there is no datatype to rewrite.
+    let parameters = ndt
+        .generics
+        .iter()
+        .any(|g| g.datatypes().next().is_some())
+        .then(|| ndt.generics.to_mut());
+    ndt.ty.iter_mut().chain(
+        parameters
+            .into_iter()
+            .flatten()
+            .flat_map(|g| g.datatypes_mut()),
+    )
+}
+
+fn resolve_unsplit_graph(types: &Types, mode: PhaseRewrite) -> Result<Types, Error> {
+    let mut out = types.clone();
+    let registered = HashMap::new();
+    for (key, original) in types.iter_references() {
+        if let Some(ndt) = out.get_mut(&key) {
+            rewrite_unsplit_declaration(ndt, original, types, &registered, mode)
+                .map_err(|err| err.in_reference(types, &key))?;
+        }
+    }
+    specialise_optional_flattened_references(&mut out);
+    Ok(out)
+}
+
+fn rewrite_unsplit_declaration(
+    ndt: &mut NamedDataType,
+    original: &NamedDataType,
+    types: &Types,
+    registered: &HashMap<NamedReference, SplitHandles>,
+    mode: PhaseRewrite,
+) -> Result<(), Error> {
+    // Read the container rename before `rewrite_datatype_for_phase` runs. Enum lowering clears the Serde attributes after applying them, and the original name still selects the container tag in both directions.
+    rewrite_named_type_for_phase(ndt, mode)?;
+    rewrite_declaration(ndt, original, types, registered, mode)
+}
+
+fn rewrite_declaration(
+    ndt: &mut NamedDataType,
+    original: &NamedDataType,
+    types: &Types,
+    registered: &HashMap<NamedReference, SplitHandles>,
+    phase: PhaseRewrite,
+) -> Result<(), Error> {
+    if let Some(ty) = &mut ndt.ty {
+        rewrite_datatype_for_phase(ty, phase, types, registered, Some(&original.name))?;
+    }
+    // Most declarations borrow a static parameter list. Only copy it when a bound or default actually needs a wire representation.
+    if ndt
+        .generics
+        .iter()
+        .any(|parameter| parameter.datatypes().next().is_some())
+    {
+        for parameter in ndt.generics.to_mut() {
+            let name = &parameter.name;
+            for (ty, step) in [
+                (
+                    parameter.bound.as_deref_mut(),
+                    ProjectionStep::Bound as fn(_) -> _,
+                ),
+                (parameter.default.as_mut(), ProjectionStep::Default),
+            ] {
+                if let Some(ty) = ty {
+                    rewrite_datatype_for_phase(ty, phase, types, registered, None).map_err(
+                        |error| error.at(step(specta::datatype::Generic::new(name.clone()))),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn rewrite_datatype_for_phase(
@@ -1176,7 +1230,7 @@ impl SplitReferenceRemap<'_> {
                 if let Some(handles) = self.registered.get(&declaration_key(reference)) {
                     handles.retarget(reference, declaration, self.phase);
                 }
-                for (_, dt) in named_reference_generics_mut(reference) {
+                for dt in reference.arguments_mut() {
                     self.datatype(dt);
                 }
             }
@@ -1209,13 +1263,14 @@ fn rewrite_datatype_for_phase_inner(
     container_name: Option<&str>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<(), Error> {
-    if let Some(resolved) = resolve_phased_type(ty, mode, "type")? {
-        *ty = resolved;
-    }
-
-    if let Some(converted) = conversion_datatype_for_mode(ty, mode)?
-        && converted != *ty
-    {
+    // Follow each wire override before lowering fields. Its step identifies which part of the original input failed even after the working copy has been replaced.
+    let selected = match resolve_phased_type(ty, mode, "type")? {
+        Some((phase, resolved)) => Some((ProjectionStep::Phase(phase), resolved)),
+        None => select_conversion_target(ty, mode)?
+            .filter(|(_, converted)| converted != ty)
+            .map(|(conversion, converted)| (ProjectionStep::Conversion(conversion), converted)),
+    };
+    if let Some((step, converted)) = selected {
         *ty = converted;
         return rewrite_datatype_for_phase_inner(
             ty,
@@ -1224,7 +1279,8 @@ fn rewrite_datatype_for_phase_inner(
             registered,
             container_name,
             expanding_flattened,
-        );
+        )
+        .map_err(|error| error.at(step));
     }
 
     match ty {
@@ -1339,7 +1395,8 @@ fn rewrite_datatype_for_phase_inner(
                     false,
                     true,
                     conditional_omission_applies,
-                )?;
+                )
+                .map_err(|error| error.at(ProjectionStep::Variant(variant_name.to_string())))?;
 
                 // A named variant payload with `#[serde(flatten)]` merges the
                 // flattened field's keys into the payload object, exactly like
@@ -1399,7 +1456,7 @@ fn rewrite_datatype_for_phase_inner(
             normalize_enum_attrs_for_phase(e, mode)?;
         }
         DataType::Tuple(tuple) => {
-            for ty in &mut tuple.elements {
+            for (index, ty) in tuple.elements.iter_mut().enumerate() {
                 rewrite_datatype_for_phase_inner(
                     ty,
                     mode,
@@ -1407,17 +1464,24 @@ fn rewrite_datatype_for_phase_inner(
                     registered,
                     None,
                     expanding_flattened,
-                )?;
+                )
+                .map_err(|error| error.at(ProjectionStep::Index(index)))?;
             }
         }
-        DataType::List(list) => rewrite_datatype_for_phase_inner(
-            &mut list.ty,
-            mode,
-            original_types,
-            registered,
-            None,
-            expanding_flattened,
-        )?,
+        DataType::List(list) => {
+            if mode == PhaseRewrite::Deserialize {
+                project_set(list, Phase::Deserialize);
+            }
+            rewrite_datatype_for_phase_inner(
+                &mut list.ty,
+                mode,
+                original_types,
+                registered,
+                None,
+                expanding_flattened,
+            )
+            .map_err(|error| error.at(ProjectionStep::ListItem))?;
+        }
         DataType::Map(map) => {
             rewrite_datatype_for_phase_inner(
                 map.key_ty_mut(),
@@ -1426,7 +1490,8 @@ fn rewrite_datatype_for_phase_inner(
                 registered,
                 None,
                 expanding_flattened,
-            )?;
+            )
+            .map_err(|error| error.at(ProjectionStep::MapKey))?;
             rewrite_datatype_for_phase_inner(
                 map.value_ty_mut(),
                 mode,
@@ -1434,10 +1499,11 @@ fn rewrite_datatype_for_phase_inner(
                 registered,
                 None,
                 expanding_flattened,
-            )?;
+            )
+            .map_err(|error| error.at(ProjectionStep::MapValue))?;
         }
         DataType::Intersection(types_) => {
-            for ty in types_ {
+            for (index, ty) in types_.iter_mut().enumerate() {
                 rewrite_datatype_for_phase_inner(
                     ty,
                     mode,
@@ -1445,7 +1511,8 @@ fn rewrite_datatype_for_phase_inner(
                     registered,
                     None,
                     expanding_flattened,
-                )?;
+                )
+                .map_err(|error| error.at(ProjectionStep::Intersection(index)))?;
             }
         }
         DataType::Nullable(inner) => rewrite_datatype_for_phase_inner(
@@ -1455,7 +1522,8 @@ fn rewrite_datatype_for_phase_inner(
             registered,
             None,
             expanding_flattened,
-        )?,
+        )
+        .map_err(|error| error.at(ProjectionStep::Nullable))?,
         DataType::Reference(Reference::Named(reference)) => {
             if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
                 rewrite_datatype_for_phase_inner(
@@ -1481,21 +1549,32 @@ fn rewrite_datatype_for_phase_inner(
                     PhaseRewrite::Unified => {
                         return Err(Error::invalid_phased_type_usage(
                             declaration.name.to_string(),
-                            "a shared declaration cannot reference a split type",
+                            ProjectionIssue::SplitReference(reference.clone()),
                         ));
                     }
                 };
                 handles.retarget(reference, declaration, phase);
             }
-            for (_, dt) in named_reference_generics_mut(reference) {
-                rewrite_datatype_for_phase_inner(
-                    dt,
-                    mode,
-                    original_types,
-                    registered,
-                    None,
-                    expanding_flattened,
-                )?;
+            let rewritten = reference
+                .arguments_mut()
+                .enumerate()
+                .try_for_each(|(index, dt)| {
+                    rewrite_datatype_for_phase_inner(
+                        dt,
+                        mode,
+                        original_types,
+                        registered,
+                        None,
+                        expanding_flattened,
+                    )
+                    .map_err(|error| (index, error))
+                });
+            if let Err((index, error)) = rewritten {
+                // The callback can edit a datatype but cannot change its slot. Borrow the parameter only on failure, after the mutable iterator releases the reference.
+                let Some((parameter, _)) = reference.generics().get(index) else {
+                    return Err(error);
+                };
+                return Err(error.at(ProjectionStep::Generic(parameter.clone())));
             }
         }
         DataType::Reference(Reference::Opaque(_))
@@ -1566,7 +1645,11 @@ fn lower_flattened_struct_inner(
             .contains_key("specta_serde:flattened_payload")
         && (surrounding_keys.exact.is_empty() || surrounding_keys.any)
     {
-        return Err(Error::unsupported_strict_flatten(named.clone()));
+        return Err(Error::unsupported_strict_flatten(
+            named.clone(),
+            surrounding_keys.exact.is_empty(),
+            surrounding_keys.any,
+        ));
     }
     surrounding_keys.exact.extend(
         flattened_key_counts
@@ -1701,7 +1784,7 @@ fn flatten_contextual_external_enum(
                 };
                 let result = match body {
                     Some(mut body) => {
-                        substitute_generics(&mut body, named_reference_generics(reference));
+                        substitute_generics(&mut body, reference.generics());
                         walk(&body, types, mode, seen)
                     }
                     None => Ok(None),
@@ -1748,14 +1831,14 @@ fn flattened_payload_datatype_inner(
     let Some(mut payload) = referenced.ty.clone() else {
         return Ok(ty);
     };
-    substitute_generics(&mut payload, named_reference_generics(reference));
+    substitute_generics(&mut payload, reference.generics());
     if let Some(converted) = conversion_datatype_for_mode(&payload, mode)? {
         payload = converted;
         if let DataType::Reference(Reference::Named(reference)) = &payload
             && let Some(converted) = original_types.get(reference)
             && let Some(mut converted_payload) = converted.ty.clone()
         {
-            substitute_generics(&mut converted_payload, named_reference_generics(reference));
+            substitute_generics(&mut converted_payload, reference.generics());
             referenced = converted;
             key = declaration_key(reference);
             payload = converted_payload;
@@ -1905,7 +1988,8 @@ fn datatype_has_flattened_aliases_inner(
             };
             let identity = (
                 declaration_key(reference),
-                named_reference_generics(reference)
+                reference
+                    .generics()
                     .iter()
                     .map(|(_, ty)| ty.clone())
                     .collect(),
@@ -1914,7 +1998,7 @@ fn datatype_has_flattened_aliases_inner(
                 return false;
             };
             let mut body = body.clone();
-            substitute_generics(&mut body, named_reference_generics(reference));
+            substitute_generics(&mut body, reference.generics());
             if let Ok(Some(converted)) = conversion_datatype_for_mode(&body, mode) {
                 body = converted;
             }
@@ -1955,7 +2039,8 @@ fn fields_have_flattened_aliases(
         };
         let identity = (
             declaration_key(&reference),
-            named_reference_generics(&reference)
+            reference
+                .generics()
                 .iter()
                 .map(|(_, ty)| ty.clone())
                 .collect(),
@@ -1963,14 +2048,14 @@ fn fields_have_flattened_aliases(
         let Some(mut payload) = referenced.ty.clone() else {
             return false;
         };
-        substitute_generics(&mut payload, named_reference_generics(&reference));
+        substitute_generics(&mut payload, reference.generics());
         if let Ok(Some(converted)) = conversion_datatype_for_mode(&payload, mode) {
             payload = converted;
             if let DataType::Reference(Reference::Named(reference)) = &payload
                 && let Some(converted) = types.get(reference)
                 && let Some(mut converted_payload) = converted.ty.clone()
             {
-                substitute_generics(&mut converted_payload, named_reference_generics(reference));
+                substitute_generics(&mut converted_payload, reference.generics());
                 payload = converted_payload;
             }
         }
@@ -2032,7 +2117,8 @@ fn datatype_contains(haystack: &DataType, needle: &DataType) -> bool {
         DataType::Intersection(types) => types.iter().any(|ty| datatype_contains(ty, needle)),
         DataType::Nullable(inner) => datatype_contains(inner, needle),
         DataType::Reference(Reference::Named(reference)) => {
-            named_reference_generics(reference)
+            reference
+                .generics()
                 .iter()
                 .any(|(_, ty)| datatype_contains(ty, needle))
                 || matches!(&reference.inner, NamedReferenceType::Inline { dt, .. } if datatype_contains(dt, needle))
@@ -2159,7 +2245,7 @@ fn flattened_payload_is_optional(
                 };
                 let result = match body {
                     Some(mut body) => {
-                        substitute_generics(&mut body, named_reference_generics(reference));
+                        substitute_generics(&mut body, reference.generics());
                         inner(&body, types, mode, seen)
                     }
                     None => Ok(false),
@@ -2381,7 +2467,7 @@ fn specialise_optional_flattened_reference(
 }
 
 /// Applies [`specialise_optional_flattened_reference`] throughout every
-/// declaration body and generic default of a graph `map_types` produced.
+/// declaration body, generic bound, and default of a graph `map_types` produced.
 ///
 /// `map_type` specialises the reference it is given, which is how a node
 /// inside a declaration used to get it: [`Types::format`] offered each one
@@ -2393,43 +2479,30 @@ fn specialise_optional_flattened_reference(
 fn specialise_optional_flattened_references(types: &mut Types) {
     let mut changes = Vec::new();
     for (reference, ndt) in types.iter_references() {
-        let mut defaults = Vec::new();
-        for (index, generic) in ndt.generics.iter().enumerate() {
-            if let Some(default) = generic.default.as_ref()
-                && has_nullable_generic_argument(default)
-            {
-                let mut default = default.clone();
-                if specialise_nested_optional_flattened_references(&mut default, types) {
-                    defaults.push((index, default));
+        let mut edits = Vec::new();
+        for (index, ty) in declaration_types(ndt).enumerate() {
+            if has_nullable_generic_argument(ty) {
+                let mut ty = ty.clone();
+                if specialise_nested_optional_flattened_references(&mut ty, types) {
+                    edits.push((index, ty));
                 }
             }
         }
-
-        let body = ndt
-            .ty
-            .as_ref()
-            .filter(|ty| has_nullable_generic_argument(ty))
-            .and_then(|ty| {
-                let mut ty = ty.clone();
-                specialise_nested_optional_flattened_references(&mut ty, types).then_some(ty)
-            });
-
-        if body.is_some() || !defaults.is_empty() {
-            changes.push((reference, body, defaults));
+        if !edits.is_empty() {
+            changes.push((reference, edits));
         }
     }
 
-    for (reference, body, defaults) in changes {
+    // Read all original bodies before applying any edits. Both iterators visit the body, bounds, and defaults in the same order, even when a parameter has just one of the two.
+    for (reference, edits) in changes {
         let Some(ndt) = types.get_mut(&reference) else {
             continue;
         };
-        for (index, default) in defaults {
-            if let Some(generic) = ndt.generics.to_mut().get_mut(index) {
-                generic.default = Some(default);
+        let mut edits = edits.into_iter().peekable();
+        for (index, ty) in declaration_types_mut(ndt).enumerate() {
+            if let Some((_, replacement)) = edits.next_if(|(position, _)| *position == index) {
+                *ty = replacement;
             }
-        }
-        if let Some(body) = body {
-            ndt.ty = Some(body);
         }
     }
 }
@@ -3010,13 +3083,14 @@ fn collect_flattened_keys_inner(
             };
             let identity = (
                 declaration_key(reference),
-                named_reference_generics(reference)
+                reference
+                    .generics()
                     .iter()
                     .map(|(_, ty)| ty.clone())
                     .collect(),
             );
             let mut body = body.clone();
-            substitute_generics(&mut body, named_reference_generics(reference));
+            substitute_generics(&mut body, reference.generics());
             work.push(FlattenedKeyWork::Body(body, identity));
         }
         _ => {}
@@ -3384,7 +3458,7 @@ fn defer_fully_optional_alias_unions(ty: &mut DataType) {
             if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
                 defer_fully_optional_alias_unions(dt);
             }
-            for (_, ty) in named_reference_generics_mut(reference) {
+            for ty in reference.arguments_mut() {
                 defer_fully_optional_alias_unions(ty);
             }
         }
@@ -3543,7 +3617,7 @@ fn rewrite_fields_for_phase(
             let preserve_conditional_skip_slots =
                 unnamed_conditional_skip_slots_need_preserving(unnamed, mode)?;
 
-            for field in &mut unnamed.fields {
+            for (index, field) in unnamed.fields.iter_mut().enumerate() {
                 if should_skip_field_for_mode(field, mode)? {
                     // Always demote to a `ty: None` marker: an explicit
                     // `skip_serializing, skip_deserializing` pair keeps
@@ -3565,7 +3639,8 @@ fn rewrite_fields_for_phase(
                     original_types,
                     registered,
                     conditional_omission_applies,
-                )?;
+                )
+                .map_err(|error| error.at(ProjectionStep::Index(index)))?;
             }
 
             if !preserve_skipped_unnamed_fields
@@ -3611,10 +3686,6 @@ fn rewrite_fields_for_phase(
                 }
                 let key =
                     phase_field_key(name.as_ref(), serde_attrs.as_ref(), rename_all_rule, mode)?;
-                if key != name.as_ref() {
-                    *name = Cow::Owned(key.into_owned());
-                }
-
                 rewrite_field_for_phase(
                     field,
                     mode,
@@ -3622,7 +3693,12 @@ fn rewrite_fields_for_phase(
                     original_types,
                     registered,
                     conditional_omission_applies,
-                )?;
+                )
+                .map_err(|error| error.at(ProjectionStep::Field(name.to_string())))?;
+                // Until the field succeeds, a rejection must still identify the original declaration's field, even when the wire name contains a dot.
+                if key != name.as_ref() {
+                    *name = Cow::Owned(key.into_owned());
+                }
             }
         }
     }
@@ -3721,14 +3797,17 @@ fn rewrite_field_for_phase(
         ]);
     }
 
-    if let Some(ty) = field.ty.as_ref()
-        && let Some(resolved) = resolve_phased_type(ty, mode, "field")?
-    {
-        field.ty = Some(resolved);
-    }
-
     if let Some(ty) = field.ty.as_mut() {
-        rewrite_datatype_for_phase(ty, mode, original_types, registered, None)?;
+        let selected = resolve_phased_type(ty, mode, "field")?.map(|(phase, resolved)| {
+            *ty = resolved;
+            phase
+        });
+        rewrite_datatype_for_phase(ty, mode, original_types, registered, None).map_err(
+            |error| match selected {
+                Some(phase) => error.at(ProjectionStep::Phase(phase)),
+                None => error,
+            },
+        )?;
     }
 
     Ok(())
@@ -3855,14 +3934,9 @@ fn rewrite_struct_repr_for_phase(
         container_name.unwrap_or("<anonymous struct>"),
     )? {
         Some(rename) => rename.to_string(),
-        None => container_name
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                Error::invalid_phased_type_usage(
-                    "<anonymous struct>",
-                    "`#[serde(tag = ...)]` on structs requires either a named type or `#[serde(rename = ...)]`",
-                )
-            })?,
+        None => container_name.map(str::to_owned).ok_or_else(|| {
+            Error::invalid_phased_type_usage("<anonymous struct>", ProjectionIssue::MissingTagValue)
+        })?,
     };
 
     named.fields.insert(
@@ -4060,7 +4134,7 @@ fn rewrite_enum_repr_for_phase(
                 EnumRepr::Adjacent { tag, content } => {
                     if tag == content {
                         return Err(Error::invalid_enum_representation(
-                            "serde adjacent tagging requires distinct `tag` and `content` field names",
+                            ProjectionIssue::DuplicateTagField(tag.to_string()),
                         ));
                     }
 
@@ -4425,7 +4499,7 @@ fn resolve_phased_type(
     ty: &DataType,
     mode: PhaseRewrite,
     path: &str,
-) -> Result<Option<DataType>, Error> {
+) -> Result<Option<(Phase, DataType)>, Error> {
     let DataType::Reference(Reference::Opaque(reference)) = ty else {
         return Ok(None);
     };
@@ -4438,11 +4512,11 @@ fn resolve_phased_type(
         PhaseRewrite::Unified => {
             return Err(Error::invalid_phased_type_usage(
                 path,
-                "`specta_serde::Phased<Serialize, Deserialize>` requires `PhasesFormat`",
+                ProjectionIssue::ExplicitPhases,
             ));
         }
-        PhaseRewrite::Serialize => Some(phased.serialize.clone()),
-        PhaseRewrite::Deserialize => Some(phased.deserialize.clone()),
+        PhaseRewrite::Serialize => Some((Phase::Serialize, phased.serialize.clone())),
+        PhaseRewrite::Deserialize => Some((Phase::Deserialize, phased.deserialize.clone())),
     })
 }
 
@@ -4450,63 +4524,75 @@ fn conversion_datatype_for_mode(
     ty: &DataType,
     mode: PhaseRewrite,
 ) -> Result<Option<DataType>, Error> {
+    Ok(select_conversion_target(ty, mode)?.map(|(_, ty)| ty))
+}
+
+fn select_conversion_target(
+    ty: &DataType,
+    mode: PhaseRewrite,
+) -> Result<Option<(Conversion, DataType)>, Error> {
     let attrs = match ty {
         DataType::Struct(s) => &s.attributes,
         DataType::Enum(e) => &e.attributes,
         _ => return Ok(None),
     };
 
-    select_conversion_target(attrs, mode)
+    let Some(parsed) = SerdeContainerAttrs::from_attributes(attrs)? else {
+        return Ok(None);
+    };
+    Ok(conversion_for_phase(&parsed, mode)?.map(|(kind, ty)| (kind, ty.clone())))
 }
 
-fn select_conversion_target(
-    attrs: &specta::datatype::Attributes,
+fn conversion_for_phase(
+    attrs: &SerdeContainerAttrs,
     mode: PhaseRewrite,
-) -> Result<Option<DataType>, Error> {
-    let parsed = SerdeContainerAttrs::from_attributes(attrs)?;
-    let resolved = parsed.as_ref();
-
-    let serialize_target = resolved.and_then(|v| v.resolved_into.as_ref());
-    let deserialize_target =
-        resolved.and_then(|v| v.resolved_from.as_ref().or(v.resolved_try_from.as_ref()));
+) -> Result<Option<(Conversion, &DataType)>, Error> {
+    let serialize_target = attrs
+        .resolved_into
+        .as_ref()
+        .map(|ty| (Conversion::Into, ty));
+    let deserialize_target = attrs
+        .resolved_from
+        .as_ref()
+        .map(|ty| (Conversion::From, ty))
+        .or_else(|| {
+            attrs
+                .resolved_try_from
+                .as_ref()
+                .map(|ty| (Conversion::TryFrom, ty))
+        });
 
     match mode {
-        PhaseRewrite::Serialize => Ok(serialize_target.cloned()),
-        PhaseRewrite::Deserialize => Ok(deserialize_target.cloned()),
+        PhaseRewrite::Serialize => Ok(serialize_target),
+        PhaseRewrite::Deserialize => Ok(deserialize_target),
         PhaseRewrite::Unified => match (serialize_target, deserialize_target) {
             (None, None) => Ok(None),
-            (Some(serialize), Some(deserialize)) if serialize == deserialize => {
-                Ok(Some(serialize.clone()))
+            (Some(serialize), Some(deserialize)) if serialize.1 == deserialize.1 => {
+                Ok(Some(serialize))
             }
             _ => Err(Error::incompatible_conversion(
                 "container conversion",
-                resolved
-                    .and_then(|attrs| {
-                        attrs
-                            .into
-                            .as_ref()
-                            .map(|v| format!("into({})", v.type_src))
-                            .or_else(|| {
-                                attrs.from.as_ref().map(|v| format!("from({})", v.type_src))
-                            })
-                            .or_else(|| {
-                                attrs
-                                    .try_from
-                                    .as_ref()
-                                    .map(|v| format!("try_from({})", v.type_src))
-                            })
-                    })
-                    .unwrap_or_else(|| "<container>".to_string()),
-                resolved.and_then(|attrs| attrs.into.as_ref().map(|v| v.type_src.clone())),
-                resolved.and_then(|attrs| {
-                    attrs.from.as_ref().map(|v| v.type_src.clone()).or_else(|| {
+                attrs
+                    .into
+                    .as_ref()
+                    .map(|v| format!("into({})", v.type_src))
+                    .or_else(|| attrs.from.as_ref().map(|v| format!("from({})", v.type_src)))
+                    .or_else(|| {
                         attrs
                             .try_from
                             .as_ref()
                             .map(|v| format!("try_from({})", v.type_src))
                     })
+                    .unwrap_or_else(|| "<container>".to_string()),
+                attrs.into.as_ref().map(|v| v.type_src.clone()),
+                attrs.from.as_ref().map(|v| v.type_src.clone()).or_else(|| {
+                    attrs
+                        .try_from
+                        .as_ref()
+                        .map(|v| format!("try_from({})", v.type_src))
                 }),
-            )),
+            )
+            .with_conversions(attrs)),
         },
     }
 }
@@ -4871,7 +4957,7 @@ fn transform_internal_variant(
             if variant_payload_is_hidden(variant, mode)? {
                 return Err(Error::invalid_internally_tagged_variant(
                     serialized_name,
-                    "a payload hidden only from Specta cannot be represented inside an internal tag",
+                    ProjectionIssue::HiddenInternalPayload,
                 ));
             }
 
@@ -4886,7 +4972,7 @@ fn transform_internal_variant(
             if live_field_count != 1 {
                 return Err(Error::invalid_internally_tagged_variant(
                     serialized_name,
-                    "tuple variant must have exactly one non-skipped field",
+                    ProjectionIssue::MultipleInternalFields,
                 ));
             }
 
@@ -4905,7 +4991,7 @@ fn transform_internal_variant(
             else {
                 return Err(Error::invalid_internally_tagged_variant(
                     serialized_name,
-                    "payload cannot be merged with a tag",
+                    ProjectionIssue::InvalidInternalPayload,
                 ));
             };
 
@@ -5044,7 +5130,7 @@ fn resolved_reference_payload(reference: &NamedReference, types: &Types) -> Opti
         NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
         NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
             let mut body = types.get(reference)?.ty.clone()?;
-            substitute_generics(&mut body, named_reference_generics(reference));
+            substitute_generics(&mut body, reference.generics());
             Some(body)
         }
     }
@@ -5618,7 +5704,7 @@ fn internal_tag_payload_compatibility(
                 }
             };
             let mut referenced_ty = referenced_ty;
-            substitute_generics(&mut referenced_ty, named_reference_generics(reference));
+            substitute_generics(&mut referenced_ty, reference.generics());
 
             let key = Reference::Named(reference.clone());
             if !seen.insert(key.clone()) {
@@ -5851,7 +5937,7 @@ pub(crate) fn internal_tag_payload_requires_contextual_rewrite_for_mode(
                 };
                 let result = match referenced_ty {
                     Some(mut ty) => {
-                        substitute_generics(&mut ty, named_reference_generics(reference));
+                        substitute_generics(&mut ty, reference.generics());
                         empty_payload_uses_unit_encoding(&ty, types, seen, mode)
                     }
                     None => Ok(true),
@@ -5943,7 +6029,7 @@ pub(crate) fn internal_tag_payload_requires_contextual_rewrite_for_mode(
                 };
                 let result = match referenced_ty {
                     Some(mut ty) => {
-                        substitute_generics(&mut ty, named_reference_generics(reference));
+                        substitute_generics(&mut ty, reference.generics());
                         inner(&ty, types, seen, mode)
                     }
                     None => Ok(false),
@@ -6121,7 +6207,7 @@ fn contextualize_rewritten_external_units(
         {
             return Err(Error::invalid_internally_tagged_variant(
                 name.clone(),
-                "a payload hidden only from Specta cannot be represented inside an internal tag",
+                ProjectionIssue::HiddenInternalPayload,
             ));
         }
         let Fields::Unnamed(fields) = &variant.fields else {
@@ -6136,7 +6222,7 @@ fn contextualize_rewritten_external_units(
         if matches!(ty, DataType::Primitive(Primitive::str)) {
             return Err(Error::invalid_internally_tagged_variant(
                 name.clone(),
-                "an external enum payload with `#[serde(other)]` cannot be represented generically inside an internal tag",
+                ProjectionIssue::ExternalFallback,
             ));
         }
         if matches!(ty, DataType::Tuple(tuple) if tuple.elements.is_empty()) {
@@ -6154,7 +6240,7 @@ fn contextualize_rewritten_external_units(
             else {
                 return Err(Error::invalid_internally_tagged_variant(
                     name.clone(),
-                    "an inline untagged payload cannot be merged with an internal tag",
+                    ProjectionIssue::InlineUntaggedPayload,
                 ));
             };
             if compatibility.is_effectively_empty {
@@ -6302,7 +6388,7 @@ fn external_enum_tagged_payload_datatype(
         if variant_has_hidden_wire_field(&variant, mode)? {
             return Err(Error::invalid_internally_tagged_variant(
                 variant_name.clone(),
-                "a payload hidden only from Specta cannot be represented inside an internal tag",
+                ProjectionIssue::HiddenInternalPayload,
             ));
         }
 
@@ -6325,7 +6411,7 @@ fn external_enum_tagged_payload_datatype(
                     else {
                         return Err(Error::invalid_internally_tagged_variant(
                             variant_name.clone(),
-                            "untagged payload cannot be merged with a tag",
+                            ProjectionIssue::UntaggedPayload,
                         ));
                     };
 
@@ -6360,7 +6446,7 @@ fn external_enum_tagged_payload_datatype(
             if widen_tag {
                 return Err(Error::invalid_internally_tagged_variant(
                     name,
-                    "an external enum payload with `#[serde(other)]` cannot be represented generically inside an internal tag",
+                    ProjectionIssue::ExternalFallback,
                 ));
             }
 
@@ -6390,49 +6476,10 @@ fn external_enum_tagged_payload_datatype(
 }
 
 fn substitute_generics(ty: &mut DataType, generics: &[(specta::datatype::Generic, DataType)]) {
-    match ty {
-        DataType::Generic(generic) => {
-            if let Some((_, concrete)) = generics.iter().find(|(candidate, _)| candidate == generic)
-            {
-                *ty = concrete.clone();
-            }
-        }
-        DataType::Struct(strct) => {
-            substitute_container_attribute_generics(&mut strct.attributes, generics);
-            substitute_field_generics(&mut strct.fields, generics);
-        }
-        DataType::Enum(enm) => {
-            substitute_container_attribute_generics(&mut enm.attributes, generics);
-            for (_, variant) in &mut enm.variants {
-                substitute_field_generics(&mut variant.fields, generics);
-            }
-        }
-        DataType::Tuple(tuple) => {
-            for element in &mut tuple.elements {
-                substitute_generics(element, generics);
-            }
-        }
-        DataType::List(list) => substitute_generics(&mut list.ty, generics),
-        DataType::Map(map) => {
-            substitute_generics(map.key_ty_mut(), generics);
-            substitute_generics(map.value_ty_mut(), generics);
-        }
-        DataType::Intersection(parts) => {
-            for part in parts {
-                substitute_generics(part, generics);
-            }
-        }
-        DataType::Nullable(inner) => substitute_generics(inner, generics),
-        DataType::Reference(Reference::Named(reference)) => {
-            for (_, argument) in named_reference_generics_mut(reference) {
-                substitute_generics(argument, generics);
-            }
-            if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
-                substitute_generics(dt, generics);
-            }
-        }
-        DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => {}
-    }
+    // A generic parameter can appear only in the conversion target. The structural walk cannot discover a datatype inside an opaque attribute.
+    ty.substitute_generics_with(generics, |attributes| {
+        substitute_container_attribute_generics(attributes, generics);
+    });
 }
 
 fn substitute_container_attribute_generics(
@@ -6449,29 +6496,6 @@ fn substitute_container_attribute_generics(
         };
         substitute_generics(&mut ty, generics);
         attributes.insert(key, ty);
-    }
-}
-
-fn substitute_field_generics(
-    fields: &mut Fields,
-    generics: &[(specta::datatype::Generic, DataType)],
-) {
-    match fields {
-        Fields::Unit => {}
-        Fields::Unnamed(fields) => {
-            for field in &mut fields.fields {
-                if let Some(ty) = &mut field.ty {
-                    substitute_generics(ty, generics);
-                }
-            }
-        }
-        Fields::Named(fields) => {
-            for (_, field) in &mut fields.fields {
-                if let Some(ty) = &mut field.ty {
-                    substitute_generics(ty, generics);
-                }
-            }
-        }
     }
 }
 
@@ -6557,7 +6581,7 @@ fn has_local_phase_difference(dt: &DataType) -> Result<bool, Error> {
 
             has_local_phase_difference(ty)
         }),
-        DataType::List(list) => has_local_phase_difference(&list.ty),
+        DataType::List(list) => Ok(list.unique || has_local_phase_difference(&list.ty)?),
         DataType::Map(map) => Ok(has_local_phase_difference(map.key_ty())?
             || has_local_phase_difference(map.value_ty())?),
         DataType::Intersection(types_) => types_.iter().try_fold(false, |has_difference, ty| {
@@ -6571,9 +6595,19 @@ fn has_local_phase_difference(dt: &DataType) -> Result<bool, Error> {
         DataType::Reference(Reference::Opaque(reference)) => {
             Ok(reference.downcast_ref::<PhasedTy>().is_some())
         }
-        DataType::Primitive(_)
-        | DataType::Reference(Reference::Named(_))
-        | DataType::Generic(_) => Ok(false),
+        DataType::Reference(Reference::Named(reference)) => {
+            // The dependency graph propagates differences in a named declaration. An inline body or a concrete argument belongs to this use site and can differ even when the declaration is shared, as in `Wrapper<BTreeSet<String>>`.
+            if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
+                return has_local_phase_difference(dt);
+            }
+            for (_, argument) in reference.generics() {
+                if has_local_phase_difference(argument)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        DataType::Primitive(_) | DataType::Generic(_) => Ok(false),
     }
 }
 
@@ -6899,7 +6933,7 @@ fn collect_dependencies(
                 deps.insert(declaration_key(reference));
             }
 
-            for (_, generic) in named_reference_generics(reference) {
+            for (_, generic) in reference.generics() {
                 collect_dependencies(generic, types, deps)?;
             }
         }

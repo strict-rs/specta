@@ -1,4 +1,7 @@
-use std::{any::type_name, marker::PhantomData};
+use std::any::type_name;
+
+#[cfg(specta_map)]
+use std::marker::PhantomData;
 
 use crate::{
     Type, Types,
@@ -35,6 +38,7 @@ pub(crate) fn list(
     DataType::List(list)
 }
 
+#[cfg(specta_map)]
 pub(crate) fn map(
     types: &mut Types,
     key: &'static str,
@@ -59,16 +63,18 @@ fn tuple(types: &mut Types, elements: &[Arg]) -> DataType {
 // Technically we only support 12-tuples but the `T13` is required due to how the macro works
 impl_tuple!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13);
 
-#[allow(dead_code)]
+#[cfg(specta_set_adapter)]
 pub(crate) struct PrimitiveSet<T>(PhantomData<T>);
+#[cfg(specta_set_adapter)]
 impl<T: Type> Type for PrimitiveSet<T> {
     fn definition(types: &mut Types) -> DataType {
         list(types, type_name::<T>(), T::definition, true, None)
     }
 }
 
-#[allow(dead_code)]
+#[cfg(specta_map_adapter)]
 pub(crate) struct PrimitiveMap<K, V>(PhantomData<K>, PhantomData<V>);
+#[cfg(specta_map_adapter)]
 impl<K: Type, V: Type> Type for PrimitiveMap<K, V> {
     fn definition(types: &mut Types) -> DataType {
         map(
@@ -118,7 +124,9 @@ const _: () = {
         std::cell::Cell<T> where { T: Type + ?Sized } = wrapper;
         std::cell::RefCell<T> where { T: Type + ?Sized } = wrapper;
 
+        #[allow(clippy::disallowed_types, reason = "Reflect a caller's std::sync::Mutex<T> from T alone, without acquiring the lock.")]
         std::sync::Mutex<T> where { T: Type + ?Sized } = wrapper;
+        #[allow(clippy::disallowed_types, reason = "Reflect a caller's std::sync::RwLock<T> from T alone, without acquiring the lock.")]
         std::sync::RwLock<T> where { T: Type + ?Sized } = wrapper;
     );
 
@@ -208,18 +216,18 @@ const _: () = {
         std::sync::atomic::AtomicI64 as i64 = inline;
         std::sync::atomic::AtomicU64 as u64 = inline;
 
-        std::num::NonZeroU8 as u8 = inline;
-        std::num::NonZeroU16 as u16 = inline;
-        std::num::NonZeroU32 as u32 = inline;
-        std::num::NonZeroU64 as u64 = inline;
-        std::num::NonZeroUsize as usize = inline;
-        std::num::NonZeroI8 as i8 = inline;
-        std::num::NonZeroI16 as i16 = inline;
-        std::num::NonZeroI32 as i32 = inline;
-        std::num::NonZeroI64 as i64 = inline;
-        std::num::NonZeroIsize as isize = inline;
-        std::num::NonZeroU128 as u128 = inline;
-        std::num::NonZeroI128 as i128 = inline;
+        std::num::NonZeroU8 as NonZeroValue<u8> = inline;
+        std::num::NonZeroU16 as NonZeroValue<u16> = inline;
+        std::num::NonZeroU32 as NonZeroValue<u32> = inline;
+        std::num::NonZeroU64 as NonZeroValue<u64> = inline;
+        std::num::NonZeroUsize as NonZeroValue<usize> = inline;
+        std::num::NonZeroI8 as NonZeroValue<i8> = inline;
+        std::num::NonZeroI16 as NonZeroValue<i16> = inline;
+        std::num::NonZeroI32 as NonZeroValue<i32> = inline;
+        std::num::NonZeroI64 as NonZeroValue<i64> = inline;
+        std::num::NonZeroIsize as NonZeroValue<isize> = inline;
+        std::num::NonZeroU128 as NonZeroValue<u128> = inline;
+        std::num::NonZeroI128 as NonZeroValue<i128> = inline;
 
         // Serde are cringe so this is how it is :(
         std::ops::Range<T> as BaseRange<T> = named;
@@ -234,6 +242,15 @@ const _: () = {
 
         std::result::Result<T, E> as BaseResult<T, E> = named;
     );
+
+    // Keep the actual integer in the graph. A remapper must still see its width, and a validator must exclude zero after checking that width.
+    struct NonZeroValue<T>(PhantomData<T>);
+
+    impl<T: Type> Type for NonZeroValue<T> {
+        fn definition(types: &mut Types) -> DataType {
+            T::definition(types).refined(datatype::Refinement::NonZero)
+        }
+    }
 
     struct BaseInfallible;
     impl Type for BaseInfallible {

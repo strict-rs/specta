@@ -1,11 +1,18 @@
 //! Generates the sources compiled by the `tests/zod-typecheck` harness.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    num::NonZeroU16,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use specta::{
     Type, Types,
-    datatype::{NamedDataType, Primitive},
+    datatype::{
+        DataType, Field, LengthUnit, List, Literal, Map, NamedDataType, Primitive, Reference,
+        Refinement, Struct,
+    },
 };
 use specta_typescript::Typescript;
 use specta_util::Remapper;
@@ -554,7 +561,199 @@ struct UsesKeywordModule {
     nested: r#type::r#type::NestedKeywordModule,
 }
 
-fn main() {
+// A constant has a narrower wire domain than its Rust storage type. Keep the actual Serde decoder here so the generated discriminator can be compared with the same accepted values.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "bool", into = "bool")]
+struct Flag<const VALUE: bool>;
+
+impl<const VALUE: bool> From<Flag<VALUE>> for bool {
+    fn from(_: Flag<VALUE>) -> Self {
+        VALUE
+    }
+}
+
+impl<const VALUE: bool> TryFrom<bool> for Flag<VALUE> {
+    type Error = &'static str;
+    fn try_from(value: bool) -> Result<Self, Self::Error> {
+        (value == VALUE)
+            .then_some(Self)
+            .ok_or("incorrect discriminator")
+    }
+}
+
+impl<const VALUE: bool> Type for Flag<VALUE> {
+    fn definition(_: &mut Types) -> DataType {
+        Literal::Boolean(VALUE).into()
+    }
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Reply<T, E> {
+    Accepted { accepted: Flag<true>, value: T },
+    Refused { accepted: Flag<false>, problem: E },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Detail {
+    code: String,
+    line: NonZeroU16,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct Branch<T> {
+    item: T,
+    children: Vec<Branch<T>>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct Mixed<T> {
+    required: Box<T>,
+    #[specta(optional)]
+    optional: T,
+    siblings: Vec<T>,
+    detail: Detail,
+}
+
+// Both variants accept a record with a value. The first successful decoder wins, even when the second decoder would produce a different result.
+#[derive(Type, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Overlap<T, U> {
+    First { value: T },
+    Second { value: U },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct Dependent<T, U = T> {
+    original: T,
+    replacement: U,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+struct CheckedRoot {
+    response: Reply<Branch<String>, Detail>,
+    pair: Generic<u16, u16>,
+    branches: Branch<Generic<u8, String>>,
+    names: BTreeSet<String>,
+    wide: HashMap<u64, NonZeroU16>,
+}
+
+// Select the structural requirement by the declaration handle. The exporter must accept any parameter name and position, and the concrete problem still carries its extra fields.
+fn checked_types() -> Result<Types, &'static str> {
+    let mut types = Types::default()
+        .register::<CheckedRoot>()
+        .register::<Mixed<String>>()
+        .register::<Overlap<String, String>>()
+        .register::<GenericMapHolder>()
+        .register::<Untagged>();
+    specta_tests::register_key_factories(&mut types);
+    let DataType::Reference(Reference::Named(handle)) =
+        types.define::<Reply<Branch<String>, Detail>>()
+    else {
+        return Err("the generic reply must have a declaration");
+    };
+    // This module is used only in a type parameter bound. File exports must import it even though there is no call to its runtime schema.
+    let mut code = NamedDataType::new("Code");
+    code.module_path = "constraints".into();
+    code.ty = Some(Primitive::str.into());
+    let code = types.declare(code);
+    let mut has_code = NamedDataType::new("HasCode");
+    has_code.module_path = "constraints".into();
+    has_code.ty = Some(
+        Struct::named()
+            .field("code", Field::new(code.reference(vec![]).into()))
+            .build(),
+    );
+    let has_code = types.declare(has_code);
+    let reply = types.get_mut(&handle).ok_or("the reply is missing")?;
+    let problem = reply
+        .generics
+        .to_mut()
+        .iter_mut()
+        .find(|parameter| parameter.name == "E")
+        .ok_or("the problem slot is missing")?;
+    problem.bound = Some(Box::new(has_code.reference(vec![]).into()));
+    let DataType::Reference(Reference::Named(dependent)) = types.define::<Dependent<String>>()
+    else {
+        return Err("the dependent pair must have a declaration");
+    };
+    let pair = types
+        .get_mut(&dependent)
+        .ok_or("the dependent pair is missing")?;
+    let [original, replacement] = pair.generics.to_mut().as_mut_slice() else {
+        return Err("the dependent pair requires both parameters");
+    };
+    // A caller can replace the original with a narrower type. The default and the bound both refer to the first validator's output.
+    replacement.bound = Some(Box::new(original.reference().into()));
+
+    let mut domains = NamedDataType::new("Domains");
+    let text = |unit, min, max| {
+        DataType::from(Primitive::str).refined(Refinement::Text {
+            unit,
+            min,
+            max: Some(max),
+        })
+    };
+    let mut record = Struct::named()
+        .field(
+            "level",
+            DataType::from(Primitive::u16).refined(Refinement::range(1..5)),
+        )
+        .field(
+            "ratio",
+            DataType::from(Primitive::f64).refined(Refinement::range(0..=1)),
+        )
+        .field(
+            "total",
+            DataType::from(Primitive::str).refined(Refinement::Decimal(Primitive::u64)),
+        )
+        .field(
+            "delta",
+            DataType::from(Primitive::str).refined(Refinement::Decimal(Primitive::i128)),
+        )
+        .field(
+            "key",
+            text(LengthUnit::Utf8Bytes, 1, 4).refined(Refinement::Brand("Key".into())),
+        )
+        .field("symbol", text(LengthUnit::UnicodeScalars, 1, 1))
+        .field("units", text(LengthUnit::Utf16Units, 2, 2))
+        .field(
+            "items",
+            DataType::from(List::new(Primitive::u8.into()))
+                .refined(Refinement::Cardinality {
+                    min: 1,
+                    max: Some(3),
+                })
+                .refined(Refinement::Unique),
+        )
+        .field(
+            "required",
+            DataType::Nullable(Box::new(Primitive::str.into())),
+        )
+        .field("status", DataType::from(Literal::String("ready".into())))
+        .field(
+            "flags",
+            DataType::Map(Map::new(
+                Literal::Boolean(true).into(),
+                Primitive::u8.into(),
+            )),
+        )
+        .field(
+            "part",
+            text(LengthUnit::UnicodeScalars, 2, 3).refined(Refinement::Decimal(Primitive::u8)),
+        )
+        .field("revision", DataType::from(Literal::Integer(3)))
+        .build_struct();
+    record
+        .attributes
+        .insert("serde:container:deny_unknown_fields", true);
+    domains.ty = Some(record.into());
+    types.declare(domains);
+    Ok(types)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut types = Remapper::new()
         .rule(
             Primitive::i64.into(),
@@ -577,6 +776,7 @@ fn main() {
                 .register::<UntaggedMatchingField>()
                 .register::<UsesKeywordModule>(),
         );
+    specta_tests::register_wire_constraints(&mut types);
     let z_type = {
         let mut ndt = NamedDataType::new("PreludeCollision");
         ndt.module_path = "z".into();
@@ -651,7 +851,43 @@ fn main() {
     let exporter = Zod::default()
         .schema_names(SchemaNames::ByDeclaration)
         .object_declaration(ObjectDeclaration::Interface);
-    // Both modules exercise the same concrete records. Add the generic factory only to the inferred export because explicit annotations require concrete declarations.
+    // The separate checked graph exercises both a lazy concrete initializer and a recursive factory. Keep the original pair of modules as controls for each annotation mode's defaults.
+    let checked = checked_types()?;
+    for (file, layout, annotations) in [
+        ("checked.ts", Layout::FlatFile, TypeAnnotations::Explicit),
+        (
+            "checked-namespaces.ts",
+            Layout::Namespaces,
+            TypeAnnotations::Explicit,
+        ),
+        (
+            "checked-prefixed.ts",
+            Layout::ModulePrefixedName,
+            TypeAnnotations::Inferred,
+        ),
+        ("checked-files", Layout::Files, TypeAnnotations::Explicit),
+    ] {
+        exporter
+            .clone()
+            .layout(layout)
+            .type_annotations(annotations)
+            .checked_factories(true)
+            .export_to(out.join(file), &checked, specta_serde::PhasesFormat)?;
+    }
+    let mut directional = Types::default();
+    let wire = specta_serde::phased(Primitive::u8.into(), Primitive::bool.into());
+    specta_tests::directional_items(&mut directional, wire);
+    for (file, phase) in [
+        ("sent.ts", specta_serde::Phase::Serialize),
+        ("received.ts", specta_serde::Phase::Deserialize),
+    ] {
+        exporter
+            .clone()
+            .type_annotations(TypeAnnotations::Explicit)
+            .checked_factories(true)
+            .export_to(out.join(file), &directional, phase)?;
+    }
+    // Both modules exercise the same concrete records. Without checked factories, only the inferred export accepts the generic declaration.
     exporter
         .clone()
         .type_annotations(TypeAnnotations::Explicit)
@@ -723,4 +959,5 @@ fn main() {
             specta_serde::Format,
         )
         .unwrap();
+    Ok(())
 }

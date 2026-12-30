@@ -31,3 +31,5 @@ if (!result.success) {
 ```
 
 Pass the boolean `false` to receive the validated task in `result.output` on success. The [Valibot exporter](https://docs.rs/specta-valibot) also supports generating schemas in separate modules.
+
+The generated validators enforce literal values, integer bounds, nonzero integers, canonical decimal strings, text lengths, and scalar collection constraints. A branded output can require a different input type. A single `v.GenericSchema<T>` would require the caller to supply the brand before decoding. The exporter therefore reports an unsupported brand or structural generic bound through `Error::validation_error()`. Inspect the rejected rule or parameter before choosing a different representation.

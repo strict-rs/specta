@@ -1,8 +1,11 @@
+use std::error::Error as _;
+
 use serde::{Deserialize, Serialize};
 use specta::{
     Type, Types,
     datatype::{DataType, Reference},
 };
+use specta_serde::{ProjectionIssue, ProjectionStep};
 use specta_typescript::Typescript;
 
 #[derive(Type, Serialize, Deserialize)]
@@ -798,15 +801,32 @@ fn format_rejects_non_trailing_tuple_skip_serializing_if() {
         &specta_serde::Format as &dyn specta::Format,
         &specta_serde::PhasesFormat,
     ] {
-        for types in [
-            Types::default().register::<NonTrailingTupleSkipSerializingIf>(),
-            Types::default().register::<IndependentlyOmittedTupleSuffix>(),
+        for (types, omitted, following) in [
+            (
+                Types::default().register::<NonTrailingTupleSkipSerializingIf>(),
+                0,
+                1,
+            ),
+            (
+                Types::default().register::<IndependentlyOmittedTupleSuffix>(),
+                1,
+                2,
+            ),
         ] {
             let err = Typescript::default()
                 .export(&types, format)
                 .expect_err("tuple omission before the final live field is not representable");
 
             assert!(err.to_string().contains("final live field"));
+            let cause = err
+                .source()
+                .and_then(|source| source.downcast_ref::<specta_serde::Error>())
+                .expect("Serde projection failure");
+            assert_eq!(cause.path(), [ProjectionStep::Index(omitted)]);
+            assert_eq!(
+                cause.issue(),
+                Some(&ProjectionIssue::NonTrailingOmission { omitted, following })
+            );
         }
     }
 }
@@ -957,27 +977,70 @@ fn format_rejects_alias_colliding_with_live_key() {
         serde_json::from_str(r#"{"legacy":1}"#).unwrap();
     assert!(matches!(parsed, alias_collision::SharedVariantAlias::A(1)));
 
-    for (types, collision) in [
+    for (types, step, issue, collision) in [
         (
             Types::default().register::<alias_collision::FieldAliasCollision>(),
+            ProjectionStep::Field("a".into()),
+            ProjectionIssue::FieldAliasCollision {
+                alias: "b".into(),
+                owner: "b".into(),
+            },
             "field alias `b` collides with a key already accepted by `b`",
         ),
         (
             Types::default().register::<alias_collision::SharedFieldAlias>(),
+            ProjectionStep::Field("b".into()),
+            ProjectionIssue::FieldAliasCollision {
+                alias: "legacy".into(),
+                owner: "a".into(),
+            },
             "field alias `legacy` collides with a key already accepted by `a`",
         ),
         (
             Types::default().register::<alias_collision::VariantAliasCollision>(),
+            ProjectionStep::Variant("A".into()),
+            ProjectionIssue::VariantAliasCollision {
+                alias: "B".into(),
+                owner: "B".into(),
+            },
             "variant alias `B` collides with a name already accepted by `B`",
         ),
         (
             Types::default().register::<alias_collision::SharedVariantAlias>(),
+            ProjectionStep::Variant("B".into()),
+            ProjectionIssue::VariantAliasCollision {
+                alias: "legacy".into(),
+                owner: "A".into(),
+            },
             "variant alias `legacy` collides with a name already accepted by `A`",
         ),
     ] {
         let err = Typescript::default()
             .export(&types, specta_serde::Format)
             .expect_err("colliding aliases cannot be represented by unified intersections");
+        let cause = err
+            .source()
+            .and_then(|source| source.downcast_ref::<specta_serde::Error>())
+            .expect("Serde projection failure");
+        let direct = specta_serde::Format
+            .resolve_types(&types)
+            .expect_err("the direct projection must reject the same alias");
+        assert_eq!(direct.issue(), Some(&issue));
+        assert_eq!(direct.path(), [step]);
+        assert_eq!(cause.path(), direct.path());
+        assert_eq!(cause.issue(), direct.issue());
+        let declaration = direct.declaration().expect("original alias declaration");
+        let handle = declaration.reference.as_ref().expect("registered handle");
+        assert_eq!(
+            types.get(handle).and_then(|owner| owner.ty.as_ref()),
+            direct.subject()
+        );
+        assert_eq!(
+            cause
+                .declaration()
+                .and_then(|owner| owner.reference.as_ref()),
+            Some(handle)
+        );
         assert!(
             err.to_string().contains(collision),
             "unexpected error: {err}"

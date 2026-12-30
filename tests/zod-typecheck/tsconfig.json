@@ -9,6 +9,7 @@
     "verify.test.ts",
     "serde-aliases.test.ts",
     "generated/*.ts",
+    "generated/checked-files/**/*.ts",
     "generated/files/**/*.ts"
   ]
 }

@@ -2357,24 +2357,25 @@ fn flatten_of_phased_generic_arg_with_good_substitution_passes_validation() {
         good: PhasedArgOuter<HashMap<String, String>>,
     }
 
-    // A `Phased` override buried inside a generic *argument* is not detected
-    // by the phase-splitting rewrite yet (pre-existing limitation), so even
-    // this valid usage fails at the rewrite - but it must get *past
-    // validation*: the error must be the rewrite's phased-usage complaint,
-    // not a flatten rejection of the map-shaped instantiation.
-    let err = Typescript::default()
+    // Both the substituted map and `Inner` support flattening. The difference lives in an argument of `FlattenGeneric`, whose own declaration is shared between phases.
+    let source = Typescript::default()
         .export(
             &Types::default().register::<PhasedArgOnlyGood>(),
             specta_serde::PhasesFormat,
         )
-        .expect_err("pre-existing rewrite limitation for Phased inside generic arguments");
-    let msg = err.to_string();
-    assert!(
-        !msg.contains("flatten"),
-        "the map-shaped instantiation must pass flatten validation: {msg}"
-    );
-    assert!(
-        msg.contains("requires `PhasesFormat`"),
-        "expected the pre-existing rewrite limitation error: {msg}"
-    );
+        .expect("both map-shaped instantiations must validate and render");
+    for (phase, argument) in [("Serialize", "T"), ("Deserialize", "Inner")] {
+        assert!(
+            source.contains(&format!(
+                "export type PhasedArgOuter_{phase}<T> = {{\n\tinner: FlattenGeneric<{argument}>,"
+            )),
+            "{source}"
+        );
+        assert!(
+            source.contains(&format!(
+                "good: PhasedArgOuter_{phase}<{{ [key in string]: string }}>,"
+            )),
+            "{source}"
+        );
+    }
 }

@@ -32,7 +32,7 @@
 | **JSON Schema** | 🧪 **Experimental** | [`specta-jsonschema`](https://crates.io/crates/specta-jsonschema) | Draft 7/2019-09/2020-12, generics, Serde          |
 | **Zod**         | 🧪 **Experimental** | [`specta-zod`](https://crates.io/crates/specta-zod)               | Zod 4 schemas, inferred types, generics, layouts  |
 | **Valibot**     | 🧪 **Experimental** | [`specta-valibot`](https://crates.io/crates/specta-valibot)       | Valibot schemas, inferred types, generics, layouts |
-| **Effect**      | 🧪 **Experimental** | [`specta-effect`](https://crates.io/crates/specta-effect)         | Effect 4.1 Schema values, generics, Serde, layouts  |
+| **Effect**      | 🧪 **Experimental** | [`specta-effect`](https://crates.io/crates/specta-effect)         | [Latest Effect Schema API](tests/effect-typecheck/package.json), typed recursion, generics, Serde, and layouts |
 | **Python**      | 🧪 **Experimental** | [`specta-python`](./specta-python)                                | Python 3.13 TypedDicts and type hints             |
 | **C#**          | 🧪 **Experimental** | `specta-csharp`                                                   | Records, enums, generics, namespaces, file layouts |
 | **Java**        | 🧪 **Experimental** | `specta-java`                                                     | Java 17 records, enums, and sealed interfaces     |
@@ -150,9 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ~~~
 
-This emits Effect Schema values such as `UserSchema`, without generating a
-separate set of TypeScript type declarations. Infer the TypeScript type with
-`Schema.Schema.Type<typeof UserSchema>` when needed.
+The module exports Effect Schema values such as `UserSchema`. Infer the decoded type with `Schema.Schema.Type<typeof UserSchema>` and the wire type with `Schema.Codec.Encoded<typeof UserSchema>`. Both follow [recursive references](specta-effect/README.md#use-a-recursive-schema) without a separate public set of TypeScript declarations.
 
 ### Export the same types to several languages
 
@@ -242,6 +240,14 @@ but after building it we realized that it could be useful for other projects as 
 A huge thanks to [Brendonovich](https://github.com/brendonovich) for doing a heap of early development on this library.
 
 ## Releasing
+
+Check the destination in each package's `publish` field and the matching sibling requirements in [`Cargo.toml`](Cargo.toml) before preparing a release. This checkout restricts publication to the registry named in each manifest. A package with `publish = false` stays local. Publish only the selected packages, starting with `specta-macros` and `specta` when their versions change. An exporter that depends on another exporter needs that version available first. For example, `specta-zod` requires the corresponding `specta-typescript`.
+
+The hosted workflows describe the upstream repository. A runner building this checkout also needs access to the registries used by the workspace dependencies and patches. Follow the [local verification instructions](tests/README.md) before preparing packages. A successful workspace build uses local paths, so check the version and registry of each packaged sibling dependency as well.
+
+### Upstream crates.io workflow
+
+The following instructions apply to the `specta-rs/specta` repository and its crates.io release manifests. The trusted publisher checks the repository identity. A tag in a fork cannot authorize an upstream release.
 
 Publishing to [crates.io](https://crates.io/crates/specta) uses
 [crates.io trusted publishing](https://crates.io/docs/trusted-publishing): the

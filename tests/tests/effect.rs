@@ -223,8 +223,9 @@ fn effect_exports_complex_generic_types() {
     assert!(output.contains("export const GenericSchema = <T extends Schema.Constraint>"));
     assert!(output.contains("values: Schema.Array(T)"));
     assert!(output.contains("export const DefaultsSchema"));
-    assert!(output.contains("U extends Schema.Constraint = T"));
-    assert!(output.contains("generic: Schema.suspend(() => GenericSchema(Schema.Int))"));
+    assert!(output.contains("U: Schema.Constraint = T"));
+    assert!(!output.contains("as unknown as"));
+    assert!(output.contains("generic: Schema.suspend(() => GenericSchema(Schema.Int.check(Schema.isBetween({ minimum: -2147483648, maximum: 2147483647 }))))"));
     assert!(output.contains("Schema.Union(["));
     assert!(output.contains("Schema.NullOr(Schema.String.pipe"));
     assert!(output.contains("Schema.optionalKey(Schema.NullOr("));
@@ -258,20 +259,37 @@ fn effect_generic_maps_receive_key_schemas() {
     assert!(
         output.contains("Schema.makeFilter((key: string) => [\"true\", \"false\"].includes(key)")
     );
-    assert!(output.contains("GenericMapSchema(Schema.Int, Schema.Int,"));
+    let signed =
+        "Schema.Int.check(Schema.isBetween({ minimum: -2147483648, maximum: 2147483647 }))";
+    assert!(output.contains(&format!("GenericMapSchema({signed}, {signed},")));
     assert!(output.contains("GenericMapSchema(Schema.Boolean, Schema.String.pipe"));
-    assert!(output.contains("$key$U extends Schema.Record.Key = $key$K"));
+    assert!(output.contains("$key$u: Schema.Record.Key = $key$k"));
 }
 
 #[test]
-fn effect_suspends_recursive_references() {
-    let output = Effect::default()
-        .export(&Types::default().register::<Node>(), specta_serde::Format)
-        .unwrap();
+fn effect_suspends_recursive_references() -> Result<(), specta_effect::Error> {
+    let types = Types::default().register::<Node>();
+    let exporter = Effect::default();
+    let output = exporter.export(&types, specta_serde::Format)?;
+    let fragment = primitives::export(&exporter, &types, types.iter_sorted(), "")?;
+    let manual = Effect::default()
+        .framework_runtime(|ctx| Ok(Cow::Owned(ctx.export(ctx.types.iter_sorted(), "")?)))
+        .export(&types, specta_serde::Format)?;
 
-    assert!(
-        output.contains("Schema.Array(Schema.suspend((): Schema.Codec<unknown> => NodeSchema))")
-    );
+    for module in [output, fragment, manual] {
+        assert!(module.contains("children: Schema.Array(Schema.suspend("));
+        assert!(module.contains("=> NodeSchema))"));
+        assert!(module.contains(r#"(typeof NodeSchema)["Type"]"#));
+        assert!(module.contains(r#"(typeof NodeSchema)["Encoded"]"#));
+        assert_eq!(
+            module
+                .lines()
+                .filter(|line| line.starts_with("export "))
+                .collect::<Vec<_>>(),
+            ["export const NodeSchema = Schema.Struct({"]
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -442,12 +460,11 @@ fn effect_handles_mutual_recursion_and_unresolved_generic_keys() {
         .export(&types, specta_serde::Format)
         .unwrap();
 
-    assert_eq!(
-        output
-            .matches("Schema.suspend((): Schema.Codec<unknown> =>")
-            .count(),
-        2
-    );
+    for schema in ["MutualASchema", "MutualBSchema"] {
+        assert!(output.contains(&format!("=> {schema})")));
+        assert!(output.contains(&format!(r#"(typeof {schema})["Type"]"#)));
+        assert!(output.contains(&format!(r#"(typeof {schema})["Encoded"]"#)));
+    }
     assert!(output.contains("Schema.Record(Schema.String, Schema.String.pipe"));
 }
 
@@ -462,10 +479,13 @@ fn effect_handles_recursion_through_generics_and_defaults() {
         )
         .unwrap();
 
-    assert!(output.contains("Schema.suspend((): Schema.Codec<unknown> => CycleBSchema)"));
-    assert!(output.contains("Schema.suspend((): Schema.Codec<unknown> => CycleASchema)"));
-    assert!(output.contains("Schema.suspend((): Schema.Codec<unknown> => DefaultCycleBSchema)"));
-    assert!(output.contains("Schema.suspend((): Schema.Codec<unknown> => DefaultCycleASchema("));
+    for schema in ["CycleBSchema", "CycleASchema", "DefaultCycleBSchema"] {
+        assert!(output.contains(&format!("=> {schema})")));
+        assert!(output.contains(&format!(r#"(typeof {schema})["Type"]"#)));
+    }
+    assert!(output.contains("=> DefaultCycleASchema("));
+    assert!(output.contains(r#"ReturnType<typeof DefaultCycleASchema<T>>["Encoded"]"#));
+    assert!(!output.contains("as unknown as"));
 }
 
 #[test]
@@ -479,10 +499,57 @@ fn effect_generic_defaults_instantiate_schema_factories() {
         )
         .unwrap();
 
-    assert!(output.contains("ReturnType<typeof GenericMapSchema<"));
-    assert!(output.contains("GenericMapSchema(Schema.String.pipe"));
+    // A default can refer to a factory declared later in the module.
+    assert!(output.contains("Schema.suspend(() => GenericMapSchema(Schema.String.pipe"));
     assert!(output.contains("$key$T extends Schema.Record.Key"));
     assert!(output.contains("GenericMapSchema(T, $key$t, Schema.String.pipe"));
+}
+
+#[test]
+fn recursive_factories_distinguish_forwarded_parameters_from_used_validators()
+-> Result<(), &'static str> {
+    use std::collections::HashSet;
+
+    use specta::datatype::{Generic, Reference};
+    use specta_tests::{Alternating, KeyedDefault};
+    use specta_typescript::primitives::validation::{
+        Position, map_key_parameters, used_schema_parameters,
+    };
+
+    let mut types = Types::default();
+    let DataType::Reference(Reference::Named(alternating)) = types.define::<Alternating>() else {
+        return Err("Alternating must be a named declaration");
+    };
+    let DataType::Reference(Reference::Named(defaulted)) = types.define::<KeyedDefault>() else {
+        return Err("KeyedDefault must be a named declaration");
+    };
+    let key = Generic::new("K".into());
+    let value = Generic::new("V".into());
+    let rows = Generic::new("Rows".into());
+
+    // Reaching the child swaps K and V. A walk that stops at the first recursive call misses half the dependencies.
+    let alternating = types.get(&alternating).ok_or("missing Alternating")?;
+    assert_eq!(
+        used_schema_parameters(alternating, &types),
+        HashSet::from([
+            (key.clone(), Position::Value),
+            (key.clone(), Position::Key),
+            (value.clone(), Position::Value),
+            (value, Position::Key),
+        ])
+    );
+
+    // An explicit Rows replaces the only map that needs a key validator for K.
+    let defaulted = types.get(&defaulted).ok_or("missing KeyedDefault")?;
+    assert_eq!(
+        map_key_parameters(defaulted, &types),
+        HashSet::from(["K".to_owned()])
+    );
+    assert_eq!(
+        used_schema_parameters(defaulted, &types),
+        HashSet::from([(key, Position::Value), (rows, Position::Value)])
+    );
+    Ok(())
 }
 
 #[test]

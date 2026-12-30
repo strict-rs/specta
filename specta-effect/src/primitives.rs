@@ -6,14 +6,22 @@ use specta::{
     Types,
     datatype::{
         DataType, Enum, Field, Fields, Generic, List, Map, NamedDataType, NamedReference,
-        NamedReferenceType, OpaqueReference, Primitive, Reference, Struct, Tuple,
+        NamedReferenceType, OpaqueReference, Primitive, Reference, Refinement, Struct, Tuple,
     },
 };
 
-use crate::{Effect, Error, Layout, map_keys, opaque, reserved_names::RESERVED_TYPE_NAMES};
+use specta_typescript::primitives::{
+    escape_typescript_string_literal as escape_string_literal,
+    validation::{self, Decimal, Position},
+};
+
+use crate::{Effect, Error, Layout, opaque, reserved_names::RESERVED_TYPE_NAMES};
+
+mod factory;
+
+use factory::{Argument, Parameter, RenderContext};
 
 type Generics = [(Generic, DataType)];
-type RenderStack = Vec<(Cow<'static, str>, Cow<'static, str>)>;
 
 /// Render named types as Effect Schema declarations.
 pub fn export<'a>(
@@ -23,14 +31,7 @@ pub fn export<'a>(
     indent: &str,
 ) -> Result<String, Error> {
     let mut out = String::new();
-    export_internal(
-        &mut out,
-        exporter.as_ref(),
-        types,
-        ndts,
-        indent,
-        &mut Vec::new(),
-    )?;
+    export_internal(&mut out, exporter.as_ref(), types, ndts, indent)?;
     Ok(out)
 }
 
@@ -40,13 +41,12 @@ pub(crate) fn export_internal<'a>(
     types: &Types,
     ndts: impl Iterator<Item = &'a NamedDataType>,
     indent: &str,
-    stack: &mut RenderStack,
 ) -> Result<(), Error> {
     for (index, ndt) in ndts.enumerate() {
         if index != 0 {
             out.push('\n');
         }
-        export_single(out, exporter, types, ndt, indent, stack)?;
+        export_single(out, exporter, types, ndt, indent)?;
     }
     Ok(())
 }
@@ -65,7 +65,7 @@ pub fn inline(exporter: &dyn AsRef<Effect>, types: &Types, dt: &DataType) -> Res
         Vec::new(),
         &[],
         false,
-        &mut Vec::new(),
+        &mut RenderContext::default(),
     )?;
     Ok(out)
 }
@@ -84,7 +84,7 @@ pub fn reference(
         reference,
         Vec::new(),
         &[],
-        &mut Vec::new(),
+        &mut RenderContext::default(),
     )?;
     Ok(out)
 }
@@ -95,149 +95,57 @@ fn export_single(
     types: &Types,
     ndt: &NamedDataType,
     indent: &str,
-    stack: &mut RenderStack,
 ) -> Result<(), Error> {
     let Some(ty) = ndt.ty.as_ref() else {
         return Ok(());
     };
-
-    let base_name = exported_type_name(exporter, ndt);
-    validate_type_name(&base_name, rust_type_path(ndt))?;
-    let schema_name = format!("{base_name}Schema");
-    let key_generics = key_generics_for(ndt, types);
-    stack.push((ndt.module_path.clone(), ndt.name.clone()));
-    let result = (|| {
-        let mut body = String::new();
-        datatype(
-            &mut body,
-            exporter,
-            types,
-            ty,
-            vec![ndt.name.clone()],
-            &[],
-            false,
-            stack,
-        )?;
-
-        if ndt.generics.is_empty() {
-            writeln!(
-                out,
-                "{indent}export const {schema_name} = {};",
-                indent_continuations(&body, indent)
-            )?;
-            return Ok(());
-        }
-
-        let mut type_parameters = Vec::new();
-        let mut value_parameters = Vec::new();
-        let mut scope = Vec::new();
-        let mut values = HashSet::new();
-        collect_generic_names(ty, &mut values, false);
-        // A parameter used only as a key in the body may still supply the default value schema for a later parameter. Follow defaults backward before deciding which bindings can be omitted.
-        for generic in ndt.generics.iter().rev() {
-            if values.contains(generic.name.as_ref())
-                && let Some(default) = &generic.default
-            {
-                collect_generic_names(default, &mut values, false);
-            }
-        }
-        // A key-only parameter still occupies its public argument position. A tuple
-        // pattern can leave it unbound while retaining inference and later defaults.
-        let tuple = key_generics.iter().any(|name| !values.contains(name));
-        let mut argument_types = Vec::new();
-        let mut argument = |name: &str, ty: &str, optional: bool, bind: bool| {
-            if tuple {
-                let marker = if optional { "?" } else { "" };
-                argument_types.push(format!("{name}{marker}: {ty}"));
-                if bind {
-                    name.to_string()
-                } else {
-                    String::new()
-                }
-            } else {
-                format!("{name}: {ty}")
-            }
-        };
-
-        for generic in ndt.generics.iter() {
-            let name = generic.name.as_ref();
-            validate_type_name(name, format!("{}<{name}>", rust_type_path(ndt)))?;
-
-            let mut declaration = format!("{name} extends Schema.Constraint");
-            let bind = !key_generics.contains(name) || values.contains(name);
-            let mut parameter = argument(name, name, generic.default.is_some(), bind);
-            if let Some(default) = &generic.default {
-                let default_type = schema_type(default, exporter, types, &scope)?;
-                declaration.push_str(" = ");
-                declaration.push_str(&default_type);
-
-                let mut default_schema = String::new();
-                datatype(
-                    &mut default_schema,
-                    exporter,
-                    types,
-                    default,
-                    vec![ndt.name.clone(), format!("<generic {name} default>").into()],
-                    &scope,
-                    false,
-                    stack,
-                )?;
-                if bind {
-                    parameter.push_str(" = ");
-                    parameter.push_str(&default_schema);
-                    parameter.push_str(" as unknown as ");
-                    parameter.push_str(name);
-                }
-            }
-            type_parameters.push(declaration);
-            value_parameters.push(parameter);
-
-            if key_generics.contains(name) {
-                let key_type = map_key_generic_name(name);
-                let key_value = map_key_generic_value(name);
-                let mut key_declaration = format!("{key_type} extends Schema.Record.Key");
-                let mut key_parameter =
-                    argument(&key_value, &key_type, generic.default.is_some(), true);
-                if let Some(default) = &generic.default {
-                    key_declaration.push_str(" = ");
-                    key_declaration.push_str(&map_key_schema_type(default, types, &scope)?);
-                    let mut default_key = String::new();
-                    map_key_datatype(
-                        &mut default_key,
+    validation::require_unbounded(types, ndt)?;
+    let base = exported_type_name(exporter, ndt);
+    validate_type_name(&base, rust_type_path(ndt))?;
+    let name = format!("{base}Schema");
+    let parameters = Parameter::for_declaration(types, ndt);
+    let mut context = RenderContext::new(ndt, &name, &parameters);
+    let mut body = String::new();
+    datatype(
+        &mut body,
+        exporter,
+        types,
+        ty,
+        vec![ndt.name.clone()],
+        &[],
+        false,
+        &mut context,
+    )?;
+    let body_parameters = std::mem::take(&mut context.used);
+    let mut defaults = Vec::with_capacity(parameters.len());
+    for parameter in &parameters {
+        let name = parameter.generic.name();
+        validate_type_name(name, format!("{}<{name}>", rust_type_path(ndt)))?;
+        let default = ndt
+            .generics
+            .iter()
+            .find(|g| &g.name == name)
+            .and_then(|g| g.default.as_ref());
+        defaults.push(
+            default
+                .map(|ty| {
+                    let location =
+                        vec![ndt.name.clone(), format!("<generic {name} default>").into()];
+                    typed_argument(
+                        exporter,
                         types,
-                        default,
-                        vec![
-                            ndt.name.clone(),
-                            format!("<generic {name} default key>").into(),
-                        ],
-                        &scope,
-                    )?;
-                    key_parameter.push_str(" = ");
-                    key_parameter.push_str(&default_key);
-                    key_parameter.push_str(" as unknown as ");
-                    key_parameter.push_str(&key_type);
-                }
-                type_parameters.push(key_declaration);
-                value_parameters.push(key_parameter);
-            }
-
-            scope.push((generic.reference(), DataType::Generic(generic.reference())));
-        }
-
-        let mut args = value_parameters.join(", ");
-        if tuple {
-            args = format!("...[{args}]: [{}]", argument_types.join(", "));
-        }
-        writeln!(
-            out,
-            "{indent}export const {schema_name} = <{}>({args}) => {};",
-            type_parameters.join(", "),
-            indent_continuations(&body, indent)
-        )?;
-        Ok(())
-    })();
-    stack.pop();
-    result
+                        ty,
+                        location,
+                        parameter.position,
+                        &mut context,
+                    )
+                })
+                .transpose()?,
+        );
+    }
+    let rendered = context.declaration(&body, &body_parameters, &defaults)?;
+    writeln!(out, "{indent}{}", indent_continuations(&rendered, indent))?;
+    Ok(())
 }
 
 fn indent_continuations<'a>(value: &'a str, indent: &str) -> Cow<'a, str> {
@@ -256,13 +164,15 @@ fn datatype(
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
     force_inline_reference: bool,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(primitive) => out.push_str(primitive_dt(primitive, location)?),
-        DataType::Generic(generic) => generic_dt(out, generic),
-        DataType::List(list) => list_dt(out, exporter, types, list, location, generics, stack)?,
-        DataType::Map(map) => map_dt(out, exporter, types, map, location, generics, stack, &[])?,
+        DataType::Primitive(primitive) => primitive_dt(out, *primitive, location)?,
+        DataType::Generic(generic) => {
+            out.push_str(&context.parameter(generic, Position::Value).expression)
+        }
+        DataType::List(list) => list_dt(out, exporter, types, list, location, generics, context)?,
+        DataType::Map(map) => map_dt(out, exporter, types, map, location, generics, context, None)?,
         DataType::Nullable(inner) => {
             let mut value = String::new();
             datatype(
@@ -273,56 +183,58 @@ fn datatype(
                 location,
                 generics,
                 force_inline_reference,
-                stack,
+                context,
             )?;
             write!(out, "Schema.NullOr({value})")?;
         }
         DataType::Struct(strct) => {
-            struct_dt(out, exporter, types, strct, location, generics, stack)?
+            struct_dt(out, exporter, types, strct, location, generics, context)?
         }
-        DataType::Enum(enm) => enum_dt(out, exporter, types, enm, location, generics, stack)?,
-        DataType::Tuple(tuple) => tuple_dt(out, exporter, types, tuple, location, generics, stack)?,
+        DataType::Enum(enm) => enum_dt(out, exporter, types, enm, location, generics, context)?,
+        DataType::Tuple(tuple) => {
+            tuple_dt(out, exporter, types, tuple, location, generics, context)?
+        }
         DataType::Intersection(parts) => {
-            intersection_dt(out, exporter, types, parts, location, generics, stack)?
+            intersection_dt(out, exporter, types, parts, location, generics, context)?
         }
         DataType::Reference(reference) if force_inline_reference => match reference {
             Reference::Named(named) => {
-                let ty = named_reference_ty(types, named, &location)?;
-                let reference_generics = resolved_reference_generics(named, generics)?;
-                datatype(
-                    out,
-                    exporter,
-                    types,
-                    ty,
-                    location,
-                    &reference_generics,
-                    false,
-                    stack,
-                )?;
+                let mut ty = named_reference_ty(types, named, &location)?.clone();
+                ty.substitute_generics(&rendered_reference_generics(named, generics, types)?);
+                datatype(out, exporter, types, &ty, location, &[], false, context)?;
             }
             Reference::Opaque(_) => {
-                reference_dt(out, exporter, types, reference, location, generics, stack)?
+                reference_dt(out, exporter, types, reference, location, generics, context)?
             }
         },
         DataType::Reference(reference) => {
-            reference_dt(out, exporter, types, reference, location, generics, stack)?
+            reference_dt(out, exporter, types, reference, location, generics, context)?
         }
     }
     Ok(())
 }
 
 fn primitive_dt(
-    primitive: &Primitive,
+    out: &mut String,
+    primitive: Primitive,
     location: Vec<Cow<'static, str>>,
-) -> Result<&'static str, Error> {
+) -> Result<(), Error> {
     use Primitive::*;
 
-    Ok(match primitive {
-        i8 | i16 | i32 | u8 | u16 | u32 => "Schema.Int",
-        f16 | f32 | f64 => "Schema.NullOr(Schema.Finite)",
-        usize | isize | i64 | u64 | i128 | u128 | f128 => {
-            return Err(Error::bigint_forbidden(location.join(".")));
-        }
+    if let Some((negative, positive)) = primitive.integer_limits()
+        && let Ok(positive) = u32::try_from(positive)
+    {
+        let minimum = negative.map_or_else(|| "0".to_string(), |n| format!("-{n}"));
+        write!(
+            out,
+            "Schema.Int.check(Schema.isBetween({{ minimum: {minimum}, maximum: {positive} }}))"
+        )?;
+        return Ok(());
+    }
+    out.push_str(match primitive {
+        f16 => "Schema.NullOr(Schema.Finite.check(Schema.isBetween({ minimum: -65504, maximum: 65504 })))",
+        f32 => "Schema.NullOr(Schema.Finite.check(Schema.isBetween({ minimum: -3.4028235e38, maximum: 3.4028235e38 })))",
+        f64 => "Schema.NullOr(Schema.Finite)",
         Primitive::bool => "Schema.Boolean",
         str => {
             r#"Schema.String.pipe(Schema.check(Schema.makeFilter((value: string) => !/[\uD800-\uDFFF]/u.test(value))))"#
@@ -330,11 +242,9 @@ fn primitive_dt(
         char => {
             r#"Schema.String.pipe(Schema.check(Schema.makeFilter((value: string) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))))"#
         }
-    })
-}
-
-fn generic_dt(out: &mut String, generic: &Generic) {
-    out.push_str(generic.name());
+        _ => return Err(Error::bigint_forbidden(location.join("."))),
+    });
+    Ok(())
 }
 
 fn list_dt(
@@ -344,8 +254,10 @@ fn list_dt(
     list: &List,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
+    list.validate_scalar_equality()
+        .map_err(|source| validation::Error::refinement(&location, source))?;
     let mut element = String::new();
     datatype(
         &mut element,
@@ -355,7 +267,7 @@ fn list_dt(
         child_location(&location, "<item>"),
         generics,
         false,
-        stack,
+        context,
     )?;
 
     if let Some(length) = list.length {
@@ -363,6 +275,9 @@ fn list_dt(
         write!(out, "Schema.Tuple([{}])", elements.join(", "))?;
     } else {
         write!(out, "Schema.Array({element})")?;
+    }
+    if list.unique {
+        out.push_str(".check(Schema.isUnique())");
     }
     Ok(())
 }
@@ -374,15 +289,16 @@ fn map_dt(
     map: &Map,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
-    excluded_keys: &[String],
+    context: &mut RenderContext<'_>,
+    excluded_keys: Option<&[String]>,
 ) -> Result<(), Error> {
     let mut resolved_key = map.key_ty().clone();
-    substitute_generics(&mut resolved_key, generics);
-    map_keys::validate_map_key(
+    resolved_key.substitute_generics(generics);
+    validation::key(
         &resolved_key,
         types,
-        child_location(&location, "<key>").join("."),
+        child_location(&location, "<key>"),
+        |r| r.downcast_ref::<opaque::Define>().is_some(),
     )?;
 
     let mut key = String::new();
@@ -392,8 +308,9 @@ fn map_dt(
         map.key_ty(),
         child_location(&location, "<key>"),
         generics,
+        context,
     )?;
-    if !excluded_keys.is_empty() {
+    if let Some(excluded_keys) = excluded_keys {
         key = exclude_record_keys(&key, excluded_keys);
     }
 
@@ -406,10 +323,30 @@ fn map_dt(
         child_location(&location, "<value>"),
         generics,
         false,
-        stack,
+        context,
     )?;
-    write!(out, "Schema.Record({key}, {value})")?;
+    // Effect uses an index signature to select matching keys. With its default parse options a nonmatching key disappears. Check every encoded key before selection, keeping the original issue and its property path. Use the encoded value type at this boundary so only the original record runs value transformations. A flattened record shares its object with sibling fields, so it cannot close the entire input here.
+    if excluded_keys.is_none() && needs_key_check(&resolved_key) {
+        write!(
+            out,
+            r#"(() => {{
+	const $record = Schema.Record({key}, {value});
+	const $keys = Schema.decodeUnknownResult(Schema.Record(Schema.toEncoded($record.key), Schema.Unknown), {{ onExcessProperty: "error" }});
+	return Schema.Record(Schema.String, Schema.toEncoded($record.value)).check(Schema.makeFilter((record) => {{
+		const result = $keys(record);
+		return result._tag === "Failure" ? result.failure.issue : undefined;
+	}})).pipe(Schema.decodeTo($record));
+}})()"#
+        )?;
+    } else {
+        write!(out, "Schema.Record({key}, {value})")?;
+    }
     Ok(())
+}
+
+// A plain string accepts every property name. Other keys require a check before Effect selects the matching entries.
+fn needs_key_check(key: &DataType) -> bool {
+    !matches!(key, DataType::Primitive(Primitive::str))
 }
 
 fn exclude_record_keys(key_schema: &str, excluded_keys: &[String]) -> String {
@@ -433,6 +370,7 @@ fn map_key_datatype(
     dt: &DataType,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     match dt {
         DataType::Primitive(primitive) => match primitive {
@@ -448,7 +386,7 @@ fn map_key_datatype(
             | Primitive::i32
             | Primitive::u8
             | Primitive::u16
-            | Primitive::u32 => out.push_str("Schema.Int"),
+            | Primitive::u32 => primitive_dt(out, *primitive, location)?,
             Primitive::f16 | Primitive::f32 | Primitive::f64 => out.push_str("Schema.Finite"),
             Primitive::usize
             | Primitive::isize
@@ -459,6 +397,11 @@ fn map_key_datatype(
             | Primitive::f128 => return Err(Error::bigint_forbidden(location.join("."))),
         },
         DataType::Struct(strct) => {
+            if let Some((rule, payload)) = validation::refinement(strct, &location)? {
+                return render_refinement(out, rule, payload, &location, Position::Key, |out| {
+                    map_key_datatype(out, types, payload, location.clone(), generics, context)
+                });
+            }
             let Fields::Unnamed(fields) = &strct.fields else {
                 return Err(Error::invalid_map_key(
                     location.join("."),
@@ -478,7 +421,7 @@ fn map_key_datatype(
                     "newtype struct map keys must have exactly one field",
                 ));
             }
-            map_key_datatype(out, types, inner, location, generics)?;
+            map_key_datatype(out, types, inner, location, generics, context)?;
         }
         DataType::Enum(enm) => {
             let untagged = enm.attributes.contains_key("serde:container:untagged");
@@ -529,7 +472,7 @@ fn map_key_datatype(
         DataType::Reference(Reference::Named(reference)) => {
             let ty = named_reference_ty(types, reference, &location)?;
             let reference_generics = rendered_reference_generics(reference, generics, types)?;
-            map_key_datatype(out, types, ty, location, &reference_generics)?;
+            map_key_datatype(out, types, ty, location, &reference_generics, context)?;
         }
         DataType::Generic(generic) => {
             if let Some((_, replacement)) = generics
@@ -539,9 +482,9 @@ fn map_key_datatype(
                     |(_, ty)| !matches!(ty, DataType::Generic(candidate) if candidate == generic),
                 )
             {
-                map_key_datatype(out, types, replacement, location, generics)?;
+                map_key_datatype(out, types, replacement, location, &[], context)?;
             } else {
-                out.push_str(&map_key_generic_value(generic.name()));
+                out.push_str(&context.parameter(generic, Position::Key).expression);
             }
         }
         DataType::Reference(Reference::Opaque(reference))
@@ -551,7 +494,7 @@ fn map_key_datatype(
                 .downcast_ref::<opaque::Define>()
                 .map(|define| define.0.as_ref())
                 .unwrap_or_default();
-            write!(out, "({raw}) as Schema.Record.Key")?;
+            write!(out, "(({raw}) satisfies Schema.Record.Key)")?;
         }
         DataType::Tuple(_)
         | DataType::List(_)
@@ -599,6 +542,9 @@ fn string_literal_values(dt: &DataType, types: &Types, generics: &Generics) -> O
                 .collect()
         }
         DataType::Struct(strct) => {
+            if let Some((Refinement::Literal(value), _)) = strct.refinement().ok()? {
+                return Some(vec![value.property_name().into_owned()]);
+            }
             let Fields::Unnamed(fields) = &strct.fields else {
                 return None;
             };
@@ -620,7 +566,7 @@ fn string_literal_values(dt: &DataType, types: &Types, generics: &Generics) -> O
             .iter()
             .find(|(candidate, _)| candidate == generic)
             .filter(|(_, ty)| !matches!(ty, DataType::Generic(candidate) if candidate == generic))
-            .and_then(|(_, ty)| string_literal_values(ty, types, generics)),
+            .and_then(|(_, ty)| string_literal_values(ty, types, &[])),
         _ => None,
     }
 }
@@ -632,7 +578,7 @@ fn tuple_dt(
     tuple: &Tuple,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     if tuple.elements.is_empty() {
         out.push_str("Schema.Null");
@@ -650,11 +596,91 @@ fn tuple_dt(
             child_location(&location, index.to_string()),
             generics,
             false,
-            stack,
+            context,
         )?;
         elements.push(rendered);
     }
     write!(out, "Schema.Tuple([{}])", elements.join(", "))?;
+    Ok(())
+}
+
+fn render_refinement(
+    out: &mut String,
+    rule: &Refinement,
+    payload: &DataType,
+    location: &[Cow<'static, str>],
+    position: Position,
+    render_payload: impl FnOnce(&mut String) -> Result<(), Error>,
+) -> Result<(), Error> {
+    match rule {
+        Refinement::Literal(value) => match position {
+            Position::Value => write!(out, "Schema.Literal({})", position.literal(value))?,
+            // A record may omit a key. A literal key schema would make that property mandatory.
+            Position::Key => out.push_str(&filtered_string_literals(&[value
+                .property_name()
+                .into_owned()])),
+        },
+        Refinement::Decimal(width) => {
+            render_payload(out)?;
+            let Decimal {
+                syntax,
+                within_limits,
+            } = Decimal::try_from(*width)
+                .map_err(|source| validation::Error::refinement(location, source))?;
+            write!(
+                out,
+                ".check(Schema.isPattern({syntax}), Schema.makeFilter((value: string) => {within_limits}))"
+            )?;
+        }
+        Refinement::NonZero => {
+            render_payload(out)?;
+            out.push_str(".check(Schema.makeFilter((value: number) => value !== 0))");
+        }
+        Refinement::Number { min, max } => {
+            render_payload(out)?;
+            if position == Position::Value {
+                // JSON floats also permit a null sentinel. Narrow both the value and the inferred type before comparing the bounds.
+                out.push_str(".pipe(Schema.refine((value) => typeof value === \"number\"))");
+            }
+            for condition in Position::Value.bounds(*min, *max) {
+                write!(
+                    out,
+                    ".check(Schema.makeFilter((value: number) => {condition}))"
+                )?;
+            }
+        }
+        Refinement::Text { unit, min, max } => {
+            render_payload(out)?;
+            write!(
+                out,
+                ".check(Schema.makeFilter((value: string) => {}))",
+                validation::length(Some(*unit), *min, *max)
+            )?;
+        }
+        Refinement::Cardinality { min, max } => {
+            render_payload(out)?;
+            write!(out, ".check(Schema.isMinLength({min})")?;
+            if let Some(max) = max {
+                write!(out, ", Schema.isMaxLength({max})")?;
+            }
+            out.push(')');
+        }
+        Refinement::Unique => {
+            render_payload(out)?;
+            out.push_str(".check(Schema.isUnique())");
+        }
+        Refinement::Brand(label) if position == Position::Value => {
+            render_payload(out)?;
+            write!(
+                out,
+                ".pipe(Schema.brand(\"{}\"))",
+                escape_string_literal(label)
+            )?;
+        }
+        Refinement::Brand(_) => {
+            return Err(validation::Error::refinement(location, rule.unsupported(payload)).into());
+        }
+    }
     Ok(())
 }
 
@@ -665,8 +691,22 @@ fn struct_dt(
     strct: &Struct,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
+    if let Some((rule, payload)) = validation::refinement(strct, &location)? {
+        return render_refinement(out, rule, payload, &location, Position::Value, |out| {
+            datatype(
+                out,
+                exporter,
+                types,
+                payload,
+                location.clone(),
+                generics,
+                false,
+                context,
+            )
+        });
+    }
     match &strct.fields {
         Fields::Unit => out.push_str("Schema.Null"),
         Fields::Unnamed(unnamed) => {
@@ -685,7 +725,7 @@ fn struct_dt(
                     location,
                     generics,
                     false,
-                    stack,
+                    context,
                 );
             }
 
@@ -704,7 +744,7 @@ fn struct_dt(
                     child_location(&location, index.to_string()),
                     generics,
                     false,
-                    stack,
+                    context,
                 )?;
                 items.push(rendered);
             }
@@ -718,7 +758,7 @@ fn struct_dt(
                 &named.fields,
                 location,
                 generics,
-                stack,
+                context,
             )?;
         }
     }
@@ -743,7 +783,7 @@ fn render_named_fields(
     fields: &[(Cow<'static, str>, Field)],
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     let mut rendered = Vec::new();
     for (name, field) in fields {
@@ -759,12 +799,16 @@ fn render_named_fields(
             child_location(&location, name.to_string()),
             generics,
             false,
-            stack,
+            context,
         )?;
         if field.optional {
             value = format!("Schema.optionalKey({value})");
         }
-        rendered.push(format!("{}: {value}", sanitise_key(name)));
+        rendered.push(format!(
+            "{}: {}",
+            sanitise_key(name),
+            indent_continuations(&value, "\t")
+        ));
     }
 
     if rendered.is_empty() {
@@ -782,7 +826,7 @@ fn enum_dt(
     enm: &Enum,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     if enm.attributes.get_as("specta:finite_number") == Some(&true) {
         for (name, variant) in enm.variants.iter().filter(|(_, variant)| !variant.skip) {
@@ -793,7 +837,7 @@ fn enum_dt(
                 variant,
                 child_location(&location, name.to_string()),
                 generics,
-                stack,
+                context,
             )?;
         }
         out.push_str("Schema.Finite");
@@ -856,7 +900,7 @@ fn enum_dt(
                     &fields,
                     variant_location,
                     generics,
-                    stack,
+                    context,
                 )?;
             } else {
                 render_named_fields(
@@ -866,7 +910,7 @@ fn enum_dt(
                     &fields,
                     variant_location,
                     generics,
-                    stack,
+                    context,
                 )?;
             }
             rendered
@@ -878,7 +922,7 @@ fn enum_dt(
                 variant,
                 variant_location,
                 generics,
-                stack,
+                context,
             )?
         };
         variants.push(rendered);
@@ -900,7 +944,7 @@ fn enum_variant_dt(
     variant: &specta::datatype::Variant,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<String, Error> {
     match &variant.fields {
         Fields::Unit => Ok(format!(
@@ -916,7 +960,7 @@ fn enum_variant_dt(
                 &named.fields,
                 location,
                 generics,
-                stack,
+                context,
             )?;
             Ok(out)
         }
@@ -937,7 +981,7 @@ fn enum_variant_dt(
                     location,
                     generics,
                     false,
-                    stack,
+                    context,
                 )?;
                 return Ok(out);
             }
@@ -957,7 +1001,7 @@ fn enum_variant_dt(
                     child_location(&location, index.to_string()),
                     generics,
                     false,
-                    stack,
+                    context,
                 )?;
                 items.push(rendered);
             }
@@ -1125,7 +1169,7 @@ fn render_closed_object(
     fields: &[(Cow<'static, str>, Field)],
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     let mut base = String::new();
     render_named_fields(
@@ -1135,7 +1179,7 @@ fn render_closed_object(
         fields,
         location.clone(),
         generics,
-        stack,
+        context,
     )?;
     let fixed_keys = fields
         .iter()
@@ -1157,7 +1201,7 @@ fn intersection_dt(
     parts: &[DataType],
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     if parts.is_empty() {
         out.push_str("Schema.Unknown");
@@ -1166,7 +1210,7 @@ fn intersection_dt(
 
     if parts.len() == 1 {
         return datatype(
-            out, exporter, types, &parts[0], location, generics, false, stack,
+            out, exporter, types, &parts[0], location, generics, false, context,
         );
     }
 
@@ -1188,7 +1232,7 @@ fn intersection_dt(
 
     if aliases.is_empty() {
         return render_intersection_object(
-            out, exporter, types, &fields, &records, location, generics, stack,
+            out, exporter, types, &fields, &records, location, generics, context,
         );
     }
 
@@ -1219,7 +1263,7 @@ fn intersection_dt(
             &records,
             location.clone(),
             generics,
-            stack,
+            context,
         )?;
         if !rendered.contains(&schema) {
             rendered.push(schema);
@@ -1241,10 +1285,10 @@ fn render_intersection_object(
     records: &[DataType],
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     if records.is_empty() {
-        return render_named_fields(out, exporter, types, fields, location, generics, stack);
+        return render_named_fields(out, exporter, types, fields, location, generics, context);
     }
 
     let mut base = String::new();
@@ -1255,7 +1299,7 @@ fn render_intersection_object(
         fields,
         location.clone(),
         generics,
-        stack,
+        context,
     )?;
     let fixed_keys = fields
         .iter()
@@ -1276,8 +1320,8 @@ fn render_intersection_object(
             map,
             location.clone(),
             generics,
-            stack,
-            &fixed_keys,
+            context,
+            Some(&fixed_keys),
         )?;
         rendered_records.push(rendered);
     }
@@ -1399,11 +1443,11 @@ fn reference_dt(
     reference: &Reference,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     match reference {
         Reference::Named(reference) => {
-            reference_named_dt(out, exporter, types, reference, location, generics, stack)
+            reference_named_dt(out, exporter, types, reference, location, generics, context)
         }
         Reference::Opaque(reference) => reference_opaque_dt(out, reference, location),
     }
@@ -1433,6 +1477,51 @@ fn reference_opaque_dt(
     Ok(())
 }
 
+/// A default or recursive call must be able to name the exact schema in a type position.
+fn typed_argument(
+    exporter: &Effect,
+    types: &Types,
+    ty: &DataType,
+    location: Vec<Cow<'static, str>>,
+    position: Position,
+    context: &mut RenderContext<'_>,
+) -> Result<Argument, Error> {
+    if let DataType::Generic(generic) = ty {
+        return Ok(context.parameter(generic, position));
+    }
+    // A helper can capture only the slots its own expression reads. An unrelated sibling may have used slots that are out of scope in this default.
+    let outer = std::mem::take(&mut context.used);
+    let expression = argument_expression(exporter, types, ty, location, position, context)?;
+    let result = context.argument(expression)?;
+    context.used.extend(outer);
+    Ok(result)
+}
+
+fn argument_expression(
+    exporter: &Effect,
+    types: &Types,
+    ty: &DataType,
+    location: Vec<Cow<'static, str>>,
+    position: Position,
+    context: &mut RenderContext<'_>,
+) -> Result<String, Error> {
+    let mut expression = String::new();
+    match position {
+        Position::Value => datatype(
+            &mut expression,
+            exporter,
+            types,
+            ty,
+            location,
+            &[],
+            false,
+            context,
+        )?,
+        Position::Key => map_key_datatype(&mut expression, types, ty, location, &[], context)?,
+    }
+    Ok(expression)
+}
+
 fn reference_named_dt(
     out: &mut String,
     exporter: &Effect,
@@ -1440,197 +1529,154 @@ fn reference_named_dt(
     reference: &NamedReference,
     location: Vec<Cow<'static, str>>,
     generics: &Generics,
-    stack: &mut RenderStack,
+    context: &mut RenderContext<'_>,
 ) -> Result<(), Error> {
     if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-        return datatype(out, exporter, types, dt, location, generics, false, stack);
+        return datatype(out, exporter, types, dt, location, generics, false, context);
     }
-
     let ndt = types.get(reference).ok_or_else(|| {
         Error::dangling_named_reference(format!("{reference:?} at {}", location.join(".")))
     })?;
     crate::references::track_nr(reference);
 
     let name = referenced_schema_name(exporter, ndt);
-    let mut expression = name;
-    let reference_generics = match &reference.inner {
-        NamedReferenceType::Reference { generics, .. } => generics.as_slice(),
-        NamedReferenceType::Recursive(recursive) => recursive.generics(),
-        NamedReferenceType::Inline { .. } => unreachable!(),
+    let parameters = Parameter::for_declaration(types, ndt);
+    let recursive = if context
+        .owner
+        .is_some_and(|owner| named_type_reaches(types, ndt, owner, &mut HashSet::new()))
+    {
+        Some(context.recursive_type(types, ndt, &name, &parameters)?)
+    } else {
+        None
     };
-    let key_generics = key_generics_for(ndt, types);
-    let mut scope = generics.to_vec();
-    let mut arguments = Vec::new();
-
-    for generic in ndt.generics.iter() {
-        let explicit = reference_generics
+    let mut arguments = Vec::with_capacity(parameters.len());
+    let mut type_arguments = Vec::new();
+    // An explicit argument belongs to the caller. Applying the target's bindings again here could turn Pair<U, T> into Pair<U, U>.
+    let bindings = instantiated_reference_generics(ndt, reference, generics);
+    for parameter in &parameters {
+        let Some((generic, ty)) = bindings
             .iter()
-            .find(|(candidate, _)| candidate == &generic.reference())
-            .map(|(_, ty)| ty.clone());
-        let mut resolved = explicit
-            .or_else(|| {
-                generic
-                    .default
-                    .as_ref()
-                    .map(|default| resolve_generic_default(default, &scope))
-            })
-            .unwrap_or_else(|| DataType::Reference(Reference::opaque(opaque::Unknown)));
-        substitute_generics(&mut resolved, &scope);
-
-        let mut argument = String::new();
-        datatype(
-            &mut argument,
-            exporter,
-            types,
-            &resolved,
-            Vec::new(),
-            &scope,
-            false,
-            stack,
-        )?;
-        arguments.push(argument);
-
-        if key_generics.contains(generic.name.as_ref()) {
-            let mut key = String::new();
-            map_key_datatype(&mut key, types, &resolved, Vec::new(), &scope)?;
-            arguments.push(key);
+            .find(|(generic, _)| *generic == parameter.generic)
+        else {
+            return Err(Error::dangling_named_reference(format!("{reference:?}")));
+        };
+        let suffix = if parameter.position == Position::Key {
+            " key"
+        } else {
+            ""
+        };
+        let path = child_location(&location, format!("<generic {}{suffix}>", generic.name()));
+        if recursive.is_some() {
+            let argument = typed_argument(exporter, types, ty, path, parameter.position, context)?;
+            type_arguments.push(argument.ty);
+            arguments.push(argument.expression);
+        } else {
+            arguments.push(argument_expression(
+                exporter,
+                types,
+                ty,
+                path,
+                parameter.position,
+                context,
+            )?);
         }
-        scope.push((generic.reference(), resolved));
     }
-
-    if !arguments.is_empty() {
-        expression.push('(');
-        expression.push_str(&arguments.join(", "));
-        expression.push(')');
-    }
-
-    let recursive = stack.last().is_some_and(|(module, name)| {
-        named_type_reaches(types, ndt, module, name, &mut HashSet::new())
-    });
-    if recursive {
+    out.push_str("Schema.suspend(()");
+    if let Some(alias) = recursive {
         write!(
             out,
-            "Schema.suspend((): Schema.Codec<unknown> => {expression})"
+            ": {alias}{}",
+            factory::type_arguments(type_arguments.into_iter())
         )?;
-    } else {
-        write!(out, "Schema.suspend(() => {expression})")?;
     }
+    write!(out, " => {name}")?;
+    if !arguments.is_empty() {
+        write!(out, "({})", arguments.join(", "))?;
+    }
+    out.push(')');
     Ok(())
 }
 
+/// A suspended reference needs an annotation only if inference can follow it back to this declaration. Inspect use-site arguments before the shared body. Two calls to the same wrapper can close different cycles.
 fn named_type_reaches(
     types: &Types,
     from: &NamedDataType,
-    target_module: &str,
-    target_name: &str,
-    visiting: &mut HashSet<Reference>,
+    target: &NamedDataType,
+    visited: &mut HashSet<*const NamedDataType>,
 ) -> bool {
+    if std::ptr::eq(from, target) {
+        return true;
+    }
+    // A framework can hand us an edited copy. Match it only if its exported path has a single owner in this graph.
+    if from.name == target.name
+        && from.module_path == target.module_path
+        && types
+            .iter_unsorted()
+            .filter(|ndt| ndt.module_path == target.module_path && ndt.name == target.name)
+            .nth(1)
+            .is_none()
+    {
+        return true;
+    }
+    if !visited.insert(std::ptr::from_ref(from)) {
+        return false;
+    }
     from.ty
-        .as_ref()
-        .is_some_and(|ty| datatype_reaches(types, ty, target_module, target_name, visiting))
-        || from.generics.iter().any(|generic| {
-            generic.default.as_ref().is_some_and(|default| {
-                datatype_reaches(types, default, target_module, target_name, visiting)
-            })
-        })
+        .iter()
+        .chain(
+            from.generics
+                .iter()
+                .filter_map(|generic| generic.default.as_ref()),
+        )
+        .any(|ty| datatype_reaches(types, ty, target, visited))
 }
 
 fn datatype_reaches(
     types: &Types,
     dt: &DataType,
-    target_module: &str,
-    target_name: &str,
-    visiting: &mut HashSet<Reference>,
+    target: &NamedDataType,
+    visited: &mut HashSet<*const NamedDataType>,
 ) -> bool {
+    let mut reaches = |child: &DataType| datatype_reaches(types, child, target, visited);
     match dt {
         DataType::Reference(Reference::Named(reference)) => {
-            let generics = match &reference.inner {
-                NamedReferenceType::Reference { generics, .. } => generics.as_slice(),
-                NamedReferenceType::Recursive(recursive) => recursive.generics(),
-                NamedReferenceType::Inline { .. } => &[],
-            };
-            if generics
-                .iter()
-                .any(|(_, ty)| datatype_reaches(types, ty, target_module, target_name, visiting))
-            {
-                return true;
-            }
             if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                return datatype_reaches(types, dt, target_module, target_name, visiting);
+                return reaches(dt);
             }
-            let Some(ndt) = types.get(reference) else {
-                return false;
-            };
-            if ndt.module_path == target_module && ndt.name == target_name {
-                return true;
-            }
-            let key = Reference::Named(reference.clone());
-            if !visiting.insert(key.clone()) {
-                return false;
-            }
-            let reached = named_type_reaches(types, ndt, target_module, target_name, visiting);
-            visiting.remove(&key);
-            reached
+            reference.generics().iter().any(|(_, ty)| reaches(ty))
+                || types.get(reference).is_some_and(|declaration| {
+                    named_type_reaches(types, declaration, target, visited)
+                })
         }
-        DataType::List(list) => {
-            datatype_reaches(types, &list.ty, target_module, target_name, visiting)
-        }
-        DataType::Map(map) => {
-            datatype_reaches(types, map.key_ty(), target_module, target_name, visiting)
-                || datatype_reaches(types, map.value_ty(), target_module, target_name, visiting)
-        }
-        DataType::Nullable(inner) => {
-            datatype_reaches(types, inner, target_module, target_name, visiting)
-        }
-        DataType::Struct(strct) => {
-            fields_reach(types, &strct.fields, target_module, target_name, visiting)
-        }
-        DataType::Enum(enm) => enm.variants.iter().any(|(_, variant)| {
-            fields_reach(types, &variant.fields, target_module, target_name, visiting)
-        }),
-        DataType::Tuple(tuple) => tuple
-            .elements
+        DataType::List(list) => reaches(&list.ty),
+        DataType::Map(map) => reaches(map.key_ty()) || reaches(map.value_ty()),
+        DataType::Nullable(inner) => reaches(inner),
+        DataType::Struct(strct) => fields_reach(&strct.fields, reaches),
+        DataType::Enum(enm) => enm
+            .variants
             .iter()
-            .any(|element| datatype_reaches(types, element, target_module, target_name, visiting)),
-        DataType::Intersection(parts) => parts
-            .iter()
-            .any(|part| datatype_reaches(types, part, target_module, target_name, visiting)),
+            .any(|(_, variant)| !variant.skip && fields_reach(&variant.fields, &mut reaches)),
+        DataType::Tuple(tuple) => tuple.elements.iter().any(reaches),
+        DataType::Intersection(parts) => parts.iter().any(reaches),
         DataType::Primitive(_)
         | DataType::Generic(_)
         | DataType::Reference(Reference::Opaque(_)) => false,
     }
 }
 
-fn fields_reach(
-    types: &Types,
-    fields: &Fields,
-    target_module: &str,
-    target_name: &str,
-    visiting: &mut HashSet<Reference>,
-) -> bool {
+fn fields_reach(fields: &Fields, reaches: impl FnMut(&DataType) -> bool) -> bool {
     match fields {
         Fields::Unit => false,
         Fields::Unnamed(fields) => fields
             .fields
             .iter()
             .filter_map(|field| field.ty.as_ref())
-            .any(|ty| datatype_reaches(types, ty, target_module, target_name, visiting)),
+            .any(reaches),
         Fields::Named(fields) => fields
             .fields
             .iter()
             .filter_map(|(_, field)| field.ty.as_ref())
-            .any(|ty| datatype_reaches(types, ty, target_module, target_name, visiting)),
-    }
-}
-
-fn resolve_generic_default(default: &DataType, scope: &Generics) -> DataType {
-    match default {
-        DataType::Generic(generic) => scope
-            .iter()
-            .find(|(candidate, _)| candidate == generic)
-            .map(|(_, ty)| ty.clone())
-            .unwrap_or_else(|| default.clone()),
-        _ => default.clone(),
+            .any(reaches),
     }
 }
 
@@ -1660,549 +1706,26 @@ fn rendered_reference_generics(
     if matches!(reference.inner, NamedReferenceType::Inline { .. }) {
         Ok(outer_generics.to_vec())
     } else {
-        instantiated_reference_generics(reference, outer_generics, types)
+        let ndt = types
+            .get(reference)
+            .ok_or_else(|| Error::dangling_named_reference(format!("{reference:?}")))?;
+        Ok(instantiated_reference_generics(
+            ndt,
+            reference,
+            outer_generics,
+        ))
     }
 }
 
 fn instantiated_reference_generics(
+    ndt: &NamedDataType,
     reference: &NamedReference,
     outer_generics: &Generics,
-    types: &Types,
-) -> Result<Vec<(Generic, DataType)>, Error> {
-    if matches!(reference.inner, NamedReferenceType::Inline { .. }) {
-        return Ok(Vec::new());
-    }
-    let ndt = types
-        .get(reference)
-        .ok_or_else(|| Error::dangling_named_reference(format!("{reference:?}")))?;
-    let explicit = match &reference.inner {
-        NamedReferenceType::Reference { generics, .. } => generics.as_slice(),
-        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],
-    };
-    let mut scope = outer_generics.to_vec();
-    let mut result = Vec::with_capacity(ndt.generics.len());
-    for generic in ndt.generics.iter() {
-        let mut resolved = explicit
-            .iter()
-            .find(|(candidate, _)| candidate == &generic.reference())
-            .map(|(_, ty)| ty.clone())
-            .or_else(|| {
-                generic
-                    .default
-                    .as_ref()
-                    .map(|default| resolve_generic_default(default, &scope))
-            })
-            .unwrap_or_else(|| DataType::Reference(Reference::opaque(opaque::Unknown)));
-        substitute_generics(&mut resolved, &scope);
-        result.push((generic.reference(), resolved.clone()));
-        scope.push((generic.reference(), resolved));
-    }
-    Ok(result)
-}
-
-fn resolved_reference_generics(
-    reference: &NamedReference,
-    outer_generics: &Generics,
-) -> Result<Vec<(Generic, DataType)>, Error> {
-    let generics = match &reference.inner {
-        NamedReferenceType::Reference { generics, .. } => generics.as_slice(),
-        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],
-    };
-    Ok(generics
-        .iter()
-        .map(|(generic, ty)| {
-            let mut ty = ty.clone();
-            substitute_generics(&mut ty, outer_generics);
-            (generic.clone(), ty)
-        })
-        .collect())
-}
-
-fn substitute_generics(dt: &mut DataType, generics: &Generics) {
-    match dt {
-        DataType::Generic(generic) => {
-            if let Some((_, replacement)) = generics
-                .iter()
-                .find(|(candidate, _)| candidate == generic)
-                .filter(
-                    |(_, ty)| !matches!(ty, DataType::Generic(candidate) if candidate == generic),
-                )
-            {
-                *dt = replacement.clone();
-            }
-        }
-        DataType::List(list) => substitute_generics(&mut list.ty, generics),
-        DataType::Map(map) => {
-            substitute_generics(map.key_ty_mut(), generics);
-            substitute_generics(map.value_ty_mut(), generics);
-        }
-        DataType::Nullable(inner) => substitute_generics(inner, generics),
-        DataType::Struct(strct) => substitute_field_generics(&mut strct.fields, generics),
-        DataType::Enum(enm) => {
-            for (_, variant) in &mut enm.variants {
-                substitute_field_generics(&mut variant.fields, generics);
-            }
-        }
-        DataType::Tuple(tuple) => {
-            for element in &mut tuple.elements {
-                substitute_generics(element, generics);
-            }
-        }
-        DataType::Intersection(parts) => {
-            for part in parts {
-                substitute_generics(part, generics);
-            }
-        }
-        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            NamedReferenceType::Inline { dt, .. } => substitute_generics(dt, generics),
-            NamedReferenceType::Reference {
-                generics: reference_generics,
-                ..
-            } => {
-                for (_, ty) in reference_generics {
-                    substitute_generics(ty, generics);
-                }
-            }
-            NamedReferenceType::Recursive(_) => {}
-        },
-        DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => {}
-    }
-}
-
-fn substitute_field_generics(fields: &mut Fields, generics: &Generics) {
-    match fields {
-        Fields::Unit => {}
-        Fields::Unnamed(fields) => {
-            for field in &mut fields.fields {
-                if let Some(ty) = &mut field.ty {
-                    substitute_generics(ty, generics);
-                }
-            }
-        }
-        Fields::Named(fields) => {
-            for (_, field) in &mut fields.fields {
-                if let Some(ty) = &mut field.ty {
-                    substitute_generics(ty, generics);
-                }
-            }
-        }
-    }
-}
-
-/// Find the parameters that need an encoded key schema. For `Table<K, L = K, M = L>` keyed by `M`, the factory may also need the key schemas for `L` and `K` when callers omit the later arguments.
-fn key_generics_for(ndt: &NamedDataType, types: &Types) -> HashSet<String> {
-    let Some(ty) = ndt.ty.as_ref() else {
-        return HashSet::new();
-    };
-    let mut result = generic_map_key_parameters(ty, types);
-    loop {
-        let previous_len = result.len();
-        for generic in ndt.generics.iter() {
-            let Some(default) = &generic.default else {
-                continue;
-            };
-            result.extend(generic_map_key_parameters(default, types));
-            if result.contains(generic.name.as_ref()) {
-                collect_generic_names(default, &mut result, true);
-            }
-        }
-        if result.len() == previous_len {
-            return result;
-        }
-    }
-}
-
-fn collect_generic_names(dt: &DataType, result: &mut HashSet<String>, include_keys: bool) {
-    let mut visit = |child: &DataType| collect_generic_names(child, result, include_keys);
-    match dt {
-        DataType::Generic(generic) => {
-            result.insert(generic.name().to_string());
-        }
-        DataType::List(list) => visit(&list.ty),
-        DataType::Map(map) => {
-            if include_keys {
-                visit(map.key_ty());
-            }
-            visit(map.value_ty());
-        }
-        DataType::Nullable(inner) => visit(inner),
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Unit => {}
-            Fields::Unnamed(fields) => {
-                for field in fields.fields.iter().filter_map(|field| field.ty.as_ref()) {
-                    visit(field);
-                }
-            }
-            Fields::Named(fields) => {
-                for (_, field) in &fields.fields {
-                    if let Some(ty) = &field.ty {
-                        visit(ty);
-                    }
-                }
-            }
-        },
-        DataType::Enum(enm) => {
-            for (_, variant) in &enm.variants {
-                match &variant.fields {
-                    Fields::Unit => {}
-                    Fields::Unnamed(fields) => {
-                        for field in fields.fields.iter().filter_map(|field| field.ty.as_ref()) {
-                            visit(field);
-                        }
-                    }
-                    Fields::Named(fields) => {
-                        for (_, field) in &fields.fields {
-                            if let Some(ty) = &field.ty {
-                                visit(ty);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        DataType::Tuple(tuple) => {
-            for element in &tuple.elements {
-                visit(element);
-            }
-        }
-        DataType::Intersection(parts) => {
-            for part in parts {
-                visit(part);
-            }
-        }
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Inline { dt, .. } => visit(dt),
-            NamedReferenceType::Reference { generics, .. } => {
-                for (_, ty) in generics {
-                    visit(ty);
-                }
-            }
-            NamedReferenceType::Recursive(_) => {}
-        },
-        DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => {}
-    }
-}
-
-fn generic_map_key_parameters(dt: &DataType, types: &Types) -> HashSet<String> {
-    fn collect_fields(
-        fields: &Fields,
-        types: &Types,
-        in_key: bool,
-        generics: &Generics,
-        visiting: &mut HashSet<Reference>,
-        result: &mut HashSet<String>,
-    ) {
-        match fields {
-            Fields::Unit => {}
-            Fields::Unnamed(fields) => {
-                for field in fields.fields.iter().filter_map(|field| field.ty.as_ref()) {
-                    collect(field, types, in_key, generics, visiting, result);
-                }
-            }
-            Fields::Named(fields) => {
-                for (_, field) in &fields.fields {
-                    if let Some(ty) = &field.ty {
-                        collect(ty, types, in_key, generics, visiting, result);
-                    }
-                }
-            }
-        }
-    }
-
-    fn collect(
-        dt: &DataType,
-        types: &Types,
-        in_key: bool,
-        generics: &Generics,
-        visiting: &mut HashSet<Reference>,
-        result: &mut HashSet<String>,
-    ) {
-        match dt {
-            DataType::Generic(generic) => {
-                if let Some((_, replacement)) = generics
-                    .iter()
-                    .find(|(candidate, _)| candidate == generic)
-                    .filter(|(_, ty)| !matches!(ty, DataType::Generic(candidate) if candidate == generic))
-                {
-                    collect(replacement, types, in_key, generics, visiting, result);
-                } else if in_key {
-                    result.insert(generic.name().to_string());
-                }
-            }
-            DataType::List(list) => collect(&list.ty, types, in_key, generics, visiting, result),
-            DataType::Map(map) => {
-                collect(map.key_ty(), types, true, generics, visiting, result);
-                collect(map.value_ty(), types, false, generics, visiting, result);
-            }
-            DataType::Nullable(inner) => collect(inner, types, in_key, generics, visiting, result),
-            DataType::Struct(strct) => {
-                collect_fields(&strct.fields, types, in_key, generics, visiting, result)
-            }
-            DataType::Enum(enm) => {
-                for (_, variant) in &enm.variants {
-                    collect_fields(&variant.fields, types, in_key, generics, visiting, result);
-                }
-            }
-            DataType::Tuple(tuple) => {
-                for element in &tuple.elements {
-                    collect(element, types, in_key, generics, visiting, result);
-                }
-            }
-            DataType::Intersection(parts) => {
-                for part in parts {
-                    collect(part, types, in_key, generics, visiting, result);
-                }
-            }
-            DataType::Reference(Reference::Named(reference)) => {
-                let key = Reference::Named(reference.clone());
-                if !visiting.insert(key.clone()) {
-                    return;
-                }
-                let result = (|| {
-                    let ty = named_reference_ty(types, reference, &[]).ok()?;
-                    let reference_generics =
-                        rendered_reference_generics(reference, generics, types).ok()?;
-                    collect(ty, types, in_key, &reference_generics, visiting, result);
-                    Some(())
-                })();
-                visiting.remove(&key);
-                let _ = result;
-            }
-            DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => {}
-        }
-    }
-
-    let mut result = HashSet::new();
-    collect(dt, types, false, &[], &mut HashSet::new(), &mut result);
-    result
-}
-
-fn map_key_schema_type(dt: &DataType, types: &Types, generics: &Generics) -> Result<String, Error> {
-    match dt {
-        DataType::Primitive(Primitive::str | Primitive::char | Primitive::bool) => {
-            Ok("typeof Schema.String".to_string())
-        }
-        DataType::Primitive(
-            Primitive::i8
-            | Primitive::i16
-            | Primitive::i32
-            | Primitive::u8
-            | Primitive::u16
-            | Primitive::u32,
-        ) => Ok("typeof Schema.Int".to_string()),
-        DataType::Primitive(Primitive::f16 | Primitive::f32 | Primitive::f64) => {
-            Ok("typeof Schema.Finite".to_string())
-        }
-        DataType::Primitive(_) => Err(Error::bigint_forbidden("generic default key".to_string())),
-        DataType::Struct(strct) => {
-            let Fields::Unnamed(fields) = &strct.fields else {
-                return Ok("Schema.Record.Key".to_string());
-            };
-            let mut fields = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-            let Some(inner) = fields.next() else {
-                return Ok("Schema.Record.Key".to_string());
-            };
-            if fields.next().is_some() {
-                return Ok("Schema.Record.Key".to_string());
-            }
-            map_key_schema_type(inner, types, generics)
-        }
-        DataType::Enum(_) => Ok("typeof Schema.String".to_string()),
-        DataType::Reference(Reference::Named(reference)) => {
-            let ty = named_reference_ty(types, reference, &[])?;
-            let reference_generics = rendered_reference_generics(reference, generics, types)?;
-            map_key_schema_type(ty, types, &reference_generics)
-        }
-        DataType::Generic(generic) => {
-            if let Some((_, replacement)) = generics
-                .iter()
-                .find(|(candidate, _)| candidate == generic)
-                .filter(
-                    |(_, ty)| !matches!(ty, DataType::Generic(candidate) if candidate == generic),
-                )
-            {
-                map_key_schema_type(replacement, types, generics)
-            } else {
-                Ok(map_key_generic_name(generic.name()))
-            }
-        }
-        _ => Ok("Schema.Record.Key".to_string()),
-    }
-}
-
-fn schema_type(
-    dt: &DataType,
-    exporter: &Effect,
-    types: &Types,
-    generics: &Generics,
-) -> Result<String, Error> {
-    match dt {
-        DataType::Primitive(primitive) => Ok(match primitive {
-            Primitive::i8
-            | Primitive::i16
-            | Primitive::i32
-            | Primitive::u8
-            | Primitive::u16
-            | Primitive::u32 => "typeof Schema.Int".to_string(),
-            Primitive::f16 | Primitive::f32 | Primitive::f64 => {
-                "Schema.NullOr<typeof Schema.Finite>".to_string()
-            }
-            Primitive::bool => "typeof Schema.Boolean".to_string(),
-            Primitive::str | Primitive::char => "typeof Schema.String".to_string(),
-            Primitive::usize
-            | Primitive::isize
-            | Primitive::i64
-            | Primitive::u64
-            | Primitive::i128
-            | Primitive::u128
-            | Primitive::f128 => {
-                return Err(Error::bigint_forbidden("generic default".to_string()));
-            }
-        }),
-        DataType::Generic(generic) => Ok(generic.name().to_string()),
-        DataType::List(list) => Ok(format!(
-            "Schema.$Array<{}>",
-            schema_type(&list.ty, exporter, types, generics)?
-        )),
-        DataType::Map(map) => Ok(format!(
-            "Schema.$Record<Schema.Record.Key, {}>",
-            schema_type(map.value_ty(), exporter, types, generics)?
-        )),
-        DataType::Nullable(inner) => Ok(format!(
-            "Schema.NullOr<{}>",
-            schema_type(inner, exporter, types, generics)?
-        )),
-        DataType::Tuple(tuple) => {
-            let elements = tuple
-                .elements
-                .iter()
-                .map(|element| schema_type(element, exporter, types, generics))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
-            Ok(format!("Schema.Tuple<[{elements}]>"))
-        }
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Unit => Ok("typeof Schema.Null".to_string()),
-            Fields::Unnamed(fields) => {
-                let mut field_types = fields.fields.iter().filter_map(|field| field.ty.as_ref());
-                let Some(inner) = field_types.next() else {
-                    return Ok("Schema.Tuple<[]>".to_string());
-                };
-                if field_types.next().is_none() {
-                    Ok(schema_type(inner, exporter, types, generics)?)
-                } else {
-                    Ok("Schema.Constraint".to_string())
-                }
-            }
-            Fields::Named(named) => {
-                let fields = named
-                    .fields
-                    .iter()
-                    .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, field, ty)))
-                    .map(|(name, field, ty)| {
-                        let ty = schema_type(ty, exporter, types, generics)?;
-                        Ok(if field.optional {
-                            format!("{}: Schema.optionalKey<{ty}>", sanitise_key(name))
-                        } else {
-                            format!("{}: {ty}", sanitise_key(name))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, Error>>()?
-                    .join("; ");
-                Ok(format!("Schema.Struct<{{{fields}}}>"))
-            }
-        },
-        DataType::Enum(enm) => {
-            let variants = enm
-                .variants
-                .iter()
-                .filter(|(_, variant)| !variant.skip)
-                .map(|(name, variant)| match &variant.fields {
-                    Fields::Unit => Ok(format!(
-                        "Schema.Literal<\"{}\">",
-                        escape_string_literal(name)
-                    )),
-                    Fields::Named(named) => {
-                        let fields = named
-                            .fields
-                            .iter()
-                            .filter_map(|(name, field)| field.ty.as_ref().map(|ty| (name, ty)))
-                            .map(|(name, ty)| {
-                                Ok(format!(
-                                    "{}: {}",
-                                    sanitise_key(name),
-                                    schema_type(ty, exporter, types, generics)?
-                                ))
-                            })
-                            .collect::<Result<Vec<_>, Error>>()?
-                            .join("; ");
-                        Ok(format!("Schema.Struct<{{{fields}}}>"))
-                    }
-                    Fields::Unnamed(fields) => {
-                        let elements = fields
-                            .fields
-                            .iter()
-                            .filter_map(|field| field.ty.as_ref())
-                            .map(|ty| schema_type(ty, exporter, types, generics))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        if elements.len() == 1 {
-                            Ok(elements[0].clone())
-                        } else {
-                            Ok(format!("Schema.Tuple<[{}]>", elements.join(", ")))
-                        }
-                    }
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
-            if variants.is_empty() {
-                Ok("typeof Schema.Never".to_string())
-            } else if variants.len() == 1 {
-                Ok(variants[0].clone())
-            } else {
-                Ok(format!("Schema.Union<[{}]>", variants.join(", ")))
-            }
-        }
-        DataType::Intersection(_) => Ok("Schema.Constraint".to_string()),
-        DataType::Reference(Reference::Named(reference)) => {
-            if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                return schema_type(dt, exporter, types, generics);
-            }
-            let ndt = types
-                .get(reference)
-                .ok_or_else(|| Error::dangling_named_reference(format!("{reference:?}")))?;
-            let name = referenced_schema_name(exporter, ndt);
-            if ndt.generics.is_empty() {
-                return Ok(format!("typeof {name}"));
-            }
-            let reference_generics = rendered_reference_generics(reference, generics, types)?;
-            let key_generics = key_generics_for(ndt, types);
-            let mut arguments = Vec::new();
-            for (generic, ty) in &reference_generics {
-                arguments.push(schema_type(ty, exporter, types, generics)?);
-                if key_generics.contains(generic.name().as_ref()) {
-                    arguments.push(map_key_schema_type(ty, types, generics)?);
-                }
-            }
-            Ok(format!(
-                "ReturnType<typeof {name}<{}>>",
-                arguments.join(", ")
-            ))
-        }
-        DataType::Reference(Reference::Opaque(reference)) => {
-            if reference.downcast_ref::<opaque::Any>().is_some() {
-                Ok("typeof Schema.Any".to_string())
-            } else if reference.downcast_ref::<opaque::Unknown>().is_some() {
-                Ok("typeof Schema.Unknown".to_string())
-            } else if reference.downcast_ref::<opaque::Never>().is_some() {
-                Ok("typeof Schema.Never".to_string())
-            } else if reference.downcast_ref::<opaque::Number>().is_some() {
-                Ok("typeof Schema.Number".to_string())
-            } else if reference.downcast_ref::<opaque::BigInt>().is_some() {
-                Ok("typeof Schema.BigInt".to_string())
-            } else {
-                Ok("Schema.Constraint".to_string())
-            }
-        }
-    }
+) -> Vec<(Generic, DataType)> {
+    // Effect's inferred factories use Schema.Unknown for an omitted required argument. Supply that fallback before resolving any defaults that refer to it.
+    ndt.bind_generics_with(reference.generics(), outer_generics, |_| {
+        Some(Reference::opaque(opaque::Unknown).into())
+    })
 }
 
 pub(crate) fn exported_type_name<'a>(exporter: &Effect, ndt: &'a NamedDataType) -> Cow<'a, str> {
@@ -2282,33 +1805,6 @@ fn is_identifier(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_' || first == '$')
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-}
-
-pub(crate) fn escape_string_literal(value: &str) -> Cow<'_, str> {
-    if !value.chars().any(|ch| {
-        ch == '\"' || ch == '\\' || ch == '\u{2028}' || ch == '\u{2029}' || ch.is_control()
-    }) {
-        return Cow::Borrowed(value);
-    }
-
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            '\u{2028}' => escaped.push_str("\\u2028"),
-            '\u{2029}' => escaped.push_str("\\u2029"),
-            ch if ch.is_control() => {
-                use std::fmt::Write as _;
-                write!(escaped, "\\u{:04X}", ch as u32).expect("writing to a string cannot fail");
-            }
-            ch => escaped.push(ch),
-        }
-    }
-    Cow::Owned(escaped)
 }
 
 fn child_location(

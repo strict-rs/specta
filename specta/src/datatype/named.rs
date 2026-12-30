@@ -20,6 +20,41 @@ pub fn inline<R>(types: &mut Types, func: impl FnOnce(&mut Types) -> R) -> R {
     types.with_inline(true, func)
 }
 
+/// The contents and identity of a declaration at the time an operation failed.
+///
+/// Two declarations from the same macro expansion can share their name, location, and body. Use the reference to look up the original entry even if the caller later edits its contents.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Declaration {
+    /// The registered handle, including any arguments at the rejected use site. A detached copy has no handle.
+    pub reference: Option<NamedReference>,
+    /// A snapshot of the declaration, including its attributes and generic parameters.
+    pub datatype: NamedDataType,
+}
+
+impl Declaration {
+    /// Capture a declaration borrowed from this registry or supplied separately by a caller.
+    ///
+    /// This scans the registry on the error path. A separately supplied declaration keeps its own body and never borrows the identity of an equal entry.
+    pub fn capture(types: &Types, datatype: &NamedDataType) -> Self {
+        let reference = types
+            .iter_references()
+            .find_map(|(id, entry)| std::ptr::eq(entry, datatype).then_some(id));
+        Self {
+            reference,
+            datatype: datatype.clone(),
+        }
+    }
+
+    /// Capture the declaration and the exact reference that reached it, if the reference resolves.
+    pub fn resolve(types: &Types, reference: &NamedReference) -> Option<Self> {
+        Some(Self {
+            reference: Some(reference.clone()),
+            datatype: types.get(reference)?.clone(),
+        })
+    }
+}
+
 /// Named datatype with its own export identity.
 ///
 /// Exporters commonly render these as top-level declarations, such as
@@ -66,6 +101,62 @@ pub struct NamedDataType {
 }
 
 impl NamedDataType {
+    /// Bind this declaration's parameters in order, including defaults that refer to earlier parameters.
+    ///
+    /// Pass the arguments from [`NamedReference::generics`] and the bindings in scope at that reference. An explicit argument belongs to the caller. A default belongs to this declaration, so it can use the bindings already resolved here. Applying both substitutions to the same value would collapse the two slots in `Pair<U, T>`.
+    ///
+    /// This operation specializes a body. It does not validate a factory call. It uses the first matching argument for each declared parameter and leaves a missing parameter without a default unbound. A checked caller must validate the original positions, arity, and bounds before consuming the bindings.
+    ///
+    /// ```rust
+    /// use specta::datatype::{DataType, GenericDefinition, List, NamedDataType, Primitive};
+    ///
+    /// let mut page = NamedDataType::new("Page");
+    /// let item = GenericDefinition::new("T".into(), None);
+    /// let items = GenericDefinition::new("U".into(), Some(List::new(item.reference().into()).into()));
+    /// page.generics = vec![item.clone(), items.clone()].into();
+    /// let arguments = [(item.reference(), Primitive::u16.into())];
+    /// let mut body = DataType::from(items.reference());
+    /// body.substitute_generics(&page.bind_generics(&arguments, &[]));
+    /// assert_eq!(body, List::new(Primitive::u16.into()).into());
+    /// ```
+    pub fn bind_generics(
+        &self,
+        arguments: &[(Generic, DataType)],
+        enclosing: &[(Generic, DataType)],
+    ) -> Vec<(Generic, DataType)> {
+        self.bind_generics_with(arguments, enclosing, |_| None)
+    }
+
+    /// Bind arguments as in [`Self::bind_generics`], with a fallback for each missing argument that has no declared default.
+    ///
+    /// An exporter can supply its own representation of an unknown value. Returning `None` leaves that parameter unbound. Each later default sees the chosen fallback. Check the original arguments first if an omitted required argument should instead reject the export.
+    pub fn bind_generics_with(
+        &self,
+        arguments: &[(Generic, DataType)],
+        enclosing: &[(Generic, DataType)],
+        mut missing: impl FnMut(&GenericDefinition) -> Option<DataType>,
+    ) -> Vec<(Generic, DataType)> {
+        let mut bindings = Vec::with_capacity(self.generics.len());
+        for parameter in self.generics.iter() {
+            let name = parameter.reference();
+            let value = if let Some((_, argument)) = arguments.iter().find(|(key, _)| *key == name)
+            {
+                let mut value = argument.clone();
+                value.substitute_generics(enclosing);
+                value
+            } else if let Some(mut default) = parameter.default.clone() {
+                default.substitute_generics(&bindings);
+                default
+            } else if let Some(value) = missing(parameter) {
+                value
+            } else {
+                continue;
+            };
+            bindings.push((name, value));
+        }
+        bindings
+    }
+
     /// Constructs a named datatype with no body.
     ///
     /// The value is only the declaration's contents. Register it with

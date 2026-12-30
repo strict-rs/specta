@@ -23,10 +23,10 @@ workspace = true
 [dependencies]
 specta = { workspace = true, features = ["derive", "uuid1", "chrono04"] }
 thiserror.workspace = true
-serde = { workspace = true, default-features = true, features = ["derive"] }
 
 [dev-dependencies]
 insta.workspace = true
+serde = { workspace = true, default-features = true, features = ["derive"] }
 trybuild.workspace = true
 specta-serde.workspace = true
 uuid = { workspace = true, default-features = true }

@@ -48,6 +48,21 @@ fn assert_variable_list<T: Type>(element: Primitive) {
 }
 
 #[test]
+fn both_ipnetwork_versions_export_the_callers_address_types_as_strings() {
+    let mut types = Types::default();
+    for ty in [
+        ipnetwork021::IpNetwork::definition(&mut types),
+        ipnetwork021::Ipv4Network::definition(&mut types),
+        ipnetwork021::Ipv6Network::definition(&mut types),
+        ipnetwork::IpNetwork::definition(&mut types),
+        ipnetwork::Ipv4Network::definition(&mut types),
+        ipnetwork::Ipv6Network::definition(&mut types),
+    ] {
+        assert_eq!(inline_data_type(&ty), &DataType::Primitive(Primitive::str));
+    }
+}
+
+#[test]
 fn nested_passthrough_wrappers_use_concrete_generics() {
     let mut types = Types::default();
     let data_type = <Box<Box<u32>>>::definition(&mut types);

@@ -52,6 +52,10 @@ impl fmt::Display for Layout {
 /// Output targets Java 17 unless [`Java::java_version`] says otherwise.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Java header and layout directly. The exporter manages package and target version choices."
+)]
 pub struct Java {
     /// Content written at the beginning of every generated file.
     pub header: Cow<'static, str>,

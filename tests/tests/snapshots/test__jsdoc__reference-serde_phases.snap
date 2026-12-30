@@ -109,7 +109,7 @@ RecursiveTransparent: RecursiveTransparent
 RecursiveInEnum: RecursiveInEnum
 NonOptional: NonOptional_Serialize
 OptionalOnNamedField: OptionalOnNamedField_Serialize
-OptionalOnTransparentNamedField: OptionalOnTransparentNamedField
+OptionalOnTransparentNamedField: OptionalOnTransparentNamedField_Serialize
 OptionalInEnum: OptionalInEnum_Serialize
 UntaggedVariants: UntaggedVariants
 UntaggedVariantsWithoutValue: UntaggedVariantsWithoutValue
@@ -203,7 +203,7 @@ TupleNested: TupleNested
 Generic1<()>: Generic1<null>
 GenericAutoBound<()>: GenericAutoBound<null>
 GenericAutoBound2<()>: GenericAutoBound2<null>
-Container1: Container1
+Container1: Container1_Serialize
 Generic2<(), String, i32>: Generic2<null, string, number>
 GenericNewType1<()>: GenericNewType1<null>
 GenericTuple<()>: GenericTuple<null>

@@ -34,6 +34,13 @@ where
     values: HashMap<K, V>,
 }
 
+/// The recursive call forwards both arguments for `K`, but only the key schema validates a field.
+#[derive(Type)]
+struct Buckets<K> {
+    entries: HashMap<K, String>,
+    children: Vec<Buckets<K>>,
+}
+
 #[derive(Type, Serialize, Deserialize)]
 struct ChainedMap<K = bool, U = K>
 where
@@ -76,6 +83,30 @@ struct Complex {
 struct Node {
     value: i32,
     children: Vec<Node>,
+}
+
+/// A caller can replace the default string with a codec that decodes it to a number.
+#[derive(Type)]
+struct Tree<Label = String> {
+    label: Label,
+    children: Vec<Tree<Label>>,
+}
+
+/// The cycle crosses a module boundary. Each file must be able to name the other module's schema without importing its private types.
+#[derive(Type, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "payload")]
+enum Expression<T> {
+    Leaf(T),
+    Branch(Vec<expression::Edge<T>>),
+}
+
+mod expression {
+    use super::*;
+
+    #[derive(Type, Serialize, Deserialize)]
+    pub struct Edge<T> {
+        pub child: Box<Expression<T>>,
+    }
 }
 
 #[derive(Type, Serialize, Deserialize)]
@@ -176,11 +207,14 @@ where
 }
 
 fn main() {
-    let types = specta::Types::default()
+    let mut types = specta::Types::default()
         .register::<Complex>()
         .register::<GenericMap>()
+        .register::<Buckets<bool>>()
         .register::<ChainedMap>()
         .register::<Node>()
+        .register::<Tree>()
+        .register::<Expression<String>>()
         .register::<ProtoField>()
         .register::<Flattened>()
         .register::<Aliased>()
@@ -192,6 +226,7 @@ fn main() {
         .register::<DefaultCycleA>()
         .register::<GenericMapDefault>()
         .register::<DefaultMapHolder>();
+    specta_tests::register_wire_constraints(&mut types);
 
     let generated = Path::new(env!("CARGO_MANIFEST_DIR")).join("effect-typecheck/generated");
     Effect::default()

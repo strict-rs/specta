@@ -119,7 +119,15 @@ export type ConstGenericInNonConstContainer = {
 	d: [number, number],
 };
 
-export type Container1 = {
+export type Container1 = Container1_Serialize | Container1_Deserialize;
+
+export type Container1_Deserialize = {
+	foo: Generic1<number>,
+	bar: Generic1<number>[],
+	baz: { [key in string]: Generic1<string> },
+};
+
+export type Container1_Serialize = {
 	foo: Generic1<number>,
 	bar: Generic1<number>[],
 	baz: { [key in string]: Generic1<string> },
@@ -676,7 +684,13 @@ export type OptionalOnNamedField_Deserialize = string | null;
 
 export type OptionalOnNamedField_Serialize = string | null;
 
-export type OptionalOnTransparentNamedField = {
+export type OptionalOnTransparentNamedField = OptionalOnTransparentNamedField_Serialize | OptionalOnTransparentNamedField_Deserialize;
+
+export type OptionalOnTransparentNamedField_Deserialize = {
+	b: string | null,
+};
+
+export type OptionalOnTransparentNamedField_Serialize = {
 	b: string | null,
 };
 
@@ -843,7 +857,7 @@ export type Primitives_Deserialize = {
 	RecursiveInEnum: RecursiveInEnum,
 	NonOptional: NonOptional_Deserialize,
 	OptionalOnNamedField: OptionalOnNamedField_Deserialize,
-	OptionalOnTransparentNamedField: OptionalOnTransparentNamedField,
+	OptionalOnTransparentNamedField: OptionalOnTransparentNamedField_Deserialize,
 	OptionalInEnum: OptionalInEnum_Deserialize,
 	UntaggedVariants: UntaggedVariants,
 	UntaggedVariantsWithoutValue: UntaggedVariantsWithoutValue,
@@ -937,7 +951,7 @@ export type Primitives_Deserialize = {
 	"Generic1<()>": Generic1<null>,
 	"GenericAutoBound<()>": GenericAutoBound<null>,
 	"GenericAutoBound2<()>": GenericAutoBound2<null>,
-	Container1: Container1,
+	Container1: Container1_Deserialize,
 	"Generic2<(), String, i32>": Generic2<null, string, number>,
 	"GenericNewType1<()>": GenericNewType1<null>,
 	"GenericTuple<()>": GenericTuple<null>,
@@ -1099,7 +1113,7 @@ export type Primitives_Serialize = {
 	RecursiveInEnum: RecursiveInEnum,
 	NonOptional: NonOptional_Serialize,
 	OptionalOnNamedField: OptionalOnNamedField_Serialize,
-	OptionalOnTransparentNamedField: OptionalOnTransparentNamedField,
+	OptionalOnTransparentNamedField: OptionalOnTransparentNamedField_Serialize,
 	OptionalInEnum: OptionalInEnum_Serialize,
 	UntaggedVariants: UntaggedVariants,
 	UntaggedVariantsWithoutValue: UntaggedVariantsWithoutValue,
@@ -1193,7 +1207,7 @@ export type Primitives_Serialize = {
 	"Generic1<()>": Generic1<null>,
 	"GenericAutoBound<()>": GenericAutoBound<null>,
 	"GenericAutoBound2<()>": GenericAutoBound2<null>,
-	Container1: Container1,
+	Container1: Container1_Serialize,
 	"Generic2<(), String, i32>": Generic2<null, string, number>,
 	"GenericNewType1<()>": GenericNewType1<null>,
 	"GenericTuple<()>": GenericTuple<null>,

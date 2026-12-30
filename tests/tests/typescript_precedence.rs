@@ -86,6 +86,70 @@ fn inline_api_parenthesises_flattened_union() {
     );
 }
 
+#[test]
+fn inline_arguments_keep_their_scope_and_precedence() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Pair<T, U = Vec<T>> {
+        first: T,
+        second: U,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Swap<T, U> {
+        pair: Pair<U, T>,
+    }
+
+    let mut types = Types::default();
+    let swapped = types.define::<Swap<u16, String>>();
+    let DataType::Reference(Reference::Named(pair)) = types.define::<Pair<Option<u8>>>() else {
+        return Err("expected a Pair reference".into());
+    };
+    // An ordinary derive supplies both arguments. A graph builder can omit the default, which must resolve Vec<T> in the callee's scope.
+    let supplied = pair.generics().first().ok_or("missing first slot")?.clone();
+    let defaulted = pair.reference(vec![supplied]).into();
+    let exporter = Typescript::default();
+    let unbound = DataType::from(pair.reference(Vec::new()));
+    assert_eq!(
+        primitives::inline(&exporter, &types, &unbound)?,
+        "{\n\tfirst: unknown,\n\tsecond: unknown[],\n}"
+    );
+    let left = primitives::inline(&exporter, &types, &swapped)?;
+    let right = primitives::inline(&exporter, &types, &defaulted)?;
+    typecheck(
+        "inline-arguments.ts",
+        &format!(
+            r#"
+export type Swapped = {left};
+export type Defaulted = {right};
+export const swapped: Swapped = {{ pair: {{ first: "label", second: 1 }} }};
+export const defaulted: Defaulted = {{ first: null, second: [1, null] }};
+type Assert<T extends true> = T;
+export type IndependentSlots = Assert<Swapped["pair"] extends {{ first: string, second: number }} ? true : false>;
+export type RejectCapture = Assert<{{ first: string, second: string }} extends Swapped["pair"] ? false : true>;
+export type RejectNullableArray = Assert<null extends Defaulted["second"] ? false : true>;
+export type RejectText = Assert<string[] extends Defaulted["second"] ? false : true>;
+"#
+        ),
+    );
+
+    let wide = types.define::<Swap<u64, String>>();
+    let error = primitives::inline(&exporter, &types, &wide).expect_err("unsafe nested argument");
+    assert_eq!(
+        error.path().ok_or("missing field path")?,
+        ["pair", "second"]
+    );
+    assert!(matches!(
+        error.kind(),
+        specta_typescript::ErrorKind::BigIntForbidden {
+            primitive: Primitive::u64,
+            ..
+        }
+    ));
+    Ok(())
+}
+
 /// A genuine newtype renders as its bare inner type. If that inner type is a
 /// union, it must still be parenthesised inside the flattened intersection.
 #[derive(Type, Serialize)]

@@ -88,6 +88,28 @@ one: `time` types are exported as RFC 3339 strings, which requires
 Override a field with `#[specta(type = ...)]` when your program selects a
 different encoding.
 
+### Describe a restricted wire value
+
+The storage type alone can admit values that a Rust constructor rejects. A `NonZeroU16` has the width of a `u16` and excludes zero. Its built-in [`Type`] implementation preserves both facts. For a custom type, use [`datatype::DataType::refined`] to attach an explicit domain rule, or [`datatype::Literal`] for a single allowed value.
+
+```rust
+use specta::{Type, Types, datatype::{DataType, Primitive, Refinement}};
+
+// The wire codec writes a canonical decimal string. It must also reject noncanonical input.
+struct Counter(u64);
+
+impl Type for Counter {
+    fn definition(_: &mut Types) -> DataType {
+        DataType::from(Primitive::str).refined(Refinement::Decimal(Primitive::u64))
+    }
+}
+
+let ty = Counter::definition(&mut Types::default());
+assert_ne!(ty, DataType::Primitive(Primitive::str));
+```
+
+The declaration tells a supporting validator to accept `"18446744073709551615"` and reject `"18446744073709551616"` or `"01"`. It does not install a serializer or infer the behavior of a custom decoder. A type-only exporter can still describe all three strings as `string`. Check the runtime exporter's support for each rule before using its output to validate input.
+
 ## Feature flags
 
 Features for third-party crates carry the version that bounds the supported range in their name: the major for 1.x and newer (`uuid1`, `tokio1`), and the major and minor for 0.x (`chrono04`, `glam034`, `smol_str03`). Support for a new major of a crate can then arrive as a new feature in a minor release of Specta rather than a major one. The pre-2.0 unversioned names are gone rather than aliased, so a manifest that enabled `uuid` now says `uuid1` and one that enabled `chrono` says `chrono04`; every versioned feature states the range it applies to.
@@ -126,6 +148,7 @@ External types
 - `smallvec1` - [smallvec](https://docs.rs/smallvec) 1.x
 - `smallvec2` - [smallvec](https://docs.rs/smallvec) 2.x
 - `ipnetwork021` - [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
+- `ipnetwork022` - [ipnetwork](https://docs.rs/ipnetwork) 0.22.x
 - `mac_address1` - [mac_address](https://docs.rs/mac_address) 1.x
 - `bit-vec010` - [bit-vec](https://docs.rs/bit-vec) 0.10.x
 - `bson3` - [bson](https://docs.rs/bson) 3.x

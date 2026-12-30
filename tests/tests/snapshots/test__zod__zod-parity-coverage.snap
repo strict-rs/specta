@@ -119,8 +119,8 @@ export type ZodWireTypes = {
 };
 export const ZodWireTypesSchema: z.ZodType<ZodWireTypes> = z.object({
 	character: z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value)),
-	integer_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
+	integer_keys: z.record(z.string().regex(/^(?:0|-?[1-9][0-9]*)$/).refine((value) => value.startsWith("-") ? (value.length < 11 || (value.length === 11 && value <= "-2147483648")) : (value.length < 10 || (value.length === 10 && value <= "2147483647"))), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
 	boolean_keys: z.partialRecord(z.enum(["true", "false"]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
-	newtype_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
+	newtype_keys: z.record(z.string().regex(/^(?:0|-?[1-9][0-9]*)$/).refine((value) => value.startsWith("-") ? (value.length < 11 || (value.length === 11 && value <= "-2147483648")) : (value.length < 10 || (value.length === 10 && value <= "2147483647"))), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
 	enum_keys: z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
 });

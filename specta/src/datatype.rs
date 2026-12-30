@@ -11,6 +11,7 @@ mod map;
 mod named;
 mod primitive;
 mod reference;
+mod refinement;
 mod r#struct;
 mod tuple;
 
@@ -24,10 +25,13 @@ pub use generic::{Generic, GenericDefinition};
 pub use list::List;
 pub use map::Map;
 pub(crate) use named::named_type_path;
-pub use named::{Deprecated, NamedDataType, inline};
+pub use named::{Declaration, Deprecated, NamedDataType, inline};
 pub use primitive::Primitive;
 pub use reference::{
     NamedReference, NamedReferenceType, OpaqueReference, RecursiveInlineType, Reference,
+};
+pub use refinement::{
+    Finite, InvalidRefinement, LengthUnit, Literal, NonFinite, Refinement, RefinementIssue,
 };
 
 pub(crate) use reference::RecursiveInlineFrame;
@@ -58,7 +62,7 @@ pub enum DataType {
     /// A structural intersection of multiple object-like types.
     Intersection(Vec<DataType>),
     /// A placeholder for a generic type defined on the parent [`NamedDataType`].
-    /// Rendered as `T`. These should never be returned from [`Type::definition`](crate::Type::definition), they should only appear in [`NamedDataType`]'s `ty` field.
+    /// Rendered as `T` in a declaration body, a bound, or a default. [`Type::definition`](crate::Type::definition) returns an instantiated type. See [`Generic`] for the scope of each parameter.
     Generic(Generic),
     /// A reference to another named or opaque type.
     Reference(Reference),

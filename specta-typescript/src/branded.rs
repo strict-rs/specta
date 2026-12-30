@@ -272,12 +272,10 @@ fn lower(brands: &impl BrandSource, dt: &mut DataType) {
             .iter_mut()
             .for_each(|(_, variant)| fields(&mut variant.fields)),
         DataType::Reference(Reference::Named(reference)) => {
-            match &mut reference.inner {
-                NamedReferenceType::Inline { dt: payload, .. } => lower(brands, payload),
-                NamedReferenceType::Reference { generics, .. } => {
-                    generics.iter_mut().for_each(|(_, ty)| lower(brands, ty))
-                }
-                NamedReferenceType::Recursive(_) => {}
+            if let NamedReferenceType::Inline { dt: payload, .. } = &mut reference.inner {
+                lower(brands, payload);
+            } else {
+                reference.arguments_mut().for_each(|ty| lower(brands, ty));
             }
 
             if let NamedReferenceType::Inline { dt: payload, .. } = &reference.inner
@@ -335,10 +333,12 @@ fn contains_brand(brands: &impl BrandSource, dt: &DataType) -> bool {
         DataType::Reference(Reference::Named(reference)) => {
             let nested = match &reference.inner {
                 NamedReferenceType::Inline { dt: payload, .. } => contains_brand(brands, payload),
-                NamedReferenceType::Reference { generics, .. } => {
-                    generics.iter().any(|(_, ty)| contains_brand(brands, ty))
+                NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+                    reference
+                        .generics()
+                        .iter()
+                        .any(|(_, ty)| contains_brand(brands, ty))
                 }
-                NamedReferenceType::Recursive(_) => false,
             };
             nested
                 || (matches!(reference.inner, NamedReferenceType::Inline { .. })
@@ -353,8 +353,8 @@ fn contains_brand(brands: &impl BrandSource, dt: &DataType) -> bool {
 fn declaration_contains_brand(brands: &impl BrandSource, ndt: &NamedDataType) -> bool {
     ndt.generics
         .iter()
-        .filter_map(|generic| generic.default.as_ref())
-        .any(|default| contains_brand(brands, default))
+        .flat_map(|generic| generic.datatypes())
+        .any(|ty| contains_brand(brands, ty))
         || ndt.ty.as_ref().is_some_and(|ty| contains_brand(brands, ty))
 }
 
@@ -386,8 +386,8 @@ pub(crate) fn lowered_declaration<'a>(
 /// [`lower`] for a declaration.
 fn lower_declaration(brands: &impl BrandSource, ndt: &mut NamedDataType) {
     for generic in ndt.generics.to_mut() {
-        if let Some(default) = &mut generic.default {
-            lower(brands, default);
+        for ty in generic.datatypes_mut() {
+            lower(brands, ty);
         }
     }
     if let Some(ty) = &mut ndt.ty {

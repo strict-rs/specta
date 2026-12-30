@@ -1,6 +1,11 @@
-use std::{borrow::Cow, error, fmt, io, panic::Location, path::PathBuf};
+use std::{borrow::Cow, error, fmt, io, path::PathBuf};
 
-use crate::{Layout, RenderError};
+use specta::{
+    Types,
+    datatype::{Declaration, NamedDataType},
+};
+
+use crate::{Layout, NameCollision, RenderError, render_error::Failure};
 
 /// The error type for the Zod exporter.
 ///
@@ -12,51 +17,126 @@ pub struct Error {
 
 type FrameworkSource = Box<dyn error::Error + Send + Sync + 'static>;
 
-enum ErrorKind {
-    Render(RenderError),
-    DuplicateTypeName {
-        name: Cow<'static, str>,
-        first: String,
-        second: String,
+/// The operation that failed, together with its original inputs and source.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// A schema or its companion type could not be rendered.
+    Render {
+        /// The original renderer failure.
+        source: Box<RenderError>,
+        /// The declaration being exported. Inline expressions can have no enclosing declaration.
+        declaration: Option<Box<Declaration>>,
+        /// The use site for a failure whose native variant holds only the rejected value. Use [`Error::path`] for the path across all renderers.
+        location: Option<Vec<Cow<'static, str>>>,
     },
-    DuplicateExportName(String),
+    /// Two type names coincide in the selected layout.
+    DuplicateTypeName(NameCollision),
+    /// Two namespace exports would bind the same name.
+    DuplicateExportName(NameCollision),
     /// Two types in one scope get the same schema name from the configured
     /// `SchemaNames`.
-    DuplicateSchemaName {
-        name: String,
-        first: String,
-        second: String,
-    },
+    DuplicateSchemaName(NameCollision),
+    /// An I/O operation failed.
     Io(io::Error),
+    /// An output directory could not be read.
     ReadDir {
+        /// The directory being read.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
+    /// The exporter could not inspect a path.
     Metadata {
+        /// The entry being inspected.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// The files layout requires a directory, but the output path is an
     /// ordinary file. That file is left untouched rather than deleted.
     ExpectedDirectory {
+        /// The occupied output path.
         path: PathBuf,
     },
+    /// The exporter could not delete a stale output.
     RemoveFile {
+        /// The stale file.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
+    /// The exporter could not delete an empty directory.
     RemoveDir {
+        /// The empty directory.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
+    /// A framework callback reported a failure.
     Framework {
+        /// The callback's description.
         message: Cow<'static, str>,
+        /// The error returned by the callback.
         source: FrameworkSource,
     },
+    /// A formatter rejected a graph or value before rendering.
+    Format {
+        /// The formatting operation.
+        message: Cow<'static, str>,
+        /// The native formatter error.
+        source: specta::FormatError,
+    },
+    /// The selected layout requires file output.
     UnableToExport(Layout),
 }
 
 impl Error {
+    /// Inspect the failed operation and its inputs.
+    pub const fn kind(&self) -> &ErrorKind {
+        &self.kind
+    }
+
+    /// Return both origins of a conflicting type, schema, or namespace binding.
+    pub const fn collision(&self) -> Option<&NameCollision> {
+        match &self.kind {
+            ErrorKind::DuplicateTypeName(collision)
+            | ErrorKind::DuplicateSchemaName(collision)
+            | ErrorKind::DuplicateExportName(collision) => Some(collision),
+            _ => None,
+        }
+    }
+
+    /// The original declaration whose rendering failed, before adapting its TypeScript alias.
+    pub fn declaration(&self) -> Option<&Declaration> {
+        match &self.kind {
+            ErrorKind::Render { declaration, .. } => declaration.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The path to a rejected value, including a failure in its companion TypeScript declaration.
+    ///
+    /// An empty slice identifies the root of a fragment. A field named `a.b` occupies a single segment. A failure outside a value walk, such as a duplicate name, has no field path.
+    pub fn path(&self) -> Option<&[Cow<'static, str>]> {
+        match &self.kind {
+            ErrorKind::Render {
+                source, location, ..
+            } => source.path().or(location.as_deref()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rendering(types: &Types, ndt: &NamedDataType, failure: Failure) -> Self {
+        Self {
+            kind: ErrorKind::Render {
+                declaration: Some(Box::new(Declaration::capture(types, ndt))),
+                source: failure.source,
+                location: failure.location,
+            },
+        }
+    }
+
     /// Borrow the failure raised while rendering a schema or its companion TypeScript declaration.
     ///
     /// Both [`crate::primitives`] and [`crate::Zod::export`] preserve the same [`RenderError`] available through [`std::error::Error::source`]. A format, framework, layout, naming collision, or filesystem error returns `None`. In that case the original error still describes the failed operation.
@@ -65,7 +145,7 @@ impl Error {
     #[must_use]
     pub const fn render_error(&self) -> Option<&RenderError> {
         match &self.kind {
-            ErrorKind::Render(error) => Some(error),
+            ErrorKind::Render { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -83,37 +163,21 @@ impl Error {
         }
     }
 
-    pub(crate) fn duplicate_type_name(
-        name: Cow<'static, str>,
-        first: Location<'static>,
-        second: Location<'static>,
-    ) -> Self {
+    pub(crate) fn duplicate_type_name(collision: NameCollision) -> Self {
         Self {
-            kind: ErrorKind::DuplicateTypeName {
-                name,
-                first: format_location(first),
-                second: format_location(second),
-            },
+            kind: ErrorKind::DuplicateTypeName(collision),
         }
     }
 
-    pub(crate) fn duplicate_export_name(name: String) -> Self {
+    pub(crate) fn duplicate_export_name(collision: NameCollision) -> Self {
         Self {
-            kind: ErrorKind::DuplicateExportName(name),
+            kind: ErrorKind::DuplicateExportName(collision),
         }
     }
 
-    pub(crate) fn duplicate_schema_name(
-        name: String,
-        first: Location<'static>,
-        second: Location<'static>,
-    ) -> Self {
+    pub(crate) fn duplicate_schema_name(collision: NameCollision) -> Self {
         Self {
-            kind: ErrorKind::DuplicateSchemaName {
-                name,
-                first: format_location(first),
-                second: format_location(second),
-            },
+            kind: ErrorKind::DuplicateSchemaName(collision),
         }
     }
 
@@ -158,7 +222,7 @@ impl Error {
         source: specta::FormatError,
     ) -> Self {
         Self {
-            kind: ErrorKind::Framework {
+            kind: ErrorKind::Format {
                 message: message.into(),
                 source,
             },
@@ -168,8 +232,18 @@ impl Error {
 
 impl From<RenderError> for Error {
     fn from(error: RenderError) -> Self {
+        Failure::from(error).into()
+    }
+}
+
+impl From<Failure> for Error {
+    fn from(failure: Failure) -> Self {
         Self {
-            kind: ErrorKind::Render(error),
+            kind: ErrorKind::Render {
+                source: failure.source,
+                declaration: None,
+                location: failure.location,
+            },
         }
     }
 }
@@ -196,24 +270,24 @@ impl From<std::fmt::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
-            ErrorKind::Render(error) => fmt::Display::fmt(error, f),
-            ErrorKind::DuplicateTypeName {
+            ErrorKind::Render { source, .. } => fmt::Display::fmt(source, f),
+            ErrorKind::DuplicateTypeName(NameCollision {
                 name,
                 first,
                 second,
-            } => write!(
+            }) => write!(
                 f,
                 "Detected multiple types with the same name: {name:?} at {first} and {second}"
             ),
-            ErrorKind::DuplicateExportName(name) => write!(
+            ErrorKind::DuplicateExportName(NameCollision { name, .. }) => write!(
                 f,
                 "Detected multiple namespace exports with the name {name:?}"
             ),
-            ErrorKind::DuplicateSchemaName {
+            ErrorKind::DuplicateSchemaName(NameCollision {
                 name,
                 first,
                 second,
-            } => write!(
+            }) => write!(
                 f,
                 "Detected multiple types whose schema has the same name: {name:?} at {first} and {second}"
             ),
@@ -243,6 +317,7 @@ impl fmt::Display for Error {
                     path.display()
                 )
             }
+            ErrorKind::Format { message, source } => write!(f, "Format error: {message}: {source}"),
             ErrorKind::Framework { message, source } => {
                 let source = source.to_string();
                 if message.is_empty() && source.is_empty() {
@@ -272,23 +347,16 @@ impl fmt::Debug for Error {
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match &self.kind {
-            ErrorKind::Render(error) => Some(error),
+            ErrorKind::Render { source, .. } => Some(source.as_ref()),
             ErrorKind::Io(error) => Some(error),
             ErrorKind::ReadDir { source, .. }
             | ErrorKind::Metadata { source, .. }
             | ErrorKind::RemoveFile { source, .. }
             | ErrorKind::RemoveDir { source, .. } => Some(source),
-            ErrorKind::Framework { source, .. } => Some(source.as_ref()),
+            ErrorKind::Format { source, .. } | ErrorKind::Framework { source, .. } => {
+                Some(source.as_ref())
+            }
             _ => None,
         }
     }
-}
-
-fn format_location(location: Location<'static>) -> String {
-    format!(
-        "{}:{}:{}",
-        location.file(),
-        location.line(),
-        location.column()
-    )
 }

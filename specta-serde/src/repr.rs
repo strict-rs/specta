@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use specta::datatype::Attributes;
 
-use crate::{Error, parser::SerdeContainerAttrs};
+use crate::{Error, ProjectionIssue, parser::SerdeContainerAttrs};
 
 /// Serde representation of an enum.
 /// Refer to the [Serde documentation](https://serde.rs/enum-representations.html) for more information.
@@ -47,8 +47,8 @@ impl EnumRepr {
             (Some(tag), None) => Ok(Self::Internal {
                 tag: Cow::Owned(tag.to_string()),
             }),
-            (None, Some(_)) => Err(Error::invalid_enum_representation(
-                "`content` is set without `tag`",
+            (None, Some(content)) => Err(Error::invalid_enum_representation(
+                ProjectionIssue::ContentWithoutTag(content.to_owned()),
             )),
             (None, None) => Ok(Self::External),
         }

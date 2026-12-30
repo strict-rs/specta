@@ -13,12 +13,12 @@ f64: number | null
 bool: boolean
 char: string
 Range<i32>: {
-	start: T,
-	end: T,
+	start: number,
+	end: number,
 }
 RangeInclusive<i32>: {
-	start: T,
-	end: T,
+	start: number,
+	end: number,
 }
 (): null
 (String, i32): [string, number]
@@ -52,7 +52,7 @@ Vec<MyEnum>: MyEnum[]
 Option<i32>: number | null
 Option<()>: null
 Option<Vec<i32>>: number[] | null
-Result<String, i32>: ({ Ok: T }) & { Err?: never } | ({ Err: E }) & { Ok?: never }
+Result<String, i32>: ({ Ok: string }) & { Err?: never } | ({ Err: number }) & { Ok?: never }
 Vec<Option<Cow<'static, i32>>>: (number | null)[]
 Option<Vec<Cow<'static, i32>>>: number[] | null
 [Vec<String>; 3]: [string[], string[], string[]]
@@ -89,10 +89,10 @@ InlinerStruct: {
 	dont_inline_this: RefStruct,
 }
 GenericStruct<i32>: {
-	arg: T,
+	arg: number,
 }
 GenericStruct<String>: {
-	arg: T,
+	arg: string,
 }
 FlattenEnumStruct: {
 	outer: string,
@@ -153,10 +153,10 @@ Issue281<'_>: {
 	default_unity_arguments: string[],
 }
 LifetimeGenericStruct<'_, i32>: {
-	borrowed: T[],
-	owned: T[],
+	borrowed: number[],
+	owned: number[],
 }
-LifetimeGenericEnum<'_, i32>: ({ Borrowed: T }) & { Owned?: never } | ({ Owned: T }) & { Borrowed?: never }
+LifetimeGenericEnum<'_, i32>: ({ Borrowed: number }) & { Owned?: never } | ({ Owned: number }) & { Borrowed?: never }
 RenameWithWeirdCharsField: {
 	"@odata.context": string,
 }
@@ -183,15 +183,15 @@ SpectaTypeOverride: {
 ContainerTypeOverrideStruct: string
 ContainerTypeOverrideEnum: string
 ContainerTypeOverrideGeneric<Box<dyn Any>>: string
-ContainerTypeOverrideToGeneric<i32>: T
+ContainerTypeOverrideToGeneric<i32>: number
 ContainerTypeOverrideTuple: [string, number]
-ContainerTypeOverrideTupleGeneric<i32>: [T, string]
+ContainerTypeOverrideTupleGeneric<i32>: [number, string]
 InvalidToValidType: {
 	cause?: null,
 }
 TupleStruct: string
 TupleStructWithRep: string
-GenericTupleStruct<String>: T
+GenericTupleStruct<String>: string
 BracedStruct: string
 Struct: {
 	t: "StructNew",
@@ -274,33 +274,33 @@ SingleLineComment: ({ A: number }) & { B?: never } | ({ B: {
 	a: number,
 } }) & { A?: never }
 NonGeneric: {
-	a: A,
-	b: B,
+	a: number,
+	b: boolean,
 }
 HalfGenericA<u8>: {
-	a: A,
-	b: B,
+	a: number,
+	b: boolean,
 }
 HalfGenericB<bool>: {
-	a: A,
-	b: B,
+	a: number,
+	b: boolean,
 }
 FullGeneric<u8, bool>: {
-	a: A,
-	b: B,
+	a: number,
+	b: boolean,
 }
 Another<bool>: {
-	a: A,
-	b: B,
+	a: number,
+	b: boolean,
 }
 MapA<u32>: { [key in string]: number }
 MapB<u32>: { [key in number]: string }
 MapC<u32>: { [key in string]: AGenericStruct<number> }
 AGenericStruct<u32>: {
 	field: {
-	a: A,
-	b: B,
-},
+		a: number,
+		b: boolean,
+	},
 }
 A: {
 	a: B,
@@ -466,45 +466,45 @@ FlattenG: {
 }
 TupleNested: [number[], [number[], number[]], [number[], number[], number[]]]
 Generic1<()>: {
-	value: T,
-	values: T[],
+	value: null,
+	values: null[],
 }
 GenericAutoBound<()>: {
-	value: T,
-	values: T[],
+	value: null,
+	values: null[],
 }
 GenericAutoBound2<()>: {
-	value: T,
-	values: T[],
+	value: null,
+	values: null[],
 }
 Container1: {
 	foo: Generic1<number>,
 	bar: Generic1<number>[],
 	baz: { [key in string]: Generic1<string> },
 }
-Generic2<(), String, i32>: ({ A: A }) & { B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ B: [B, B, B] }) & { A?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ C: C[] }) & { A?: never; B?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ D: A[][][] }) & { A?: never; B?: never; C?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ E: {
-	a: A,
-	b: B,
-	c: C,
+Generic2<(), String, i32>: ({ A: null }) & { B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ B: [string, string, string] }) & { A?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ C: number[] }) & { A?: never; B?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ D: null[][][] }) & { A?: never; B?: never; C?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ E: {
+	a: null,
+	b: string,
+	c: number,
 } }) & { A?: never; B?: never; C?: never; D?: never; X?: never; Y?: never; Z?: never } | ({ X: number[] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; Y?: never; Z?: never } | ({ Y: number }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Z?: never } | ({ Z: number[][] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never }
-GenericNewType1<()>: T[][]
-GenericTuple<()>: [T, T[], T[][]]
+GenericNewType1<()>: null[][]
+GenericTuple<()>: [null, null[], null[][]]
 GenericStruct2<()>: {
-	a: T,
-	b: [T, T],
-	c: [T, [T, T]],
-	d: [T, T, T],
-	e: [([T, T]), ([T, T]), ([T, T])],
-	f: T[],
-	g: T[][],
-	h: ([([T, T]), ([T, T]), ([T, T])])[],
+	a: null,
+	b: [null, null],
+	c: [null, [null, null]],
+	d: [null, null, null],
+	e: [([null, null]), ([null, null]), ([null, null])],
+	f: null[],
+	g: null[][],
+	h: ([([null, null]), ([null, null]), ([null, null])])[],
 }
 InlineGenericNewtype<String>: string
 InlineGenericNested<String>: [string, string[], [string, string], { [key in string]: string }, string | null, "Unit" | ({ Unnamed: string }) & { Named?: never } | ({ Named: {
 	value: string,
 } }) & { Unnamed?: never }]
 InlineFlattenGenericsG<()>: {
-	t: T,
+	t: null,
 }
 InlineFlattenGenerics: {
 	g: InlineFlattenGenericsG<string>,
@@ -513,26 +513,26 @@ InlineFlattenGenerics: {
 	},
 } & InlineFlattenGenericsG<string>
 GenericDefault: {
-	value: T,
+	value: string,
 }
 ChainedGenericDefault: {
-	first: T,
-	second: U,
+	first: string,
+	second: string,
 }
 ChainedGenericDefault<String, String>: {
-	first: T,
-	second: U,
+	first: string,
+	second: string,
 }
 ChainedGenericDefault<i32>: {
-	first: T,
-	second: U,
+	first: number,
+	second: number,
 }
 ChainedGenericDefault<String, i32>: {
-	first: T,
-	second: U,
+	first: string,
+	second: number,
 }
 GenericDefaultSkipped: {
-	value: T,
+	value: string,
 }
 GenericDefaultSkippedNonType: {
 	value: number,

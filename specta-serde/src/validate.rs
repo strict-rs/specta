@@ -13,7 +13,8 @@ use specta::{
 };
 
 use crate::{
-    Error, Phase, PhaseRewrite, enum_variant_field_rename_rule,
+    Conversion, Error, Phase, PhaseRewrite, ProjectionIssue, ProjectionStep,
+    enum_variant_field_rename_rule,
     inflection::RenameRule,
     parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs},
     phase_field_key,
@@ -73,6 +74,16 @@ type ValidationSet<T> = HashSet<T, BuildHasherDefault<ValidationHasher>>;
 pub enum ApplyMode {
     Unified,
     Phases,
+    Single(Phase),
+}
+
+impl ApplyMode {
+    fn directions(self) -> FlattenDirections {
+        match self {
+            Self::Unified | Self::Phases => FlattenDirections::LIVE,
+            Self::Single(phase) => FlattenDirections::for_phase(phase),
+        }
+    }
 }
 
 pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
@@ -95,6 +106,33 @@ fn validate_declarations<'a>(
     // One path buffer serves every root: each walk truncates what it pushed.
     let mut path = ValidationPath::default();
     for ndt in declarations {
+        for parameter in ndt.generics.iter() {
+            let mut check = |ty: &DataType, step: fn(_) -> ProjectionStep| {
+                path.reset(ndt.name.as_ref());
+                inner(
+                    ty,
+                    types,
+                    &mut checked_references,
+                    &mut path,
+                    mode,
+                    true,
+                    None,
+                    mode.directions(),
+                )
+                .map_err(|err| {
+                    err.at(step(parameter.reference()))
+                        .in_declaration(types, ndt)
+                })?;
+                checked_references.finish_root();
+                Ok::<_, Error>(())
+            };
+            if let Some(bound) = parameter.bound.as_deref() {
+                check(bound, ProjectionStep::Bound)?;
+            }
+            if let Some(default) = &parameter.default {
+                check(default, ProjectionStep::Default)?;
+            }
+        }
         let Some(ty) = &ndt.ty else {
             continue;
         };
@@ -108,8 +146,9 @@ fn validate_declarations<'a>(
             mode,
             true,
             None,
-            FlattenDirections::LIVE,
-        )?;
+            mode.directions(),
+        )
+        .map_err(|err| err.in_declaration(types, ndt))?;
         checked_references.finish_root();
     }
 
@@ -127,7 +166,7 @@ fn validate_declarations<'a>(
             mode,
             true,
             None,
-            FlattenDirections::LIVE,
+            mode.directions(),
         )?;
         checked_references.finish_root();
     }
@@ -175,10 +214,9 @@ pub(crate) fn validate_datatype_in_validated_graph(
     )
 }
 
-pub(crate) fn validate_datatype_for_mode_shallow(
+pub(crate) fn validate_datatype_for_phase_shallow(
     dt: &DataType,
     types: &Types,
-    mode: ApplyMode,
     phase: Phase,
 ) -> Result<(), Error> {
     inner(
@@ -186,7 +224,7 @@ pub(crate) fn validate_datatype_for_mode_shallow(
         types,
         &mut ValidationVisits::default(),
         &mut ValidationPath::new("<top-level>"),
-        mode,
+        ApplyMode::Single(phase),
         false,
         None,
         FlattenDirections::for_phase(phase),
@@ -338,7 +376,11 @@ impl ValidationPath {
     }
 
     /// Appends `.name`.
-    fn with_field<R>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+    fn with_field<R>(
+        &mut self,
+        name: &str,
+        f: impl FnOnce(&mut Self) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         self.with_segment(
             |buf| {
                 buf.push('.');
@@ -346,10 +388,15 @@ impl ValidationPath {
             },
             f,
         )
+        .map_err(|err| err.at(ProjectionStep::Field(name.to_owned())))
     }
 
     /// Appends `::name`.
-    fn with_variant<R>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+    fn with_variant<R>(
+        &mut self,
+        name: &str,
+        f: impl FnOnce(&mut Self) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         self.with_segment(
             |buf| {
                 buf.push_str("::");
@@ -357,10 +404,15 @@ impl ValidationPath {
             },
             f,
         )
+        .map_err(|err| err.at(ProjectionStep::Variant(name.to_owned())))
     }
 
     /// Appends `[index]`.
-    fn with_index<R>(&mut self, index: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+    fn with_index<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut Self) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         self.with_segment(
             |buf| {
                 buf.push('[');
@@ -369,11 +421,18 @@ impl ValidationPath {
             },
             f,
         )
+        .map_err(|err| err.at(ProjectionStep::Index(index)))
     }
 
     /// Appends a literal suffix, e.g. `.<map_key>`.
-    fn with_suffix<R>(&mut self, suffix: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+    fn with_suffix<R>(
+        &mut self,
+        suffix: &str,
+        step: ProjectionStep,
+        f: impl FnOnce(&mut Self) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         self.with_segment(|buf| buf.push_str(suffix), f)
+            .map_err(|err| err.at(step))
     }
 
     /// Replaces the path with a fresh root, returning the replaced path so the
@@ -486,7 +545,7 @@ fn drain_pending(
                 if let Err(err) = walked {
                     checked_references
                         .pending
-                        .insert(start, Pending::Error(err));
+                        .insert(start, Pending::Error(err.in_reference(types, &reference)));
                 }
             }
         }
@@ -521,6 +580,37 @@ fn walk_datatype(
     env: Option<&GenericEnv<'_>>,
     root_directions: FlattenDirections,
 ) -> Result<(), Error> {
+    // A directional export must not validate a codec on an unreachable conversion or the other side of an explicit Phased type. Unified and dual exports retain their own validation rules.
+    if matches!(mode, ApplyMode::Single(_))
+        && !root_directions.serialize
+        && !root_directions.deserialize
+    {
+        return Ok(());
+    }
+    // Capture the first rejected node while unwinding. Each outer frame adds a path step without cloning its entire subtree or rebuilding a path from a diagnostic.
+    walk_node(
+        dt,
+        types,
+        checked_references,
+        path,
+        mode,
+        follow_named_references,
+        env,
+        root_directions,
+    )
+    .map_err(|err| err.with_subject(dt))
+}
+
+fn walk_node(
+    dt: &DataType,
+    types: &Types,
+    checked_references: &mut ValidationVisits,
+    path: &mut ValidationPath,
+    mode: ApplyMode,
+    follow_named_references: bool,
+    env: Option<&GenericEnv<'_>>,
+    root_directions: FlattenDirections,
+) -> Result<(), Error> {
     match dt {
         DataType::Nullable(ty) => walk_datatype(
             ty,
@@ -531,9 +621,10 @@ fn walk_datatype(
             follow_named_references,
             env,
             root_directions,
-        )?,
+        )
+        .map_err(|err| err.at(ProjectionStep::Nullable))?,
         DataType::Map(map) => {
-            path.with_suffix(".<map_key>", |path| {
+            path.with_suffix(".<map_key>", ProjectionStep::MapKey, |path| {
                 walk_datatype(
                     map.key_ty(),
                     types,
@@ -545,7 +636,7 @@ fn walk_datatype(
                     root_directions,
                 )
             })?;
-            path.with_suffix(".<map_value>", |path| {
+            path.with_suffix(".<map_value>", ProjectionStep::MapValue, |path| {
                 walk_datatype(
                     map.value_ty(),
                     types,
@@ -559,7 +650,7 @@ fn walk_datatype(
             })?;
         }
         DataType::List(list) => {
-            path.with_suffix(".<list_item>", |path| {
+            path.with_suffix(".<list_item>", ProjectionStep::ListItem, |path| {
                 walk_datatype(
                     &list.ty,
                     types,
@@ -591,28 +682,28 @@ fn walk_datatype(
                 if attrs.variant_identifier || attrs.field_identifier {
                     return Err(Error::invalid_phased_type_usage(
                         path.as_str(),
-                        "`#[serde(variant_identifier)]` and `#[serde(field_identifier)]` are only valid on enums",
+                        ProjectionIssue::IdentifierOnStruct,
                     ));
                 }
 
                 if attrs.untagged {
                     return Err(Error::invalid_phased_type_usage(
                         path.as_str(),
-                        "`#[serde(untagged)]` is only valid on enums",
+                        ProjectionIssue::UntaggedStruct,
                     ));
                 }
 
                 if attrs.content.is_some() {
                     return Err(Error::invalid_phased_type_usage(
                         path.as_str(),
-                        "`#[serde(content = ...)]` is only valid on enums",
+                        ProjectionIssue::ContentOnStruct,
                     ));
                 }
 
                 if attrs.tag.is_some() && !matches!(&strct.fields, Fields::Named(_)) {
                     return Err(Error::invalid_phased_type_usage(
                         path.as_str(),
-                        "`#[serde(tag = ...)]` on structs requires named fields",
+                        ProjectionIssue::TagRequiresNamedFields,
                     ));
                 }
             }
@@ -630,10 +721,9 @@ fn walk_datatype(
             {
                 return Err(Error::invalid_usage_of_skip(
                     path.as_str(),
-                    "serde ignores `skip` on a newtype struct's only field (the wire format \
-                     stays the bare inner value), so the export cannot represent it; remove \
-                     the attribute -- it has no effect on the serde wire format",
-                ));
+                    ProjectionIssue::SkippedNewtypePayload,
+                )
+                .at(ProjectionStep::Index(0)));
             }
 
             match &strct.fields {
@@ -753,7 +843,7 @@ fn walk_datatype(
             if container_attrs.as_ref().is_some_and(|attrs| attrs.default) {
                 return Err(Error::invalid_phased_type_usage(
                     path.as_str(),
-                    "`#[serde(default)]` is only valid on structs",
+                    ProjectionIssue::DefaultOnEnum,
                 ));
             }
             validate_identifier_enum(enm, path.as_str(), mode)?;
@@ -914,7 +1004,7 @@ fn walk_datatype(
         DataType::Intersection(types_) => {
             for (idx, ty) in types_.iter().enumerate() {
                 let suffix = format!(".<intersection_{idx}>");
-                path.with_suffix(&suffix, |path| {
+                path.with_suffix(&suffix, ProjectionStep::Intersection(idx), |path| {
                     walk_datatype(
                         ty,
                         types,
@@ -930,13 +1020,11 @@ fn walk_datatype(
         }
         DataType::Reference(reference) => match reference {
             Reference::Named(reference) => {
-                if let NamedReferenceType::Reference {
-                    generics: reference_generics,
-                    ..
-                } = &reference.inner
-                {
-                    for (_, dt) in reference_generics {
-                        path.with_suffix(".<generic>", |path| {
+                for (parameter, dt) in reference.generics() {
+                    path.with_suffix(
+                        ".<generic>",
+                        ProjectionStep::Generic(parameter.clone()),
+                        |path| {
                             walk_datatype(
                                 dt,
                                 types,
@@ -947,8 +1035,8 @@ fn walk_datatype(
                                 env,
                                 root_directions,
                             )
-                        })?;
-                    }
+                        },
+                    )?;
                 }
 
                 // The memo is keyed on the reference with its generic
@@ -1015,7 +1103,7 @@ fn walk_datatype(
                         if let Some(saved) = saved {
                             path.restore(saved);
                         }
-                        result?;
+                        result.map_err(|err| err.in_reference(types, reference))?;
                     }
                 }
             }
@@ -1024,36 +1112,44 @@ fn walk_datatype(
                     if mode == ApplyMode::Unified {
                         return Err(Error::invalid_phased_type_usage(
                             path.as_str(),
-                            "`specta_serde::Phased<Serialize, Deserialize>` requires `PhasesFormat`",
+                            ProjectionIssue::ExplicitPhases,
                         ));
                     }
 
                     // Each phased side is only ever rendered for its own
                     // phase, so flatten liveness narrows accordingly.
-                    path.with_suffix(".<phased_serialize>", |path| {
-                        walk_datatype(
-                            &phased.serialize,
-                            types,
-                            checked_references,
-                            path,
-                            mode,
-                            follow_named_references,
-                            env,
-                            root_directions.and(FlattenDirections::SERIALIZE_ONLY),
-                        )
-                    })?;
-                    path.with_suffix(".<phased_deserialize>", |path| {
-                        walk_datatype(
-                            &phased.deserialize,
-                            types,
-                            checked_references,
-                            path,
-                            mode,
-                            follow_named_references,
-                            env,
-                            root_directions.and(FlattenDirections::DESERIALIZE_ONLY),
-                        )
-                    })?;
+                    path.with_suffix(
+                        ".<phased_serialize>",
+                        ProjectionStep::Phase(Phase::Serialize),
+                        |path| {
+                            walk_datatype(
+                                &phased.serialize,
+                                types,
+                                checked_references,
+                                path,
+                                mode,
+                                follow_named_references,
+                                env,
+                                root_directions.and(FlattenDirections::SERIALIZE_ONLY),
+                            )
+                        },
+                    )?;
+                    path.with_suffix(
+                        ".<phased_deserialize>",
+                        ProjectionStep::Phase(Phase::Deserialize),
+                        |path| {
+                            walk_datatype(
+                                &phased.deserialize,
+                                types,
+                                checked_references,
+                                path,
+                                mode,
+                                follow_named_references,
+                                env,
+                                root_directions.and(FlattenDirections::DESERIALIZE_ONLY),
+                            )
+                        },
+                    )?;
                 }
             }
         },
@@ -1075,14 +1171,14 @@ fn validate_identifier_enum(enm: &Enum, path: &str, mode: ApplyMode) -> Result<(
     if attrs.variant_identifier && attrs.field_identifier {
         return Err(Error::invalid_phased_type_usage(
             path,
-            "`variant_identifier` and `field_identifier` cannot be used together",
+            ProjectionIssue::ConflictingIdentifiers,
         ));
     }
 
     if mode == ApplyMode::Unified {
         return Err(Error::invalid_phased_type_usage(
             path,
-            "identifier enums require `PhasesFormat` because they widen deserialize-only input shape",
+            ProjectionIssue::IdentifierNeedsPhases,
         ));
     }
 
@@ -1094,10 +1190,9 @@ fn validate_identifier_enum(enm: &Enum, path: &str, mode: ApplyMode) -> Result<(
     {
         return Err(Error::invalid_phased_type_usage(
             path,
-            format!(
-                "`variant_identifier` requires all unit variants, but variant `{name}` is not unit"
-            ),
-        ));
+            ProjectionIssue::NonUnitVariantIdentifier(name.to_string()),
+        )
+        .at(ProjectionStep::Variant(name.to_string())));
     }
 
     if attrs.field_identifier {
@@ -1110,10 +1205,9 @@ fn validate_identifier_enum(enm: &Enum, path: &str, mode: ApplyMode) -> Result<(
                 _ => {
                     return Err(Error::invalid_phased_type_usage(
                         path,
-                        format!(
-                            "`field_identifier` requires unit variants and an optional final newtype fallback; invalid variant `{name}`"
-                        ),
-                    ));
+                        ProjectionIssue::InvalidFieldIdentifier(name.to_string()),
+                    )
+                    .at(ProjectionStep::Variant(name.to_string())));
                 }
             }
         }
@@ -1138,7 +1232,7 @@ fn validate_container_attributes(
     if container_attrs.from.is_some() && container_attrs.try_from.is_some() {
         return Err(Error::invalid_conversion_usage(
             path.as_str(),
-            "`from` and `try_from` cannot be used together",
+            container_attrs,
         ));
     }
 
@@ -1146,25 +1240,28 @@ fn validate_container_attributes(
     // only ever serializes, `from`/`try_from` only ever deserialize - see
     // `select_conversion_target`), so flatten liveness narrows per target,
     // composed with the caller's root liveness.
-    for (suffix, target, target_directions) in [
+    for (suffix, conversion, target, target_directions) in [
         (
             ".<serde_into>",
+            Conversion::Into,
             container_attrs.resolved_into.as_ref(),
             FlattenDirections::SERIALIZE_ONLY,
         ),
         (
             ".<serde_from>",
+            Conversion::From,
             container_attrs.resolved_from.as_ref(),
             FlattenDirections::DESERIALIZE_ONLY,
         ),
         (
             ".<serde_try_from>",
+            Conversion::TryFrom,
             container_attrs.resolved_try_from.as_ref(),
             FlattenDirections::DESERIALIZE_ONLY,
         ),
     ] {
         if let Some(target) = target {
-            path.with_suffix(suffix, |path| {
+            path.with_suffix(suffix, ProjectionStep::Conversion(conversion), |path| {
                 walk_datatype(
                     target,
                     types,
@@ -1180,6 +1277,7 @@ fn validate_container_attributes(
     }
 
     if mode == ApplyMode::Unified {
+        crate::conversion_for_phase(container_attrs, PhaseRewrite::Unified)?;
         // The effective container name per direction defaults to the type's
         // own name (`path` is the type name here: the traversal resets it at
         // every named reference), so a one-sided rename equal to that name is
@@ -1218,17 +1316,12 @@ fn validate_variant_attributes(
 
     let has_type_override = has_type_override(&variant.attributes);
 
-    let (has_serialize_with, has_deserialize_with, has_with) =
-        SerdeVariantAttrs::codec_flags(&variant.attributes);
-    if has_serialize_with {
-        ensure_codec_override(has_type_override, path, "serialize_with")?;
-    }
-    if has_deserialize_with {
-        ensure_codec_override(has_type_override, path, "deserialize_with")?;
-    }
-    if has_with {
-        ensure_codec_override(has_type_override, path, "with")?;
-    }
+    validate_codecs(
+        SerdeVariantAttrs::codec_flags(&variant.attributes),
+        has_type_override,
+        path,
+        mode,
+    )?;
 
     // Variant renames and rename_all rules are validated by comparing the
     // *effective* per-direction names/keys in `validate_variant_key` and
@@ -1367,7 +1460,8 @@ fn validate_named_field_keys(
                 format!("{path}.{name}"),
                 Some(serialize_key.into_owned()),
                 Some(deserialize_key.into_owned()),
-            ));
+            )
+            .at(ProjectionStep::Field(name.to_string())));
         }
 
         parsed.push((name.as_ref(), serde_attrs));
@@ -1403,10 +1497,12 @@ fn validate_named_field_keys(
             {
                 return Err(Error::invalid_phased_type_usage(
                     format!("{path}.{name}"),
-                    format!(
-                        "field alias `{alias}` collides with a key already accepted by `{owner}`; unified alias lowering cannot represent serde's key precedence safely"
-                    ),
-                ));
+                    ProjectionIssue::FieldAliasCollision {
+                        alias: alias.clone(),
+                        owner: (*owner).to_owned(),
+                    },
+                )
+                .at(ProjectionStep::Field((*name).to_owned())));
             }
             occupied_deserialize_keys.insert(Cow::Borrowed(alias), name);
         }
@@ -1529,10 +1625,12 @@ fn validate_variant_aliases(
             {
                 return Err(Error::invalid_phased_type_usage(
                     format!("{path}::{name}"),
-                    format!(
-                        "variant alias `{alias}` collides with a name already accepted by `{owner}`; unified alias lowering cannot represent serde's name precedence safely"
-                    ),
-                ));
+                    ProjectionIssue::VariantAliasCollision {
+                        alias,
+                        owner: (*owner).to_owned(),
+                    },
+                )
+                .at(ProjectionStep::Variant(name.to_string())));
             }
             occupied_deserialize_names.insert(alias, name.as_ref());
         }
@@ -1615,17 +1713,29 @@ fn validate_field_attributes(field: &Field, path: &str, mode: ApplyMode) -> Resu
 
     let has_type_override = has_type_override(&field.attributes);
 
-    let (has_serialize_with, has_deserialize_with, has_with) =
-        SerdeFieldAttrs::codec_flags(&field.attributes);
+    validate_codecs(
+        SerdeFieldAttrs::codec_flags(&field.attributes),
+        has_type_override,
+        path,
+        mode,
+    )
+}
 
-    if has_serialize_with {
-        ensure_codec_override(has_type_override, path, "serialize_with")?;
+fn validate_codecs(
+    (has_serialize_with, has_deserialize_with, has_with): (bool, bool, bool),
+    has_type_override: bool,
+    path: &str,
+    mode: ApplyMode,
+) -> Result<(), Error> {
+    let directions = mode.directions();
+    if directions.serialize && has_serialize_with {
+        ensure_codec_override(has_type_override, path, ProjectionIssue::SerializeWith)?;
     }
-    if has_deserialize_with {
-        ensure_codec_override(has_type_override, path, "deserialize_with")?;
+    if directions.deserialize && has_deserialize_with {
+        ensure_codec_override(has_type_override, path, ProjectionIssue::DeserializeWith)?;
     }
     if has_with {
-        ensure_codec_override(has_type_override, path, "with")?;
+        ensure_codec_override(has_type_override, path, ProjectionIssue::With)?;
     }
 
     Ok(())
@@ -1644,8 +1754,12 @@ fn validate_unnamed_conditional_omission(
         if let Some(omitted_idx) = conditional_omission {
             return Err(Error::invalid_phased_type_usage(
                 format!("{path}[{omitted_idx}]"),
-                "`skip_serializing_if` on an unnamed field is only representable on the final live field because omitting an earlier element shifts every following value",
-            ));
+                ProjectionIssue::NonTrailingOmission {
+                    omitted: omitted_idx,
+                    following: idx,
+                },
+            )
+            .at(ProjectionStep::Index(omitted_idx)));
         }
 
         let has_skip_serializing_if = SerdeFieldAttrs::has_skip_serializing_if(&field.attributes);
@@ -1702,7 +1816,7 @@ fn validate_flatten_field(
 
     let live = match mode {
         ApplyMode::Unified => directions.serialize && directions.deserialize,
-        ApplyMode::Phases => directions.serialize || directions.deserialize,
+        ApplyMode::Phases | ApplyMode::Single(_) => directions.serialize || directions.deserialize,
     };
     if !live {
         return Ok(());
@@ -2127,7 +2241,7 @@ fn validate_flatten_target(
                     // live field - verified against serde_json 1.x.
                     _ => Err(Error::invalid_flatten_target(
                         path.to_string(),
-                        "tuple structs serialize as a sequence; serde can only flatten structs and maps",
+                        ProjectionIssue::FlattenedTupleStruct,
                     )),
                 },
             }
@@ -2227,12 +2341,9 @@ fn validate_flatten_target(
                 None => Ok(()),
             }
         }
-        DataType::List(_) | DataType::Tuple(_) | DataType::Primitive(_) => {
-            Err(Error::invalid_flatten_target(
-                path.to_string(),
-                "serde can only flatten structs and maps, but this field's type serializes as a sequence, tuple, or scalar value",
-            ))
-        }
+        DataType::List(_) | DataType::Tuple(_) | DataType::Primitive(_) => Err(
+            Error::invalid_flatten_target(path.to_string(), ProjectionIssue::FlattenedNonObject),
+        ),
     }
 }
 
@@ -2305,7 +2416,7 @@ fn conversion_wire_targets(
 fn ensure_codec_override(
     has_type_override: bool,
     path: &str,
-    attr: &'static str,
+    attr: ProjectionIssue,
 ) -> Result<(), Error> {
     if has_type_override {
         return Ok(());
@@ -2341,7 +2452,7 @@ fn validate_enum(
     if valid_variants == 0 && !&enm.variants.is_empty() {
         return Err(Error::invalid_usage_of_skip(
             path,
-            "all variants are skipped, resulting in an invalid non-empty enum",
+            ProjectionIssue::AllVariantsSkipped,
         ));
     }
 
@@ -2418,10 +2529,10 @@ fn validate_adjacent_collapsed_newtype_variants(
 
         return Err(Error::invalid_phased_type_usage(
             format!("{path}.{name}"),
-            "`#[serde(skip)]` on an adjacently tagged newtype variant's non-`Option` field \
-             requires `PhasesFormat` because serde's serializer omits the `content` key while \
-             its deserializer requires `content: null`",
-        ));
+            ProjectionIssue::SkippedAdjacentPayload,
+        )
+        .at(ProjectionStep::Index(0))
+        .at(ProjectionStep::Variant(name.to_string())));
     }
 
     Ok(())
@@ -2441,10 +2552,9 @@ fn validate_untagged_variants(enm: &Enum, path: &str) -> Result<(), Error> {
         if seen_untagged && !variant.skip {
             return Err(Error::invalid_phased_type_usage(
                 path,
-                format!(
-                    "`#[serde(untagged)]` variants must be ordered last, but variant `{name}` appears after an untagged variant"
-                ),
-            ));
+                ProjectionIssue::TaggedAfterUntagged(name.to_string()),
+            )
+            .at(ProjectionStep::Variant(name.to_string())));
         }
     }
 
@@ -2475,14 +2585,19 @@ fn validate_other_variant(
     ) {
         return Err(Error::invalid_phased_type_usage(
             path,
-            "`#[serde(other)]` requires a tagged enum representation",
+            ProjectionIssue::OtherWithoutTag,
         ));
     }
 
     if other_variants.len() > 1 {
         return Err(Error::invalid_phased_type_usage(
             path,
-            "`#[serde(other)]` can only be used on a single enum variant",
+            ProjectionIssue::MultipleOtherVariants(
+                other_variants
+                    .iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect(),
+            ),
         ));
     }
 
@@ -2490,18 +2605,19 @@ fn validate_other_variant(
     if !matches!(&variant.fields, Fields::Unit) {
         return Err(Error::invalid_phased_type_usage(
             path,
-            format!("`#[serde(other)]` variant `{name}` must be a unit variant"),
-        ));
+            ProjectionIssue::NonUnitOther(name.to_string()),
+        )
+        .at(ProjectionStep::Variant(name.to_string())));
     }
 
     if mode == ApplyMode::Unified
         && declared_deserializes
         && !externally_tagged_unit_enum(enm, repr)?
     {
-        return Err(Error::invalid_phased_type_usage(
-            path,
-            "`#[serde(other)]` requires `PhasesFormat` because a shared tag type cannot exclude known variants soundly",
-        ));
+        return Err(
+            Error::invalid_phased_type_usage(path, ProjectionIssue::OtherNeedsPhases)
+                .at(ProjectionStep::Variant(name.to_string())),
+        );
     }
 
     Ok(())
@@ -2583,7 +2699,7 @@ fn validate_internally_tag_variant(
                     return Err(Error::invalid_internally_tagged_enum(
                         path,
                         variant_name,
-                        "a payload hidden only from Specta cannot be merged with an internal tag",
+                        ProjectionIssue::HiddenInternalPayload,
                     ));
                 }
             }
@@ -2602,7 +2718,7 @@ fn validate_internally_tag_variant(
                 return Err(Error::invalid_internally_tagged_enum(
                     path,
                     variant_name,
-                    "tuple variant must have at most one non-skipped field",
+                    ProjectionIssue::MultipleInternalFields,
                 ));
             }
 
@@ -2683,7 +2799,7 @@ fn validate_internally_tag_enum_datatype(
                             return Err(Error::invalid_internally_tagged_enum(
                                 path,
                                 variant_name,
-                                "a payload hidden only from Specta cannot be merged with an internal tag",
+                                ProjectionIssue::HiddenInternalPayload,
                             ));
                         };
                         live_fields.push((ty, field_directions));
@@ -2699,7 +2815,7 @@ fn validate_internally_tag_enum_datatype(
                             return Err(Error::invalid_internally_tagged_enum(
                                 path,
                                 variant_name,
-                                "a payload hidden only from Specta cannot be merged with an internal tag",
+                                ProjectionIssue::HiddenInternalPayload,
                             ));
                         };
                         live_fields.push((ty, field_directions));
@@ -2722,7 +2838,7 @@ fn validate_internally_tag_enum_datatype(
                 _ => Err(Error::invalid_internally_tagged_enum(
                     path,
                     variant_name,
-                    "payload cannot be merged with an internal tag",
+                    ProjectionIssue::InvalidInternalPayload,
                 )),
             }
         }
@@ -2737,7 +2853,7 @@ fn validate_internally_tag_enum_datatype(
                         return Err(Error::invalid_internally_tagged_enum(
                             path,
                             variant_name,
-                            "a payload hidden only from Specta cannot be merged with an internal tag",
+                            ProjectionIssue::HiddenInternalPayload,
                         ));
                     }
                 }
@@ -2761,14 +2877,14 @@ fn validate_internally_tag_enum_datatype(
                     None => Err(Error::invalid_internally_tagged_enum(
                         path,
                         variant_name,
-                        "a payload hidden only from Specta cannot be merged with an internal tag",
+                        ProjectionIssue::HiddenInternalPayload,
                     )),
                 }
             }
             Fields::Unnamed(_) => Err(Error::invalid_internally_tagged_enum(
                 path,
                 variant_name,
-                "payload cannot be merged with an internal tag",
+                ProjectionIssue::InvalidInternalPayload,
             )),
         },
         DataType::Reference(Reference::Named(reference)) => {
@@ -2847,7 +2963,7 @@ fn validate_internally_tag_enum_datatype(
                         return Err(Error::invalid_internally_tagged_enum(
                             path,
                             variant_name,
-                            "a concrete generic payload requires context-sensitive enum encoding; use a non-generic wrapper variant",
+                            ProjectionIssue::ContextDependentTag,
                         ));
                     }
 
@@ -2873,7 +2989,7 @@ fn validate_internally_tag_enum_datatype(
         | DataType::Nullable(_) => Err(Error::invalid_internally_tagged_enum(
             path,
             variant_name,
-            "payload cannot be merged with an internal tag",
+            ProjectionIssue::InvalidInternalPayload,
         )),
     }
 }

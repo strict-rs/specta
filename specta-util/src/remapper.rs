@@ -153,7 +153,7 @@ impl Remapper {
 
     /// Applies the remap operation to every datatype in a [`Types`] collection, returning the remapped collection.
     ///
-    /// Rules apply to the registered roots, named definitions, and default arguments of generic parameters. References obtained before the call still resolve to the same declarations in the returned registry.
+    /// Rules apply to the registered roots, named definitions, generic bounds, and default arguments. References obtained before the call still resolve to the same declarations in the returned registry.
     ///
     /// ```rust
     /// use specta::{Types, datatype::NamedDataType};
@@ -172,12 +172,19 @@ impl Remapper {
     pub fn remap_types(&self, types: Types) -> Types {
         let mut types = types.map_roots(|dt| self.remap_dt(dt));
         types.for_each_named_mut(|ndt| {
-            // Derives can share a static parameter list. Calling `to_mut` would copy it even when there is no default to rewrite.
-            if ndt.generics.iter().any(|generic| generic.default.is_some()) {
-                for generic in ndt.generics.to_mut() {
-                    if let Some(default) = &mut generic.default {
-                        self.remap_in_place(default);
-                    }
+            // Derives can share a static parameter list. Calling `to_mut` would copy it even when there is no bound or default to rewrite.
+            if ndt
+                .generics
+                .iter()
+                .any(|generic| generic.datatypes().next().is_some())
+            {
+                for ty in ndt
+                    .generics
+                    .to_mut()
+                    .iter_mut()
+                    .flat_map(|generic| generic.datatypes_mut())
+                {
+                    self.remap_in_place(ty);
                 }
             }
             if let Some(dt) = &mut ndt.ty {
@@ -259,13 +266,11 @@ impl Remapper {
             return;
         };
 
-        match &mut reference.inner {
-            NamedReferenceType::Recursive(_) => {}
-            NamedReferenceType::Inline { dt, .. } => self.remap_internal(dt, active_rules),
-            NamedReferenceType::Reference { generics, .. } => {
-                for (_, dt) in generics {
-                    self.remap_internal(dt, active_rules);
-                }
+        if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
+            self.remap_internal(dt, active_rules);
+        } else {
+            for dt in reference.arguments_mut() {
+                self.remap_internal(dt, active_rules);
             }
         }
     }

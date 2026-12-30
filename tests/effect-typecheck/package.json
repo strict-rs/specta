@@ -2,12 +2,12 @@
   "private": true,
   "scripts": {
     "generate": "cargo run -p specta-tests --example effect_typecheck",
-    "typecheck": "bun run generate && bun check",
+    "typecheck": "bun run generate && bun check && tsc --project tsconfig.json",
     "test": "bun run typecheck && bun test"
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
-    "effect": "4.2.2",
+    "effect": "4.2.3",
     "typescript": "7.1.2"
   }
 }

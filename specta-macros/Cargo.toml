@@ -2,7 +2,7 @@
 name = "specta-macros"
 publish = ["cargo-strict"]
 description = "Macros for specta. Don't use directly!"
-version = "2.0.0-rc.29"
+version = "2.0.0-rc.30"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
 edition.workspace = true
 rust-version.workspace = true

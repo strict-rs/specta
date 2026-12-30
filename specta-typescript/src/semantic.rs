@@ -43,8 +43,8 @@ use std::{borrow::Cow, collections::BTreeSet, fmt, sync::Arc};
 use specta::{
     Type, Types,
     datatype::{
-        DataType, Enum, Field, Fields, NamedDataType, NamedReferenceType, Primitive, Reference,
-        Variant,
+        DataType, Enum, Field, Fields, Literal, NamedDataType, NamedReferenceType, Primitive,
+        Reference, Refinement, Variant,
     },
 };
 
@@ -160,6 +160,10 @@ impl fmt::Debug for DataTypeFn {
 /// A rule for a specific named data type.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers select rules by name and module path. The configuration owns the paired transforms."
+)]
 pub struct Rule {
     /// Matched against [`NamedDataType::name`](specta::datatype::NamedDataType::name) to determine if rule should apply
     pub name: Cow<'static, str>,
@@ -370,7 +374,7 @@ impl Configuration {
                 };
 
                 ndt.generics.to_mut().iter_mut().for_each(|generic| {
-                    if let Some(dt) = &mut generic.default {
+                    for dt in generic.datatypes_mut() {
                         apply_builtin_remaps(
                             dt,
                             remap_bigint,
@@ -396,6 +400,14 @@ impl Configuration {
             let source = types.into_owned();
             let lookup = source.clone();
             types = Cow::Owned(source.map(|mut ndt| {
+                for ty in ndt
+                    .generics
+                    .to_mut()
+                    .iter_mut()
+                    .flat_map(|parameter| parameter.datatypes_mut())
+                {
+                    self.apply_rules_to_dt(&lookup, ty);
+                }
                 if let Some(dt) = &mut ndt.ty {
                     self.apply_rules_to_dt(&lookup, dt);
                 }
@@ -448,10 +460,15 @@ impl Configuration {
                     self.apply_rules_to_dt(types, dt);
                 }
             }
-            DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-                NamedReferenceType::Recursive(_) | NamedReferenceType::Reference { .. } => {}
-                NamedReferenceType::Inline { dt, .. } => self.apply_rules_to_dt(types, dt),
-            },
+            DataType::Reference(Reference::Named(reference)) => {
+                if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
+                    self.apply_rules_to_dt(types, dt);
+                } else {
+                    for argument in reference.arguments_mut() {
+                        self.apply_rules_to_dt(types, argument);
+                    }
+                }
+            }
             DataType::Reference(Reference::Opaque(_)) => {}
         }
     }
@@ -1057,7 +1074,7 @@ impl Configuration {
 
         let mut error = Error::unsupported_semantic_transform(reason);
         if let Some(ndt) = walk.stack.last() {
-            error = error.with_named_datatype(ndt);
+            error = error.with_named_datatype(walk.types, ndt);
         }
         walk.error = Some(error);
     }
@@ -1266,15 +1283,11 @@ fn apply_builtin_remaps(
                 return;
             };
 
-            match &mut reference.inner {
-                NamedReferenceType::Recursive(_) => {}
-                NamedReferenceType::Inline { dt, .. } => {
+            if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
+                apply_builtin_remaps(dt, remap_bigint, lossless_bigint, lossless_floats);
+            } else {
+                for dt in reference.arguments_mut() {
                     apply_builtin_remaps(dt, remap_bigint, lossless_bigint, lossless_floats);
-                }
-                NamedReferenceType::Reference { generics, .. } => {
-                    for (_, dt) in generics {
-                        apply_builtin_remaps(dt, remap_bigint, lossless_bigint, lossless_floats);
-                    }
                 }
             }
         }
@@ -1453,17 +1466,12 @@ fn enum_branch_guards(
         .or_else(|| untagged_branch_guards(types, active, needs, js_ident))
 }
 
-/// Guards for a tagged enum: a field present in every variant with distinct
-/// string-literal values (`#[serde(tag = ...)]`, optionally with `content`).
+/// A field present in every variant with distinct literal values. This covers Serde tags, with or without `content`, and explicitly declared protocol discriminants.
 fn tag_branch_guards(
     active: &[&(Cow<'static, str>, Variant)],
     js_ident: &str,
 ) -> Option<Vec<BranchGuard>> {
-    let candidates = active
-        .iter()
-        .map(|(_, variant)| variant_tag_candidates(variant))
-        .collect::<Vec<_>>();
-    let (key, literals) = common_tag_key(&candidates)?;
+    let (key, literals) = discriminator(active.iter().map(|(_, variant)| variant))?;
 
     Some(
         literals
@@ -1472,7 +1480,7 @@ fn tag_branch_guards(
                 BranchGuard::Match(format!(
                     "{js_ident}!=null&&{}==={}",
                     js_property_access(js_ident, &key),
-                    js_string_literal(literal),
+                    crate::primitives::literal(literal),
                 ))
             })
             .collect(),
@@ -1684,17 +1692,27 @@ fn string_literal_of(ty: &DataType) -> Option<String> {
     Some(name.to_string())
 }
 
-/// Every `(key, literal)` discriminator candidate directly on a variant's wire
-/// shape.
-fn variant_tag_candidates(variant: &Variant) -> Vec<(String, String)> {
+/// Find a required field whose value selects exactly one of the supplied variants.
+///
+/// Supply the live variants **after** wire projection. The returned literals follow their order. A missing key, an optional key, or a repeated literal cannot distinguish all branches. In that case an ordered decoder must preserve the original branch order.
+pub fn discriminator<'a>(
+    variants: impl Iterator<Item = &'a Variant>,
+) -> Option<(String, Vec<Literal>)> {
+    let candidates = variants.map(variant_tag_candidates).collect::<Vec<_>>();
+    common_tag_key(&candidates)
+}
+
+/// Every `(key, literal)` discriminator candidate directly on a variant's wire shape.
+fn variant_tag_candidates(variant: &Variant) -> Vec<(String, Literal)> {
     let mut candidates = Vec::new();
     match &variant.fields {
         Fields::Named(named) => collect_tag_candidates(&named.fields, &mut candidates),
         Fields::Unnamed(unnamed) => {
-            for field in &unnamed.fields {
-                if let Some(ty) = &field.ty {
-                    collect_datatype_tag_candidates(ty, &mut candidates);
-                }
+            // A tuple puts its fields behind numeric indices. Only a newtype exposes a payload's tag on the surrounding object.
+            if let [field] = unnamed.fields.as_slice()
+                && let Some(ty) = &field.ty
+            {
+                collect_datatype_tag_candidates(ty, &mut candidates);
             }
         }
         Fields::Unit => {}
@@ -1704,22 +1722,36 @@ fn variant_tag_candidates(variant: &Variant) -> Vec<(String, String)> {
 
 fn collect_tag_candidates(
     fields: &[(Cow<'static, str>, Field)],
-    candidates: &mut Vec<(String, String)>,
+    candidates: &mut Vec<(String, Literal)>,
 ) {
     for (name, field) in fields {
         if field.optional {
             continue;
         }
         let Some(ty) = &field.ty else { continue };
-        if let Some(literal) = string_literal_of(ty) {
+        if let Some(literal) = discriminator_literal(ty) {
             candidates.push((name.to_string(), literal));
         }
     }
 }
 
+fn discriminator_literal(ty: &DataType) -> Option<Literal> {
+    match ty {
+        DataType::Struct(st) => match st.refinement().ok()?? {
+            (Refinement::Literal(value), _) => Some(value.clone()),
+            _ => None,
+        },
+        DataType::Reference(Reference::Named(named)) => match &named.inner {
+            NamedReferenceType::Inline { dt, .. } => discriminator_literal(dt),
+            _ => None,
+        },
+        _ => string_literal_of(ty).map(|value| Literal::String(value.into())),
+    }
+}
+
 /// Descend the intersection/struct wrappers an internally tagged tuple variant
 /// is rewritten into so its tag field is visible.
-fn collect_datatype_tag_candidates(ty: &DataType, candidates: &mut Vec<(String, String)>) {
+fn collect_datatype_tag_candidates(ty: &DataType, candidates: &mut Vec<(String, Literal)>) {
     match ty {
         DataType::Intersection(parts) => {
             for part in parts {
@@ -1737,7 +1769,7 @@ fn collect_datatype_tag_candidates(ty: &DataType, candidates: &mut Vec<(String, 
 
 /// The key shared by every variant with distinct literal values, if any, plus
 /// the literal for each variant in order.
-fn common_tag_key(candidates: &[Vec<(String, String)>]) -> Option<(String, Vec<String>)> {
+fn common_tag_key(candidates: &[Vec<(String, Literal)>]) -> Option<(String, Vec<Literal>)> {
     let first = candidates.first()?;
 
     'keys: for (key, _) in first {

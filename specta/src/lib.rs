@@ -21,7 +21,7 @@ mod r#type;
 mod types;
 
 #[doc(inline)]
-pub use format::{Format, FormatError};
+pub use format::{Format, FormatContext, FormatError, FormatRoot, FormatStep};
 #[doc(inline)]
 pub use r#type::Type;
 #[doc(inline)]

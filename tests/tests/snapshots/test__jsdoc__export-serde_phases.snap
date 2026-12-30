@@ -573,10 +573,9 @@ OptionalOnNamedField: /**
 	*/
 
 OptionalOnTransparentNamedField: /**
-	* @typedef {{
-	*		b: string | null,
-	*	}} OptionalOnTransparentNamedField
-	* @property {string | null} b
+	* @typedef {OptionalOnTransparentNamedField_Serialize | OptionalOnTransparentNamedField_Deserialize} OptionalOnTransparentNamedField
+	* @property {OptionalOnTransparentNamedField_Serialize} Serialize
+	* @property {OptionalOnTransparentNamedField_Deserialize} Deserialize
 	*/
 
 OptionalInEnum: /**
@@ -1301,14 +1300,9 @@ GenericAutoBound2<()>: /**
 	*/
 
 Container1: /**
-	* @typedef {{
-	*		foo: Generic1<number>,
-	*		bar: Generic1<number>[],
-	*		baz: { [key in string]: Generic1<string> },
-	*	}} Container1
-	* @property {Generic1<number>} foo
-	* @property {Generic1<number>[]} bar
-	* @property {{ [key in string]: Generic1<string> }} baz
+	* @typedef {Container1_Serialize | Container1_Deserialize} Container1
+	* @property {Container1_Serialize} Serialize
+	* @property {Container1_Deserialize} Deserialize
 	*/
 
 Generic2<(), String, i32>: /**

@@ -461,6 +461,7 @@ fn main() {
                 .register::<UntaggedMatchingField>()
                 .register::<UsesKeywordModule>(),
         );
+    specta_tests::register_wire_constraints(&mut types);
     let v_type = {
         let mut ndt = NamedDataType::new("PreludeCollision");
         ndt.module_path = "v".into();

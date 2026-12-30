@@ -467,13 +467,27 @@ impl_ndt!(bigdecimal::BigDecimal as str = inline);
 #[cfg_attr(docsrs, doc(cfg(feature = "rust_decimal1")))]
 impl_ndt!(rust_decimal::Decimal as str = inline);
 
+// The registry should report the same Rust module path for either dependency alias.
+#[cfg(any(feature = "ipnetwork021", feature = "ipnetwork022"))]
+macro_rules! network_types {
+    ($library:ident) => {
+        const _: () = {
+            use $library as ipnetwork;
+            impl_ndt!(
+                ipnetwork::IpNetwork as str = inline;
+                ipnetwork::Ipv4Network as str = inline;
+                ipnetwork::Ipv6Network as str = inline;
+            );
+        };
+    };
+}
+
 #[cfg(feature = "ipnetwork021")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ipnetwork021")))]
-impl_ndt!(
-    ipnetwork::IpNetwork as str = inline;
-    ipnetwork::Ipv4Network as str = inline;
-    ipnetwork::Ipv6Network as str = inline;
-);
+network_types!(ipnetwork021);
+#[cfg(feature = "ipnetwork022")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ipnetwork022")))]
+network_types!(ipnetwork);
 
 #[cfg(feature = "mac_address1")]
 #[cfg_attr(docsrs, doc(cfg(feature = "mac_address1")))]

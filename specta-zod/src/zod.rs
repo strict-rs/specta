@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     fmt::{self, Write as _},
     ops::Deref,
     path::{Path, PathBuf},
@@ -9,12 +9,12 @@ use std::{
 
 use specta::{
     Format, Types,
-    datatype::{DataType, Fields, NamedDataType, Reference},
+    datatype::{DataType, Fields, NamedDataType, NamedReference, Reference},
 };
 
 use crate::{
-    Error, ObjectDeclaration, SchemaNames, primitives, references,
-    reserved_names::RESERVED_TYPE_NAMES,
+    Error, ExportSource, NameCollision, ObjectDeclaration, SchemaNames, inputs::InputTypes,
+    primitives, references, reserved_names::RESERVED_TYPE_NAMES,
 };
 
 /// Allows configuring the format of generated output.
@@ -51,7 +51,7 @@ impl fmt::Debug for RuntimeFn {
 
 /// How schemas establish their TypeScript output types.
 ///
-/// Both modes annotate a concrete `UserSchema` with `z.ZodType<User>`. They differ in when the schema expression runs and whether the exporter can generate a factory.
+/// By default both modes annotate a concrete `UserSchema` with `z.ZodType<User>`. They differ in when the schema expression runs and whether the exporter can generate a factory. [`Zod::checked_factories`] adds input and output annotations to factories in either mode. The table shows the behavior with that option off.
 ///
 /// | Declaration | [`Inferred`](Self::Inferred) | [`Explicit`](Self::Explicit) |
 /// | --- | --- | --- |
@@ -73,6 +73,10 @@ pub enum TypeAnnotations {
 /// Use [`Self::schema_names`] to name runtime bindings and [`Self::object_declaration`] to choose how TypeScript declares objects. These settings are independent.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Zod header, layout, and declaration options directly. The exporter owns raw source and framework callbacks."
+)]
 pub struct Zod {
     /// Custom header prepended to exported files.
     pub header: Cow<'static, str>,
@@ -85,6 +89,8 @@ pub struct Zod {
     pub schema_names: SchemaNames,
     /// Output type requirements for schema declarations and references.
     pub type_annotations: TypeAnnotations,
+    /// Check the output of generic schema factories independently of the initialization policy.
+    pub checked_factories: bool,
     /// How to declare TypeScript objects. Defaults to [`ObjectDeclaration::TypeAlias`].
     pub object_declaration: ObjectDeclaration,
 }
@@ -108,6 +114,7 @@ impl Zod {
             layout: Default::default(),
             schema_names: Default::default(),
             type_annotations: TypeAnnotations::default(),
+            checked_factories: false,
             object_declaration: Default::default(),
         }
     }
@@ -184,7 +191,7 @@ impl Zod {
 
     /// Select how the generated schemas declare their output types.
     ///
-    /// [`TypeAnnotations::Inferred`] supports generic factories. Registering `Page<u8>` still registers the declaration `Page<T>` and supplies `u8` at the point of use. [`TypeAnnotations::Explicit`] requires a concrete declaration for every schema, so the same registry fails in that mode.
+    /// [`TypeAnnotations::Inferred`] supports generic factories. Registering `Page<u8>` still registers the declaration `Page<T>` and supplies `u8` at the point of use. [`TypeAnnotations::Explicit`] requires a concrete declaration for every schema by default, so the same registry fails in that mode unless you enable [`Self::checked_factories`].
     ///
     /// ```rust
     /// use specta::{Type, Types};
@@ -211,12 +218,61 @@ impl Zod {
         self
     }
 
+    /// Check generic factories against their TypeScript declarations.
+    ///
+    /// Enable this with [`TypeAnnotations::Explicit`] to defer concrete initializers in a graph that also contains generic types. Each parameter accepts its own validator. A validator can transform its input, so the factory uses its output type in the declaration. A required field stays required even when its validator accepts `undefined`. Optional fields retain their own omission rules.
+    ///
+    /// A factory uses `z.input<T>` for the value it receives and `z.output<T>` for the value it returns. For example, passing a string length transform to `PageSchema` gives a page of strings as input and a page of numbers as output. A brand or an output bound may require a separate input declaration such as `Record_Input`. Its name participates in the same collision checks as other declarations.
+    ///
+    /// A map uses two arguments for its key parameter. For example, pass `z.boolean()` for the value and `z.enum(["true", "false"])` for the JSON property name. A key validator that returns arbitrary strings would allow keys outside that boolean domain. Its input and output must each match the corresponding serialized type.
+    ///
+    /// Use [`specta::datatype::GenericDefinition::with_bound`] for an explicit structural requirement on the output. The exporter rejects unbound parameters, malformed argument lists, raw [`crate::define`] expressions, and predicates a structural bound cannot establish. Compile the emitted TypeScript to check the generated implementation and each call against the declared input, output, and structural bounds. Run the validators as well. TypeScript alone cannot prove a runtime range or the behavior of a caller's transform.
+    ///
+    /// ```rust
+    /// use specta::{Type, Types};
+    /// use specta_zod::{TypeAnnotations, Zod};
+    ///
+    /// #[derive(Type)]
+    /// struct Page<T> { entries: Vec<T> }
+    /// #[derive(Type)]
+    /// struct Catalog { page: Page<String> }
+    ///
+    /// let graph = Types::default().register::<Catalog>();
+    /// let source = Zod::default()
+    ///     .type_annotations(TypeAnnotations::Explicit)
+    ///     .checked_factories(true)
+    ///     .export(&graph, specta_serde::Format)?;
+    /// assert!(source.contains("z.ZodType<Page<z.output<T>>, Page<z.input<T>>>"));
+    /// assert!(source.contains("z.ZodType<Catalog, Catalog> = z.lazy("));
+    /// # Ok::<(), specta_zod::Error>(())
+    /// ```
+    pub const fn checked_factories(mut self, enabled: bool) -> Self {
+        self.checked_factories = enabled;
+        self
+    }
+
     /// Choose how to declare the TypeScript types that accompany the schemas.
     ///
     /// [`ObjectDeclaration::Interface`] applies to objects with named fields. Unions, intersections, and newtypes keep their aliases. The generated validators accept the same values under either setting.
     pub const fn object_declaration(mut self, declaration: ObjectDeclaration) -> Self {
         self.object_declaration = declaration;
         self
+    }
+
+    /// Render the complete projected graph for insertion into a TypeScript module.
+    ///
+    /// This checks names in each emitted scope without applying a formatter again. The caller supplies the Zod import, header, and framework runtime and checks names introduced by other fragments. Use [`primitives::export`] for a subset of declarations.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same collision and rendering failures as [`Self::export`]. The [`Layout::Files`] layout requires [`Self::export_to`].
+    pub fn export_projected(&self, types: &Types) -> Result<String, Error> {
+        if self.layout == Layout::Files {
+            return Err(Error::unable_to_export(self.layout));
+        }
+        let mut out = String::new();
+        render_types(&mut out, self, types, "")?;
+        Ok(out)
     }
 
     /// Export files into a single string.
@@ -306,14 +362,15 @@ impl Zod {
             return Ok(());
         }
 
-        fn export(
+        fn export<'a>(
             exporter: &Zod,
-            types: &Types,
-            module: &mut Module,
+            inputs: &InputTypes<'_>,
+            module: &mut Module<'a>,
             s: &mut String,
             path: &Path,
             files: &mut HashMap<PathBuf, String>,
-        ) -> Result<bool, Error> {
+        ) -> Result<FileBindings<'a>, Error> {
+            let types = inputs.source;
             module.types.sort_by(|a, b| {
                 a.name
                     .cmp(&b.name)
@@ -321,45 +378,32 @@ impl Zod {
                     .then(a.location.cmp(&b.location))
             });
 
-            let (rendered_types_result, referenced_types) =
-                references::with_module_path(module.module_path.as_ref(), || {
-                    references::collect_references(|| {
-                        let mut rendered = String::new();
-                        let exports = render_flat_types(
-                            &mut rendered,
-                            exporter,
-                            types,
-                            module.types.iter().copied(),
-                            "",
-                        )?;
-                        Ok::<_, Error>((rendered, exports))
+            let ((rendered_types_result, referenced_types), companion_types) =
+                specta_typescript::collect_references(|| {
+                    references::with_module_path(module.module_path.as_ref(), || {
+                        references::collect_references(|| {
+                            let mut rendered = String::new();
+                            let exports = render_flat_types(
+                                &mut rendered,
+                                exporter,
+                                inputs,
+                                module.types.iter().copied(),
+                                "",
+                            )?;
+                            Ok::<_, Error>((rendered, exports))
+                        })
                     })
                 });
 
             let (rendered_types, exports) = rendered_types_result?;
 
-            let import_paths = referenced_types
-                .into_iter()
-                .filter_map(|r| {
-                    types
-                        .get(&r)
-                        .map(|ndt| ndt.module_path.as_ref().to_string())
-                })
-                .filter(|module_path| module_path != module.module_path.as_ref())
-                .collect::<BTreeSet<_>>();
-
-            if !import_paths.is_empty() {
-                s.push('\n');
-                s.push_str(&module_import_block(
-                    module.module_path.as_ref(),
-                    &import_paths,
-                ));
-            }
-
-            if !import_paths.is_empty() && !rendered_types.is_empty() {
-                s.push('\n');
-            }
-
+            // A structural bound can be the only use of a declaration in a different file. Runtime references alone miss it. A key rendered inline introduces no import on either side.
+            let mut bindings = FileBindings {
+                exports,
+                imports: BTreeMap::new(),
+            };
+            bindings.track(types, &module.module_path, companion_types, Import::Type);
+            bindings.track(types, &module.module_path, referenced_types, Import::Value);
             s.push_str(&rendered_types);
 
             for (name, module) in &mut module.children {
@@ -376,15 +420,18 @@ impl Zod {
                     name
                 };
                 let mut path = path.join(file_name);
-                let mut out = render_file_header(exporter);
-                let has_types = export(exporter, types, module, &mut out, &path, files)?;
-                if has_types {
+                let mut body = String::new();
+                let child = export(exporter, inputs, module, &mut body, &path, files)?;
+                if !child.exports.is_empty() {
                     path.set_extension("ts");
-                    files.insert(path, out);
+                    files.insert(
+                        path,
+                        child.render(exporter, types, &module.module_path, &body)?,
+                    );
                 }
             }
 
-            Ok(!exports.is_empty())
+            Ok(bindings)
         }
 
         let mut files = HashMap::new();
@@ -392,9 +439,9 @@ impl Zod {
         runtime_path.set_extension("ts");
 
         let mut root_types = String::new();
-        export(
+        let mut root_bindings = export(
             &exporter,
-            types,
+            &InputTypes::new(&exporter, types),
             &mut build_module_graph(types),
             &mut root_types,
             path,
@@ -427,7 +474,6 @@ impl Zod {
 
             if !runtime.is_empty() || should_export_user_types {
                 files.insert(runtime_path, {
-                    let mut out = render_file_header(&exporter);
                     let mut body = String::new();
 
                     if !runtime.is_empty() {
@@ -441,37 +487,9 @@ impl Zod {
                         body.push_str(&root_types);
                     }
 
-                    let import_paths = runtime_references
-                        .into_iter()
-                        .filter_map(|r| {
-                            types
-                                .get(&r)
-                                .map(|ndt| ndt.module_path.as_ref().to_string())
-                        })
-                        .filter(|module_path| !module_path.is_empty())
-                        .collect::<BTreeSet<_>>();
-
-                    let import_paths = import_paths
-                        .into_iter()
-                        .filter(|module_path| {
-                            !body.contains(&module_import_statement("", module_path))
-                        })
-                        .collect::<BTreeSet<_>>();
-
-                    if !import_paths.is_empty() {
-                        out.push('\n');
-                        out.push_str(&module_import_block("", &import_paths));
-                    }
-
-                    if !body.is_empty() {
-                        out.push('\n');
-                        if !import_paths.is_empty() {
-                            out.push('\n');
-                        }
-                        out.push_str(&body);
-                    }
-
-                    out
+                    // A framework callback may use a schema from a module that the declarations use only for a bound. Decide the final import kind once both sets of references are known.
+                    root_bindings.track(types, "", runtime_references, Import::Value);
+                    root_bindings.render(&exporter, types, "", &body)?
                 });
             }
         }
@@ -620,6 +638,10 @@ impl AsMut<Zod> for Zod {
 }
 
 /// Reference to the Zod exporter for framework callbacks.
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Zod callbacks inspect the public registry while the exporter tracks output files and which declarations it emitted."
+)]
 pub struct FrameworkExporter<'a> {
     exporter: &'a Zod,
     format: Option<&'a dyn Format>,
@@ -769,11 +791,12 @@ fn render_types(
 
             fn export<'a>(
                 exporter: &Zod,
-                types: &Types,
+                inputs: &InputTypes<'_>,
                 s: &mut String,
                 module: impl ExactSizeIterator<Item = (&'a &'a str, &'a mut Module<'a>)>,
                 depth: usize,
             ) -> Result<(), Error> {
+                let types = inputs.source;
                 let namespace_indent = "\t".repeat(depth);
                 let content_indent = "\t".repeat(depth + 1);
 
@@ -800,20 +823,32 @@ fn render_types(
                     let names = render_flat_types(
                         s,
                         exporter,
-                        types,
+                        inputs,
                         module.types.iter().copied(),
                         &content_indent,
                     )?;
-                    let mut children = HashSet::new();
+                    let mut children = HashMap::new();
                     for (name, child) in &module.children {
                         if has_renderable_content(child) {
                             let name = namespace_segment(name);
-                            if names.contains_key(name.as_ref()) || !children.insert(name.clone()) {
-                                return Err(Error::duplicate_export_name(name.into_owned()));
+                            let previous = names
+                                .get(name.as_ref())
+                                .map(|ndt| ExportSource::declaration(types, ndt))
+                                .or_else(|| {
+                                    children
+                                        .insert(name.clone(), &child.module_path)
+                                        .map(|module| ExportSource::Namespace(module.to_string()))
+                                });
+                            if let Some(first) = previous {
+                                return Err(Error::duplicate_export_name(NameCollision {
+                                    name: name.into_owned(),
+                                    first,
+                                    second: ExportSource::Namespace(child.module_path.to_string()),
+                                }));
                             }
                         }
                     }
-                    export(exporter, types, s, module.children.iter_mut(), depth + 1)?;
+                    export(exporter, inputs, s, module.children.iter_mut(), depth + 1)?;
 
                     s.push_str(&namespace_indent);
                     s.push_str("}\n");
@@ -822,6 +857,7 @@ fn render_types(
             }
 
             let mut module = build_module_graph(types);
+            let inputs = InputTypes::new(exporter, types);
             let mut reexports = String::new();
             let declarations = module.types.iter().filter(|ndt| ndt.ty.is_some());
             for name in module
@@ -833,18 +869,21 @@ fn render_types(
                 writeln!(reexports, "export import {name} = $s$.{name};")?;
             }
             for ndt in declarations {
-                reexports.push_str(
-                    &specta_typescript::primitives::namespace_type_alias(types, ndt)
-                        .map_err(crate::RenderError::from)?,
-                );
+                primitives::namespace_aliases(&mut reexports, exporter, &inputs, ndt)?;
                 let name = primitives::schema_name(exporter, ndt, &ndt.name);
                 writeln!(reexports, "export import {name} = $s$.{name};")?;
             }
-            export(exporter, types, s, [(&"$s$", &mut module)].into_iter(), 0)?;
+            export(exporter, &inputs, s, [(&"$s$", &mut module)].into_iter(), 0)?;
             s.push_str(&reexports);
         }
         Layout::FlatFile | Layout::ModulePrefixedName => {
-            render_flat_types(s, exporter, types, types.iter_sorted(), "")?;
+            render_flat_types(
+                s,
+                exporter,
+                &InputTypes::new(exporter, types),
+                types.iter_sorted(),
+                "",
+            )?;
         }
         Layout::Files => {
             if !files_user_types.is_empty() {
@@ -859,11 +898,13 @@ fn render_types(
 fn render_flat_types<'a>(
     s: &mut String,
     exporter: &Zod,
-    types: &Types,
+    inputs: &InputTypes<'_>,
     ndts: impl ExactSizeIterator<Item = &'a NamedDataType>,
     indent: &str,
-) -> Result<HashMap<String, std::panic::Location<'static>>, Error> {
+) -> Result<HashMap<String, &'a NamedDataType>, Error> {
     // TypeScript permits a type and a value to share a name. Check each set separately so a collision between two schema values reports both Rust declarations.
+    // Store the entries themselves until a conflict occurs. Macro expansions can give two distinct declarations the same name, module, and source location.
+    let types = inputs.source;
     let mut exports = HashMap::with_capacity(ndts.len());
     let mut schema_exports = HashMap::new();
 
@@ -871,20 +912,34 @@ fn render_flat_types<'a>(
         .filter(|ndt| ndt.ty.is_some())
         .map(|ndt| {
             let export_name = primitives::exported_type_name(exporter, ndt);
-            if let Some(other) = exports.insert(export_name.to_string(), ndt.location) {
-                return Err(Error::duplicate_type_name(export_name, ndt.location, other));
+            let input = inputs.input(ndt);
+            for name in std::iter::once(export_name.clone()).chain(
+                input
+                    .as_deref()
+                    .map(|ty| primitives::exported_type_name(exporter, ty)),
+            ) {
+                if let Some(other) = exports.insert(name.to_string(), ndt) {
+                    return Err(Error::duplicate_type_name(NameCollision::declarations(
+                        name.into_owned(),
+                        types,
+                        other,
+                        ndt,
+                    )));
+                }
             }
             if exporter.schema_names == SchemaNames::ByDeclaration
-                || exporter.layout == Layout::Namespaces
+                || matches!(exporter.layout, Layout::Namespaces | Layout::Files)
             {
                 let schema_name = primitives::schema_name(exporter, ndt, &export_name);
                 match schema_exports.entry(schema_name) {
                     Entry::Occupied(other) => {
-                        let (name, location) = other.remove_entry();
-                        return Err(Error::duplicate_schema_name(name, ndt.location, location));
+                        let (name, first) = other.remove_entry();
+                        return Err(Error::duplicate_schema_name(NameCollision::declarations(
+                            name, types, first, ndt,
+                        )));
                     }
                     Entry::Vacant(entry) => {
-                        entry.insert(ndt.location);
+                        entry.insert(ndt);
                     }
                 }
             }
@@ -892,15 +947,22 @@ fn render_flat_types<'a>(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // A namespace reexports both sets with `export import`. Each alias needs its own name, including the child namespaces checked by the caller.
-    if exporter.layout == Layout::Namespaces {
-        for (schema_name, location) in schema_exports {
+    // Namespace aliases share one binding space. Plain files may use the same name for a type and a value, but a namespace import cannot shadow either binding.
+    if matches!(exporter.layout, Layout::Namespaces | Layout::Files) {
+        for (schema_name, declaration) in schema_exports {
             match exports.entry(schema_name) {
+                Entry::Occupied(_) if exporter.layout == Layout::Files => {}
                 Entry::Occupied(other) => {
-                    return Err(Error::duplicate_export_name(other.remove_entry().0));
+                    let (name, first) = other.remove_entry();
+                    return Err(Error::duplicate_export_name(NameCollision::declarations(
+                        name,
+                        types,
+                        first,
+                        declaration,
+                    )));
                 }
                 Entry::Vacant(entry) => {
-                    entry.insert(location);
+                    entry.insert(declaration);
                 }
             }
         }
@@ -909,7 +971,7 @@ fn render_flat_types<'a>(
     primitives::export_internal(
         s,
         exporter,
-        types,
+        inputs,
         ndts.into_iter(),
         indent,
         &mut type_render_stack,
@@ -1061,20 +1123,85 @@ fn typescript_identifier(identifier: &str) -> Cow<'_, str> {
     Cow::Owned(sanitized)
 }
 
-fn module_import_statement(from_module_path: &str, to_module_path: &str) -> String {
-    format!(
-        "import * as {} from \"{}\";",
-        module_alias(to_module_path),
-        module_import_path(from_module_path, to_module_path)
-    )
+#[derive(Clone, Copy)]
+enum Import {
+    Type,
+    Value,
 }
 
-fn module_import_block(from_module_path: &str, import_paths: &BTreeSet<String>) -> String {
-    import_paths
-        .iter()
-        .map(|module_path| module_import_statement(from_module_path, module_path))
-        .collect::<Vec<_>>()
-        .join("\n")
+struct FileBindings<'a> {
+    exports: HashMap<String, &'a NamedDataType>,
+    imports: BTreeMap<Cow<'static, str>, Import>,
+}
+
+impl FileBindings<'_> {
+    fn track(
+        &mut self,
+        types: &Types,
+        current: &str,
+        references: HashSet<NamedReference>,
+        kind: Import,
+    ) {
+        for reference in references {
+            if let Some(target) = types.get(&reference)
+                && target.module_path != current
+            {
+                let import = self
+                    .imports
+                    .entry(target.module_path.clone())
+                    .or_insert(kind);
+                if matches!(kind, Import::Value) {
+                    *import = kind;
+                }
+            }
+        }
+    }
+
+    fn render(
+        &self,
+        exporter: &Zod,
+        types: &Types,
+        current: &str,
+        body: &str,
+    ) -> Result<String, Error> {
+        let mut out = render_file_header(exporter);
+        let mut aliases = HashMap::new();
+        for (module, kind) in &self.imports {
+            let alias = module_alias(module);
+            let first = self
+                .exports
+                .get(&alias)
+                .map(|declaration| ExportSource::declaration(types, declaration))
+                .or_else(|| {
+                    aliases
+                        .insert(alias.clone(), module)
+                        .map(|path| ExportSource::Namespace(path.to_string()))
+                });
+            if let Some(first) = first {
+                return Err(Error::duplicate_export_name(NameCollision {
+                    name: alias,
+                    first,
+                    second: ExportSource::Namespace(module.to_string()),
+                }));
+            }
+            let modifier = match kind {
+                Import::Type => " type",
+                Import::Value => "",
+            };
+            let path = module_import_path(current, module);
+            write!(out, "\nimport{modifier} * as {alias} from \"{path}\";")?;
+        }
+        if !body.is_empty() {
+            if !self.imports.is_empty() {
+                out.push('\n');
+            }
+            if current.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(body);
+        }
+        Ok(out)
+    }
 }
 
 fn module_import_path(from_module_path: &str, to_module_path: &str) -> String {

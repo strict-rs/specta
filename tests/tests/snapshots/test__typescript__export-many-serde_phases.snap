@@ -239,9 +239,7 @@ export type NonOptional = NonOptional_Serialize | NonOptional_Deserialize;
 
 export type OptionalOnNamedField = OptionalOnNamedField_Serialize | OptionalOnNamedField_Deserialize;
 
-export type OptionalOnTransparentNamedField = {
-	b: string | null,
-};
+export type OptionalOnTransparentNamedField = OptionalOnTransparentNamedField_Serialize | OptionalOnTransparentNamedField_Deserialize;
 
 export type OptionalInEnum = OptionalInEnum_Serialize | OptionalInEnum_Deserialize;
 
@@ -640,11 +638,7 @@ export type GenericAutoBound2<T> = {
 	values: T[],
 };
 
-export type Container1 = {
-	foo: Generic1<number>,
-	bar: Generic1<number>[],
-	baz: { [key in string]: Generic1<string> },
-};
+export type Container1 = Container1_Serialize | Container1_Deserialize;
 
 export type Generic2<A, B, C> = ({ A: A }) & { B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ B: [B, B, B] }) & { A?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ C: C[] }) & { A?: never; B?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ D: A[][][] }) & { A?: never; B?: never; C?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ E: {
 	a: A,

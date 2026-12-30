@@ -12,7 +12,7 @@ use specta::{
 
 use crate::{
     Error, FlattenedAliasVisits, PhaseRewrite, container_rename_all_rule,
-    conversion_datatype_for_mode, declaration_key, named_reference_generics,
+    conversion_datatype_for_mode, declaration_key,
     parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs},
     phase_field_key,
     repr::EnumRepr,
@@ -532,7 +532,7 @@ impl Walker<'_> {
     /// Takes one step from `ty` towards the shape serde reads. `path` names
     /// the field for error messages.
     fn step(&self, ty: &DataType, path: &str) -> Result<Step, Error> {
-        if let Some(deserialize) = resolve_phased_type(ty, MODE, path)? {
+        if let Some((_, deserialize)) = resolve_phased_type(ty, MODE, path)? {
             return Ok(Step::Next(deserialize));
         }
         if let Some(converted) = conversion_datatype_for_mode(ty, MODE)?
@@ -555,7 +555,7 @@ impl Walker<'_> {
         let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
             return Ok(Step::Unresolved);
         };
-        let generics = named_reference_generics(reference);
+        let generics = reference.generics();
         let identity = (
             declaration_key(reference),
             generics.iter().map(|(_, ty)| ty.clone()).collect(),
@@ -672,7 +672,7 @@ fn field_type(field: &Field, path: &str) -> Result<FieldType, Error> {
     if field.attributes.contains_key(TYPE_OVERRIDE) {
         // A `Phased` override states the deserialize shape, codec or not.
         return Ok(match resolve_phased_type(ty, MODE, path)? {
-            Some(deserialize) => FieldType::Known {
+            Some((_, deserialize)) => FieldType::Known {
                 ty: strip_nullable(deserialize).0,
                 option: field.attributes.contains_key("specta:nullable"),
             },

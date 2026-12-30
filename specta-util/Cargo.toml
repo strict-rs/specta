@@ -2,7 +2,7 @@
 name = "specta-util"
 publish = ["cargo-strict"]
 description = "High-level utilities for working with Specta"
-version = "0.0.16"
+version = "0.1.0"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
 edition.workspace = true
 rust-version.workspace = true

@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    Format, FormatError, Type,
+    Format, FormatContext, FormatError, FormatRoot, FormatStep, Type,
     datatype::{
         self, DataType, Deprecated, Fields, Generic, GenericDefinition, NamedDataType, NamedId,
         NamedReference, NamedReferenceType, RecursiveInlineFrame, Reference,
@@ -510,6 +510,7 @@ pub enum InstantiationParam {
 
 /// The constants of one built-in `impl_ndt!` implementation, passed to
 /// [`Types::define_builtin`].
+#[cfg(any(test, specta_builtin))]
 pub(crate) struct BuiltinDeclaration {
     /// Process-unique static marker identifying this built-in declaration (carrying its diagnostic label).
     pub(crate) id: crate::__internal::Id,
@@ -523,14 +524,19 @@ pub(crate) struct BuiltinDeclaration {
 
 /// How a built-in container constructs its datatype.
 #[derive(Copy, Clone)]
+#[cfg(any(test, specta_builtin))]
 pub(crate) enum BuiltinBody {
     /// Explicit `(build_ty, build_reference_ty)` function pointers.
+    #[cfg(any(test, specta_custom_builtin))]
     Custom(fn(&mut Types) -> DataType, fn(&mut Types) -> DataType),
     /// Passthrough list (`Vec<T>`, `VecDeque<T>`, `HashSet<T>`, ...) built from `params[0]`.
+    #[cfg(feature = "std")]
     List { unique: bool },
     /// Passthrough map (`HashMap<K, V>`, `BTreeMap<K, V>`) built from `params[0]` and `params[1]`.
+    #[cfg(feature = "std")]
     Map,
     /// Passthrough transparent wrapper (`Box<T>`, `Rc<T>`, `Arc<T>`, ...) built from `params[0]`.
+    #[cfg(any(feature = "std", feature = "tokio1"))]
     Wrapper,
 }
 
@@ -903,6 +909,7 @@ impl Types {
     /// `HashMap`, `Box`, ...) build their inner datatype directly from `params`
     /// here instead of monomorphising `Types::define::<...>` per element type.
     #[track_caller]
+    #[cfg(any(test, specta_builtin))]
     pub(crate) fn define_builtin(
         &mut self,
         declaration: &'static BuiltinDeclaration,
@@ -927,29 +934,21 @@ impl Types {
                 InstantiationParam::Skipped,
             ];
             let mut id_buf = [""; STACK];
+            #[cfg(any(feature = "std", feature = "tokio1"))]
             let mut def_buf: [fn(&mut Types) -> DataType; STACK] = [crate::__internal::skip; STACK];
             for (i, param) in params.iter().enumerate() {
-                match *param {
-                    crate::__internal::BuiltinParam::Resolved(name, identity_fn, definition) => {
-                        let identity = identity_fn();
-                        id_buf[i] = identity;
-                        def_buf[i] = definition;
-                        param_buf[i] = InstantiationParam::Resolved {
-                            name,
-                            identity,
-                            definition,
-                        };
-                    }
-                    crate::__internal::BuiltinParam::Generic(name, identity_fn) => {
-                        id_buf[i] = identity_fn();
-                        param_buf[i] = InstantiationParam::Generic { name };
-                    }
+                (id_buf[i], param_buf[i]) = param.bind();
+                #[cfg(any(feature = "std", feature = "tokio1"))]
+                if let InstantiationParam::Resolved { definition, .. } = &param_buf[i] {
+                    def_buf[i] = *definition;
                 }
             }
             let param_slice = &param_buf[..params.len()];
             let id_slice = &id_buf[..params.len()];
             let build_ty = |types: &mut Types| match body {
+                #[cfg(any(test, specta_custom_builtin))]
                 BuiltinBody::Custom(f, _) => f(types),
+                #[cfg(feature = "std")]
                 BuiltinBody::List { unique } => {
                     if let Some(slots) = types.take_nested_slot() {
                         types.with_generic_substitution(&slots, |types| {
@@ -959,6 +958,7 @@ impl Types {
                         crate::r#type::impls::list(types, id_buf[0], def_buf[0], unique, None)
                     }
                 }
+                #[cfg(feature = "std")]
                 BuiltinBody::Map => {
                     // When a 2-param map runs inside an inlined 1-param wrapper
                     // (e.g. `#[specta(inline)] b: Wrapper<HashMap<String, T>>`), the
@@ -979,10 +979,13 @@ impl Types {
                         )
                     }
                 }
+                #[cfg(any(feature = "std", feature = "tokio1"))]
                 BuiltinBody::Wrapper => types.define_with(id_buf[0], def_buf[0]),
             };
             let build_reference_ty = |types: &mut Types| match body {
+                #[cfg(any(test, specta_custom_builtin))]
                 BuiltinBody::Custom(_, f) => f(types),
+                #[cfg(any(feature = "std", feature = "tokio1"))]
                 _ => build_ty(types),
             };
             return self.instantiate_params(
@@ -1004,45 +1007,34 @@ impl Types {
             );
         }
 
-        let BuiltinBody::Custom(build_ty, build_reference_ty) = body else {
-            unreachable!("passthrough builtins have at most 2 type parameters");
-        };
-        let mut resolved_params = Vec::with_capacity(params.len());
-        let mut identities = Vec::with_capacity(params.len());
-        for param in params {
-            match *param {
-                crate::__internal::BuiltinParam::Resolved(name, identity_fn, definition) => {
-                    let identity = identity_fn();
-                    identities.push(identity);
-                    resolved_params.push(InstantiationParam::Resolved {
-                        name,
-                        identity,
-                        definition,
-                    });
-                }
-                crate::__internal::BuiltinParam::Generic(name, identity_fn) => {
-                    identities.push(identity_fn());
-                    resolved_params.push(InstantiationParam::Generic { name });
-                }
+        match body {
+            #[cfg(any(test, specta_custom_builtin))]
+            BuiltinBody::Custom(build_ty, build_reference_ty) => {
+                let (identities, resolved_params): (Vec<_>, Vec<_>) = params
+                    .iter()
+                    .map(crate::__internal::BuiltinParam::bind)
+                    .unzip();
+                self.instantiate_params(
+                    id_version,
+                    declaration.name,
+                    declaration.module_path,
+                    Cow::Borrowed(declaration.generics),
+                    "",
+                    None,
+                    None,
+                    &resolved_params,
+                    &identities,
+                    declaration.has_const_param,
+                    declaration.inline,
+                    declaration.passthrough,
+                    location,
+                    &build_ty,
+                    &build_reference_ty,
+                )
             }
+            #[cfg(any(feature = "std", feature = "tokio1"))]
+            _ => unreachable!("passthrough builtins have at most 2 type parameters"),
         }
-        self.instantiate_params(
-            id_version,
-            declaration.name,
-            declaration.module_path,
-            Cow::Borrowed(declaration.generics),
-            "",
-            None,
-            None,
-            &resolved_params,
-            &identities,
-            declaration.has_const_param,
-            declaration.inline,
-            declaration.passthrough,
-            location,
-            &build_ty,
-            &build_reference_ty,
-        )
     }
 
     /// Whether `id` already has a completed definition at `version` or newer.
@@ -1414,6 +1406,7 @@ impl Types {
     }
 
     /// Whether the innermost scope has exactly one unconsumed slot and it is `Nested`.
+    #[cfg(feature = "std")]
     fn has_single_unconsumed_nested_slot(&self) -> bool {
         let Some(scope) = self.generic_substitutions.last() else {
             return false;
@@ -1681,7 +1674,7 @@ impl Types {
     ///   left unchanged (an equal result, borrowed or owned): list elements,
     ///   map keys and values, tuple elements, intersections, struct and enum
     ///   fields, inline payloads, and the generic arguments of a named
-    ///   reference. Declaration bodies and generic defaults are skipped when
+    ///   reference. Declaration bodies, generic bounds, and defaults are skipped when
     ///   [`Format::map_types_formats_declarations`] returns `true`, because
     ///   `map_types` already produced them in their final shape.
     /// - A result that differs from the node it replaced, owned or borrowed, is
@@ -1705,6 +1698,10 @@ impl Types {
     ///
     /// Exporters that need to render fragments outside a whole graph should
     /// format the graph first and pass the result to their fragment renderer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error from [`Format::map_types`] unchanged. When [`Format::map_type`] rejects a node, downcast the result to [`FormatContext`] to inspect the original root, path, rejected datatype, and callback error.
     pub fn format(&self, format: &dyn Format) -> Result<Self, FormatError> {
         let mapped = format.map_types(self)?;
         let source = mapped.as_ref();
@@ -1715,22 +1712,14 @@ impl Types {
         // already produced is reused instead of cloned a second time.
         //
         // One path is reused for the whole walk: it only holds the root and the
-        // segment stack, and every use site resets it, so a graph does not
-        // allocate a path vector per declaration and per generic default.
-        let mut path = FormatPath::new(PathRoot::Index(0));
+        // segment stack. Each completed walk leaves it empty, so declaration bodies, parameter bounds, and defaults all reuse its allocation.
+        let mut segments = Vec::new();
         let roots = source
             .roots
             .iter()
             .enumerate()
             .map(|(index, root)| {
-                // A root is often the reference produced by register, so name
-                // the declaration it targets instead of only its position.
-                path.reset(match root {
-                    DataType::Reference(Reference::Named(reference)) => source
-                        .get(reference)
-                        .map_or(PathRoot::Index(index), PathRoot::Named),
-                    _ => PathRoot::Index(index),
-                });
+                let mut path = FormatPath::new(PathRoot::Explicit(index, root), &mut segments);
                 format_datatype(root, source, format, &mut path)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1747,18 +1736,22 @@ impl Types {
             .into_iter()
             .flatten();
         for (reference, ndt) in declarations {
-            let mut defaults = Vec::new();
+            let mut parameters = Vec::new();
             for (index, generic) in ndt.generics.iter().enumerate() {
-                let Some(default) = generic.default.as_ref() else {
-                    continue;
-                };
-                path.reset(PathRoot::GenericDefault(ndt, generic.name.as_ref()));
-                if let Cow::Owned(default) = format_datatype(default, source, format, &mut path)? {
-                    defaults.push((index, default));
+                for (part, value) in [
+                    (ParameterPart::Bound, generic.bound.as_deref()),
+                    (ParameterPart::Default, generic.default.as_ref()),
+                ] {
+                    let Some(value) = value else { continue };
+                    let mut path =
+                        FormatPath::new(PathRoot::Parameter(ndt, generic, part), &mut segments);
+                    if let Cow::Owned(mapped) = format_datatype(value, source, format, &mut path)? {
+                        parameters.push((index, part, mapped));
+                    }
                 }
             }
 
-            path.reset(PathRoot::Named(ndt));
+            let mut path = FormatPath::new(PathRoot::Named(ndt), &mut segments);
             let ty = ndt
                 .ty
                 .as_ref()
@@ -1771,8 +1764,8 @@ impl Types {
                 Some(Cow::Owned(ty)) => Some(ty),
                 Some(Cow::Borrowed(_)) | None => None,
             };
-            if !defaults.is_empty() || ty.is_some() {
-                bodies.push((reference, ty, defaults));
+            if !parameters.is_empty() || ty.is_some() {
+                bodies.push((reference, ty, parameters));
             }
         }
 
@@ -1783,13 +1776,16 @@ impl Types {
         if let Some(roots) = roots {
             output.roots = roots;
         }
-        for (reference, ty, defaults) in bodies {
+        for (reference, ty, parameters) in bodies {
             let Some(target) = output.get_mut(&reference) else {
                 continue;
             };
-            for (index, default) in defaults {
+            for (index, part, mapped) in parameters {
                 if let Some(generic) = target.generics.to_mut().get_mut(index) {
-                    generic.default = Some(default);
+                    match part {
+                        ParameterPart::Bound => generic.bound = Some(Box::new(mapped)),
+                        ParameterPart::Default => generic.default = Some(mapped),
+                    }
                 }
             }
             if let Some(ty) = ty {
@@ -2061,7 +2057,7 @@ fn format_datatype<'a>(
     dt: &'a DataType,
     types: &Types,
     format: &dyn Format,
-    path: &mut FormatPath<'a>,
+    path: &mut FormatPath<'a, '_>,
 ) -> Result<Cow<'a, DataType>, FormatError> {
     if matches!(dt, DataType::Generic(_)) {
         return Ok(Cow::Borrowed(dt));
@@ -2080,9 +2076,8 @@ fn format_datatype<'a>(
         // parts that a child formatter rewrites. An equal clone is dropped
         // rather than carried: keeping it would make every parent look changed.
         Ok(Cow::Owned(_) | Cow::Borrowed(_)) => Cow::Borrowed(dt),
-        // The path is only complete while the recursion is unwinding, so a
-        // failure is annotated here rather than at the top of the walk.
-        Err(err) => return Err(crate::format::with_context(path.join(), err)),
+        // Capture the path before the caller pops its segment. Keeping references on the stack defers all copies until this failure.
+        Err(err) => return Err(path.failure(types, dt, err)),
     };
 
     format_children(dt, node, types, format, path)
@@ -2094,12 +2089,12 @@ fn format_children<'a>(
     mut node: Cow<'a, DataType>,
     types: &Types,
     format: &dyn Format,
-    path: &mut FormatPath<'a>,
+    path: &mut FormatPath<'a, '_>,
 ) -> Result<Cow<'a, DataType>, FormatError> {
     match dt {
         DataType::Primitive(_) | DataType::Generic(_) => {}
         DataType::List(original) => {
-            let ty = path.with(Segment::Static("<list_item>"), |path| {
+            let ty = path.with(Segment::Step(FormatStep::ListItem), |path| {
                 format_datatype(&original.ty, types, format, path)
             })?;
             if let Cow::Owned(ty) = ty
@@ -2109,10 +2104,10 @@ fn format_children<'a>(
             }
         }
         DataType::Map(original) => {
-            let key = path.with(Segment::Static("<map_key>"), |path| {
+            let key = path.with(Segment::Step(FormatStep::MapKey), |path| {
                 format_datatype(original.key_ty(), types, format, path)
             })?;
-            let value = path.with(Segment::Static("<map_value>"), |path| {
+            let value = path.with(Segment::Step(FormatStep::MapValue), |path| {
                 format_datatype(original.value_ty(), types, format, path)
             })?;
             if matches!((&key, &value), (Cow::Borrowed(_), Cow::Borrowed(_))) {
@@ -2124,7 +2119,9 @@ fn format_children<'a>(
             }
         }
         DataType::Nullable(original) => {
-            let inner = format_datatype(original, types, format, path)?;
+            let inner = path.with(Segment::Step(FormatStep::Nullable), |path| {
+                format_datatype(original, types, format, path)
+            })?;
             if let Cow::Owned(inner) = inner
                 && let DataType::Nullable(slot) = node.to_mut()
             {
@@ -2134,9 +2131,11 @@ fn format_children<'a>(
         DataType::Tuple(original) => {
             let mut changes = Vec::new();
             for (index, element) in original.elements.iter().enumerate() {
-                if let Cow::Owned(element) = path.with(Segment::Index(index), |path| {
-                    format_datatype(element, types, format, path)
-                })? {
+                if let Cow::Owned(element) = path
+                    .with(Segment::Step(FormatStep::Index(index)), |path| {
+                        format_datatype(element, types, format, path)
+                    })?
+                {
                     changes.push((index, element));
                 }
             }
@@ -2153,7 +2152,11 @@ fn format_children<'a>(
         DataType::Intersection(original) => {
             let mut changes = Vec::new();
             for (index, part) in original.iter().enumerate() {
-                if let Cow::Owned(part) = format_datatype(part, types, format, path)? {
+                if let Cow::Owned(part) = path
+                    .with(Segment::Step(FormatStep::Intersection(index)), |path| {
+                        format_datatype(part, types, format, path)
+                    })?
+                {
                     changes.push((index, part));
                 }
             }
@@ -2178,7 +2181,7 @@ fn format_children<'a>(
         DataType::Enum(original) => {
             let mut changes = Vec::new();
             for (index, (name, variant)) in original.variants.iter().enumerate() {
-                let fields = path.with(Segment::Name(name.as_ref()), |path| {
+                let fields = path.with(Segment::Variant(name), |path| {
                     format_fields(&variant.fields, types, format, path)
                 })?;
                 if !fields.is_empty() {
@@ -2197,7 +2200,9 @@ fn format_children<'a>(
         }
         DataType::Reference(Reference::Named(original)) => match &original.inner {
             NamedReferenceType::Inline { dt: original } => {
-                let inline = format_datatype(original, types, format, path)?;
+                let inline = path.with(Segment::Step(FormatStep::Inline), |path| {
+                    format_datatype(original, types, format, path)
+                })?;
                 if let Cow::Owned(inline) = inline
                     && let DataType::Reference(Reference::Named(reference)) = node.to_mut()
                     && let NamedReferenceType::Inline { dt } = &mut reference.inner
@@ -2205,25 +2210,26 @@ fn format_children<'a>(
                     **dt = inline;
                 }
             }
-            NamedReferenceType::Reference { generics: original } => {
+            NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
                 let mut changes = Vec::new();
-                for (index, (_, ty)) in original.iter().enumerate() {
-                    if let Cow::Owned(ty) = format_datatype(ty, types, format, path)? {
+                for (index, (parameter, ty)) in original.generics().iter().enumerate() {
+                    if let Cow::Owned(ty) = path.with(Segment::Argument(parameter), |path| {
+                        format_datatype(ty, types, format, path)
+                    })? {
                         changes.push((index, ty));
                     }
                 }
                 if !changes.is_empty()
                     && let DataType::Reference(Reference::Named(reference)) = node.to_mut()
-                    && let NamedReferenceType::Reference { generics } = &mut reference.inner
                 {
-                    for (index, ty) in changes {
-                        if let Some((_, slot)) = generics.get_mut(index) {
+                    let mut changes = changes.into_iter().peekable();
+                    for (index, slot) in reference.arguments_mut().enumerate() {
+                        if let Some((_, ty)) = changes.next_if(|(position, _)| *position == index) {
                             *slot = ty;
                         }
                     }
                 }
             }
-            NamedReferenceType::Recursive(_) => {}
         },
         DataType::Reference(Reference::Opaque(_)) => {}
     }
@@ -2239,7 +2245,7 @@ fn format_fields<'a>(
     fields: &'a Fields,
     types: &Types,
     format: &dyn Format,
-    path: &mut FormatPath<'a>,
+    path: &mut FormatPath<'a, '_>,
 ) -> Result<Vec<(usize, DataType)>, FormatError> {
     let mut changes = Vec::new();
     match fields {
@@ -2249,9 +2255,11 @@ fn format_fields<'a>(
                 let Some(ty) = field.ty.as_ref() else {
                     continue;
                 };
-                if let Cow::Owned(ty) = path.with(Segment::Index(index), |path| {
-                    format_datatype(ty, types, format, path)
-                })? {
+                if let Cow::Owned(ty) = path
+                    .with(Segment::Step(FormatStep::Index(index)), |path| {
+                        format_datatype(ty, types, format, path)
+                    })?
+                {
                     changes.push((index, ty));
                 }
             }
@@ -2261,7 +2269,7 @@ fn format_fields<'a>(
                 let Some(ty) = field.ty.as_ref() else {
                     continue;
                 };
-                if let Cow::Owned(ty) = path.with(Segment::Name(name.as_ref()), |path| {
+                if let Cow::Owned(ty) = path.with(Segment::Field(name), |path| {
                     format_datatype(ty, types, format, path)
                 })? {
                     changes.push((index, ty));
@@ -2292,48 +2300,43 @@ fn apply_field_changes(fields: &mut Fields, changes: Vec<(usize, DataType)>) {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum ParameterPart {
+    Bound,
+    Default,
+}
+
 /// The declaration a formatted datatype belongs to, for error messages.
 enum PathRoot<'a> {
     /// A named declaration's body, joined as `module::Type`.
     Named(&'a NamedDataType),
-    /// A root that is not a named reference, joined as `root type #N`.
-    Index(usize),
-    /// A generic's default, joined as `module::Type<T> default`.
-    GenericDefault(&'a NamedDataType, &'a str),
+    /// Preserve the registration position even when the root names a declaration.
+    Explicit(usize, &'a DataType),
+    /// A generic's bound or default, for example `module::Type<T> default`.
+    Parameter(&'a NamedDataType, &'a GenericDefinition, ParameterPart),
 }
 
 /// Location within the datatype currently being formatted, for error messages.
 ///
-/// Segments are pushed and popped on a single stack as the recursion descends
-/// and borrow the names they report, so no string is built per node: the path
-/// is joined only when a format fails.
-struct FormatPath<'a> {
+/// Every root and declaration borrows the same segment stack. Only a failed walk copies the names and the rejected datatype into the public error.
+struct FormatPath<'a, 'stack> {
     root: PathRoot<'a>,
-    segments: Vec<Segment<'a>>,
+    segments: &'stack mut Vec<Segment<'a>>,
 }
 
 enum Segment<'a> {
-    Static(&'static str),
-    Index(usize),
-    Name(&'a str),
+    Step(FormatStep),
+    Field(&'a str),
+    Variant(&'a str),
+    Argument(&'a Generic),
 }
 
-impl<'a> FormatPath<'a> {
-    fn new(root: PathRoot<'a>) -> Self {
-        Self {
-            root,
-            segments: Vec::new(),
-        }
-    }
-
-    /// Points the path at a new root, keeping the segment stack allocated.
-    ///
-    /// The stack is empty between use sites because [`FormatPath::with`] pops
-    /// every segment it pushes, so the buffer a previous declaration grew is
-    /// reused instead of being allocated per declaration.
-    fn reset(&mut self, root: PathRoot<'a>) {
-        debug_assert!(self.segments.is_empty(), "a use site left segments behind");
-        self.root = root;
+impl<'a, 'stack> FormatPath<'a, 'stack> {
+    /// Start at another root with the same allocation. Each call to [`Self::with`] removes its segment before the next root is visited.
+    fn new(root: PathRoot<'a>, segments: &'stack mut Vec<Segment<'a>>) -> Self {
+        debug_assert!(segments.is_empty(), "a use site left segments behind");
+        Self { root, segments }
     }
 
     /// Runs `f` with `segment` appended to the path.
@@ -2344,27 +2347,42 @@ impl<'a> FormatPath<'a> {
         out
     }
 
-    /// Builds the path only when it has to be reported.
-    fn join(&self) -> String {
-        let mut out = match &self.root {
-            PathRoot::Named(ndt) => datatype::named_type_path(ndt).into_owned(),
-            PathRoot::Index(index) => format!("root type #{index}"),
-            PathRoot::GenericDefault(ndt, generic) => {
-                format!("{}<{generic}> default", datatype::named_type_path(ndt))
+    // The registration index distinguishes repeated roots. Keep the handle as well so a caller can inspect the named declaration without looking it up by its display name.
+    fn failure(&self, types: &Types, subject: &DataType, source: FormatError) -> FormatError {
+        let mut path = Vec::with_capacity(self.segments.len() + 1);
+        let root = match self.root {
+            PathRoot::Explicit(index, ty) => FormatRoot::Explicit {
+                index,
+                datatype: Box::new(ty.clone()),
+                declaration: match ty {
+                    DataType::Reference(Reference::Named(handle)) => {
+                        datatype::Declaration::resolve(types, handle).map(Box::new)
+                    }
+                    _ => None,
+                },
+            },
+            PathRoot::Named(ndt) | PathRoot::Parameter(ndt, ..) => {
+                if let PathRoot::Parameter(_, parameter, part) = self.root {
+                    path.push(match part {
+                        ParameterPart::Bound => FormatStep::Bound(parameter.reference()),
+                        ParameterPart::Default => FormatStep::Default(parameter.reference()),
+                    });
+                }
+                FormatRoot::Declaration(Box::new(datatype::Declaration::capture(types, ndt)))
             }
         };
-        for segment in &self.segments {
-            out.push('.');
-            match segment {
-                Segment::Static(segment) => out.push_str(segment),
-                Segment::Name(name) => out.push_str(name),
-                Segment::Index(index) => {
-                    use std::fmt::Write;
-                    let _ = write!(out, "{index}");
-                }
-            }
-        }
-        out
+        path.extend(self.segments.iter().map(|segment| match segment {
+            Segment::Step(step) => step.clone(),
+            Segment::Field(name) => FormatStep::Field((*name).to_owned()),
+            Segment::Variant(name) => FormatStep::Variant((*name).to_owned()),
+            Segment::Argument(parameter) => FormatStep::Argument((*parameter).clone()),
+        }));
+        Box::new(FormatContext {
+            root,
+            path,
+            subject: subject.clone(),
+            source,
+        })
     }
 }
 

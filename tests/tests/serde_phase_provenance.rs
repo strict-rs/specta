@@ -5,7 +5,9 @@ use specta::{
     Format as _, Type, Types,
     datatype::{DataType, Field, Fields, NamedDataType, NamedReferenceType, Primitive, Reference},
 };
-use specta_serde::{Phase, select_phase_datatype};
+use specta_serde::{
+    ErrorKind, Format, Phase, ProjectionIssue, ProjectionStep, select_phase_datatype,
+};
 
 use super::core_type_impls::inline_data_type;
 
@@ -31,6 +33,177 @@ fn child_type(field: &Field) -> &DataType {
         panic!("expected a list");
     };
     &children.ty
+}
+
+#[test]
+fn single_phase_projection_keeps_bounds_defaults_and_references_together()
+-> Result<(), specta::FormatError> {
+    let wire = specta_serde::phased(Primitive::u8.into(), Primitive::bool.into());
+    let mut types = Types::default();
+    let (handle, parent, parameter) = specta_tests::directional_items(&mut types, wire.clone());
+    let error = Format
+        .resolve_types(&types)
+        .expect_err("the argument has two wire types");
+    assert_eq!(error.path(), [ProjectionStep::Bound(parameter.reference())]);
+    assert_eq!(error.subject(), Some(&wire));
+    let split = specta_serde::PhasesFormat.resolve_types(&types)?;
+    for (phase, primitive) in [
+        (Phase::Serialize, Primitive::u8),
+        (Phase::Deserialize, Primitive::bool),
+    ] {
+        let projected = phase.resolve_types(&types)?;
+        let direct = projected.get(&handle).ok_or("lost declaration identity")?;
+        let selected =
+            select_phase_datatype(&DataType::from(handle.reference(vec![])), &split, phase);
+        assert!(
+            matches!(&selected, DataType::Reference(Reference::Named(target)) if target.generics().is_empty())
+        );
+        let twin = declaration(&split, &selected);
+        assert_eq!(direct.name, "Item");
+        assert_eq!(projected.named_len(), types.named_len());
+        assert_eq!(direct.generics, twin.generics);
+        let [slot] = direct.generics.as_ref() else {
+            return Err("missing type parameter".into());
+        };
+        assert_eq!(slot.bound.as_deref(), Some(&DataType::Primitive(primitive)));
+        assert_eq!(slot.default, Some(DataType::Primitive(primitive)));
+        let body = projected
+            .get(&parent)
+            .and_then(|ndt| ndt.ty.as_ref())
+            .ok_or("missing parent")?;
+        let [(_, item), (_, other)] = record_fields(body) else {
+            return Err("missing uses of Item".into());
+        };
+        assert_eq!(item.ty, Some(handle.reference(vec![]).into()));
+        assert_eq!(
+            other.ty,
+            Some(
+                handle
+                    .reference(vec![(parameter.reference(), primitive.into())])
+                    .into()
+            )
+        );
+        let exporter = specta_zod::Zod::default().checked_factories(true);
+        exporter.export(&types, phase)?;
+        assert_eq!(
+            types.format(&phase)?.get(&handle).map(|ty| &ty.generics),
+            Some(&direct.generics)
+        );
+    }
+    let original = types
+        .get_mut(&handle)
+        .ok_or("missing original declaration")?;
+    assert_eq!(original.generics.as_ref(), std::slice::from_ref(&parameter));
+    let [slot] = original.generics.to_mut().as_mut_slice() else {
+        return Err("missing original parameter".into());
+    };
+    slot.bound = None;
+    let error = Format
+        .resolve_types(&types)
+        .expect_err("the default still requires a direction");
+    assert_eq!(
+        error.path(),
+        [ProjectionStep::Default(parameter.reference())]
+    );
+    assert_eq!(error.subject(), Some(&wire));
+    Ok(())
+}
+
+#[test]
+fn a_custom_decoder_requires_an_override_only_when_reading()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn read<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u8, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(decoder)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+    #[derive(Type, Serialize, serde::Deserialize)]
+    #[specta(collect = false)]
+    struct Code {
+        #[serde(deserialize_with = "read")]
+        digit: u8,
+    }
+    let decoded: Code = serde_json::from_str(r#"{"digit":"7"}"#)?;
+    assert_eq!(serde_json::to_string(&decoded)?, r#"{"digit":7}"#);
+    let types = Types::default().register::<Code>();
+    let sent = Phase::Serialize.resolve_types(&types)?;
+    let code = sent
+        .iter_unsorted()
+        .find(|ndt| ndt.name == "Code")
+        .ok_or("missing code")?;
+    let [(_, field)] = record_fields(code.ty.as_ref().ok_or("missing body")?) else {
+        return Err("missing digit".into());
+    };
+    assert_eq!(field.ty, Some(Primitive::u8.into()));
+    for error in [
+        Phase::Deserialize
+            .resolve_types(&types)
+            .expect_err("custom decoder"),
+        specta_serde::PhasesFormat
+            .resolve_types(&types)
+            .expect_err("custom decoder"),
+    ] {
+        assert_eq!(error.path(), [ProjectionStep::Field("digit".into())]);
+        assert_eq!(error.issue(), Some(&ProjectionIssue::DeserializeWith));
+        assert!(
+            matches!(error.kind(), ErrorKind::UnsupportedSerdeCustomCodec { attribute, .. } if attribute == "deserialize_with")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn set_uniqueness_follows_the_phase_of_each_argument() -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeSet;
+
+    #[derive(Type, Serialize, serde::Deserialize)]
+    #[specta(collect = false)]
+    struct Page<T> {
+        entries: T,
+    }
+
+    #[derive(Type, Serialize, serde::Deserialize)]
+    #[specta(collect = false)]
+    struct Directory {
+        page: Page<BTreeSet<String>>,
+    }
+
+    // Insertion coalesces duplicates after the decoder has accepted the sequence. A wire validator should still see both input elements.
+    let decoded: Directory = serde_json::from_str(r#"{"page":{"entries":["x","x"]}}"#)?;
+    assert_eq!(
+        serde_json::to_string(&decoded)?,
+        r#"{"page":{"entries":["x"]}}"#
+    );
+    let mut types = Types::default();
+    let directory = Directory::definition(&mut types);
+    let page = Page::<BTreeSet<String>>::definition(&mut types);
+    let projected = specta_serde::PhasesFormat.resolve_types(&types)?;
+    for phase in [Phase::Serialize, Phase::Deserialize] {
+        let selected = select_phase_datatype(&directory, &projected, phase);
+        let Some(body) = declaration(&projected, &selected).ty.as_ref() else {
+            return Err("missing directory definition".into());
+        };
+        let [(_, field)] = record_fields(body) else {
+            return Err("missing page field".into());
+        };
+        let selected_page = select_phase_datatype(&page, &projected, phase);
+        assert_eq!(field.ty.as_ref(), Some(&selected_page));
+        let DataType::Reference(Reference::Named(handle)) = &selected_page else {
+            return Err("missing shared page declaration".into());
+        };
+        assert_eq!(declaration(&projected, &selected_page).name, "Page");
+        let NamedReferenceType::Reference { generics, .. } = &handle.inner else {
+            return Err("expected a page reference".into());
+        };
+        let [(_, argument)] = generics.as_slice() else {
+            return Err("missing set argument".into());
+        };
+        let DataType::List(list) = inline_data_type(argument) else {
+            return Err("expected a set represented as an array".into());
+        };
+        assert_eq!(list.unique, phase == Phase::Serialize);
+        assert_eq!(inline_data_type(&list.ty), &Primitive::str.into());
+    }
+    Ok(())
 }
 
 #[derive(Type, Serialize, serde::Deserialize)]
@@ -61,6 +234,43 @@ fn inline_node(body: &DataType) -> (&Field, &DataType) {
     assert_eq!(payload_name, "payload");
     assert_eq!(children_name, "children");
     (payload, child_type(children))
+}
+
+#[test]
+fn specializing_a_recursive_inline_argument_preserves_the_original_cycle()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut types = Types::default();
+    let tree = InlineTree::<i32>::definition(&mut types);
+    let source = declaration(&types, &tree);
+    let [parameter] = source.generics.as_ref() else {
+        return Err("missing tree parameter".into());
+    };
+    let body = source.ty.as_ref().ok_or("missing tree body")?;
+    let (_, original) = inline_node(body);
+    let DataType::Reference(Reference::Named(original)) = original else {
+        return Err("missing recursive reference".into());
+    };
+    let symbolic = DataType::Generic(parameter.reference());
+    let concrete = DataType::Primitive(Primitive::i32);
+    let mut specialized = body.clone();
+    specialized.substitute_generics(&[(parameter.reference(), concrete.clone())]);
+    let remapped = specta_util::Remapper::new()
+        .rule(symbolic.clone(), concrete.clone())
+        .remap_dt(body.clone());
+    assert_eq!(specialized, remapped);
+    let (field, child) = inline_node(&specialized);
+    assert_eq!(
+        field.ty,
+        Some(DataType::Nullable(Box::new(concrete.clone())))
+    );
+    let DataType::Reference(Reference::Named(child)) = child else {
+        return Err("specialization removed the back edge".into());
+    };
+    assert!(matches!(&child.inner, NamedReferenceType::Recursive(_)));
+    assert_eq!(original.with_generics(vec![]), child.with_generics(vec![]));
+    assert!(matches!(child.generics(), [(_, actual)] if actual == &concrete));
+    assert!(matches!(original.generics(), [(_, actual)] if actual == &symbolic));
+    Ok(())
 }
 
 /// The inline body holds the fields, but the reference that ends the cycle holds the type arguments. Check the concrete and symbolic forms separately so substituting `i32` into a shared declaration cannot pass unnoticed.

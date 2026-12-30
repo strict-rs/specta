@@ -36,6 +36,8 @@ specta = { workspace = true, features = [
   "arrayvec",
   "smallvec1",
   "smallvec2",
+  "ipnetwork021",
+  "ipnetwork022",
   "geojson1",
   "bson3",
   "uhlc09",
@@ -43,6 +45,7 @@ specta = { workspace = true, features = [
   "url2",
   "jiff1",
   "bit-vec010",
+  "bevy_input020",
 ] }
 specta-go.workspace = true
 specta-jsonschema.workspace = true
@@ -64,6 +67,8 @@ specta-util = { workspace = true, features = ["serde"] } # TODO: Remove `serde` 
 
 serde = { workspace = true, default-features = true, features = ["std", "derive"] }
 trybuild.workspace = true
+ipnetwork021.workspace = true
+ipnetwork.workspace = true
 serde_json = { workspace = true, default-features = true }
 serde_html_form.workspace = true
 serde_yaml = { workspace = true, default-features = true }
@@ -90,6 +95,7 @@ error-stack.workspace = true
 bson = { workspace = true, features = ["compat-3-0-0"] }
 uhlc.workspace = true
 bit-vec = { workspace = true, features = ["serde"] }
+bevy_input.workspace = true
 jsonschema = { workspace = true, features = ["resolve-file"] }
 
 [lints]

@@ -219,6 +219,10 @@ impl fmt::Debug for RuntimeFn {
 /// Valibot language exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Valibot header and layout directly. The exporter owns raw source and framework callbacks."
+)]
 pub struct Valibot {
     /// Custom header prepended to exported files.
     pub header: Cow<'static, str>,
@@ -755,6 +759,10 @@ impl AsMut<Valibot> for Valibot {
 }
 
 /// Reference to the Valibot exporter for framework callbacks.
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Valibot callbacks inspect the public registry while the exporter tracks declarations already emitted by the callback."
+)]
 pub struct FrameworkExporter<'a> {
     exporter: &'a Valibot,
     format: Option<&'a dyn Format>,

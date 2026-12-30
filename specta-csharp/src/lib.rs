@@ -78,6 +78,10 @@ impl Visibility {
 /// C# language exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the C# namespace, visibility, and layout directly. Raw source and opaque mappings use the exporter methods."
+)]
 pub struct CSharp {
     /// Content written before generated declarations.
     pub header: Cow<'static, str>,

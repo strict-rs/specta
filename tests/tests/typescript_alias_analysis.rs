@@ -44,6 +44,29 @@ fn reference(handle: &NamedReference) -> DataType {
     handle.reference(vec![]).into()
 }
 
+#[test]
+fn a_recursive_alias_that_swaps_arguments_reaches_both_terminals()
+-> Result<(), Box<dyn std::error::Error>> {
+    use specta::datatype::GenericDefinition;
+
+    // The first terminal is U. One hop through Rotate<U, T> makes the same terminal T. Reusing the callee's first binding for the second argument would leave only U.
+    let mut types = Types::default();
+    let mut rotate = NamedDataType::new("Rotate");
+    let first = GenericDefinition::new("T".into(), None);
+    let second = GenericDefinition::new("U".into(), None);
+    rotate.generics = vec![first.clone(), second.clone()].into();
+    let handle = types.declare(rotate);
+    let swapped = handle.reference(vec![
+        (first.reference(), second.reference().into()),
+        (second.reference(), first.reference().into()),
+    ]);
+    types.get_mut(&handle).ok_or("missing recursive alias")?.ty =
+        Some(union([second.reference().into(), swapped.into()]));
+    let alias = primitives::export(&Typescript::default(), &types, types.iter_sorted(), "")?;
+    assert_eq!(alias.trim(), "export type Rotate<T, U> = U | T;");
+    Ok(())
+}
+
 fn assert_reported_declaration(error: &specta_typescript::Error, expected: &NamedDataType) {
     let reported = error
         .named_datatype()

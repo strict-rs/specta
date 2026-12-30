@@ -1,6 +1,3 @@
-import { expect, test } from "bun:test";
-import { deepStrictEqual } from "node:assert/strict";
-import * as v from "valibot";
 import {
   AllSkippedTupleVariantSchema,
   ContextualExternalWrapperSchema,
@@ -11,16 +8,13 @@ import {
   ExternalEnumSchema,
   FlattenSiblingEnumsSchema,
   FlattenedEnumNewtypeHolderSchema,
-  FlattenedExternalGenericSchema,
   FlattenedExternalMapSchema,
   FlattenedExternalOpenEnumSchema,
-  FlattenedMapEnumHolderSchema,
   FlattenedFiniteMapSchema,
+  FlattenedMapEnumHolderSchema,
   FlattenedStringMapSchema,
-  GenericMapSchema,
-  GenericSchema,
-  GenericMapHolderSchema,
   GenericFlattenHolderSchema,
+  GenericMapHolderSchema,
   MapOnlyExternalWrapperSchema,
   NarrowFloatsSchema,
   NestedFlattenedMapSchema,
@@ -32,347 +26,347 @@ import {
   RecursiveSchema,
   ReferencedFlattenSchema,
   UntaggedMatchingFieldSchema,
+  WireConstraintsSchema,
   WireTypesSchema,
-} from "./generated/bindings";
+  AlternatingSchema as alternatingSchema,
+  FlattenedExternalGenericSchema as flattenedExternalGenericSchema,
+  GenericMapSchema as genericMapSchema,
+  GenericSchema as genericSchema,
+  KeyedDefaultSchema as keyedDefaultSchema,
+} from './generated/bindings';
+import type { GenericSchema, InferInput, InferOutput } from 'valibot';
+import { LowLevelInlineSchema, LowLevelRecordSchema, LowLevelReferenceSchema } from './generated/low-level';
 import {
-  LowLevelInlineSchema,
-  LowLevelRecordSchema,
-  LowLevelReferenceSchema,
-} from "./generated/low-level";
-import { ManualNestedSchema } from "./generated/manual-files";
-import { AdaptedManualNamespaceTypeSchema } from "./generated/namespaces-manual";
+  alternatingKeys,
+  contextualCases,
+  emptyMaps,
+  externalConflict,
+  genericMaps,
+  highSurrogate,
+  invalidConstraints,
+  invalidGenericMaps,
+  keyFields,
+  lowSurrogate,
+  mapWrapperCases,
+  overflowI32,
+  payloadField,
+  populatedMaps,
+  protoField,
+  protoKey,
+  selectedRows,
+  sequence,
+  supplementary,
+  untaggedCases,
+  variants,
+  wireConstraints,
+  wrongLevels,
+  wrongRows,
+} from '../wire-cases';
+import { expect, expectTypeOf, it } from 'bun:test';
+import { partial, pipe, record, safeParse, string, transform } from 'valibot';
+import { AdaptedManualNamespaceTypeSchema } from './generated/namespaces-manual';
+import { ManualNestedSchema } from './generated/manual-files';
+import type { WireTypes } from './generated/bindings';
+import { deepStrictEqual } from 'node:assert/strict';
 
-const transformingNumber = v.pipe(v.string(), v.transform(Number));
-const TransformingGenericSchema = GenericSchema(transformingNumber);
-const lowercaseKey = v.pipe(v.string(), v.transform((key) => key.toLowerCase()));
-const LowercaseMapSchema = GenericMapSchema(v.string(), lowercaseKey);
-const transformingInput: v.InferInput<typeof TransformingGenericSchema> = {
-  first: "1",
-  second: "2",
+it('applies map key validators in defaults and at alternating depths', () => {
+  const rows = keyedDefaultSchema();
+  expect(safeParse(rows, selectedRows)).toMatchObject({ success: true, output: selectedRows });
+  expect(safeParse(rows, wrongRows).success).toBe(false);
+  const levels = alternatingSchema();
+  expect(safeParse(levels, alternatingKeys)).toMatchObject({ success: true, output: alternatingKeys });
+  for (const input of wrongLevels) {
+    expect(safeParse(levels, input).success).toBe(false);
+  }
+});
+
+it('checks the same Rust constraints on fields and record keys', () => {
+  expect(safeParse(WireConstraintsSchema, wireConstraints)).toMatchObject({ success: true, output: wireConstraints });
+  type Output = InferOutput<typeof WireConstraintsSchema>;
+  expectTypeOf<Output['active']>().toEqualTypeOf<true>();
+  expectTypeOf<Output['ratio']>().toEqualTypeOf<number>();
+  for (const input of invalidConstraints) {
+    expect(safeParse(WireConstraintsSchema, input).success).toBe(false);
+  }
+});
+
+const transformingNumber = pipe(string(), transform(Number));
+const transformingGeneric = genericSchema(transformingNumber);
+const lowercaseKey = pipe(
+  string(),
+  transform((key) => key.toLowerCase()),
+);
+const lowercaseMap = genericMapSchema(string(), lowercaseKey);
+const transformingInput: InferInput<typeof transformingGeneric> = {
+  first: '1',
+  second: '2',
 };
-const transformingOutput: v.InferOutput<typeof TransformingGenericSchema> = {
+const transformingOutput: InferOutput<typeof transformingGeneric> = {
   first: 1,
   second: 2,
 };
-// @ts-expect-error Transforming schemas accept strings, not their numeric outputs.
-const invalidTransformingInput: v.InferInput<typeof TransformingGenericSchema> = transformingOutput;
-void invalidTransformingInput;
+// @ts-expect-error The input uses strings even though the validator outputs numbers.
+const invalidTransformingInput: InferInput<typeof transformingGeneric> = transformingOutput;
 
 // Adapted object schemas intentionally expose only generic schema metadata.
 // @ts-expect-error Object combinators require a real Valibot ObjectSchema with entries metadata.
-v.partial(EmptyObjectSchema);
+partial(EmptyObjectSchema);
 
-const validWire = () => ({
-  character: "x",
+const fixedArray = 'fixed_array' satisfies keyof WireTypes;
+const validWire: WireTypes = {
+  character: 'x',
   floating: null,
-  fixed_array: [1, 2],
-  tuple: ["value", true],
-  integer_keys: {},
-  string_keys: {},
-  boolean_keys: {},
-  newtype_keys: {},
-  boolean_newtype_keys: {},
-  enum_keys: {},
-  generic_finite_keys: {},
-  nested_generic_finite_keys: {},
-  remote_keys: {},
-});
+  [fixedArray]: [sequence.first, sequence.second],
+  tuple: ['value', true],
+  ...emptyMaps,
+};
 
 // Explicit schema type arguments must always be backed by runtime schema arguments.
 // @ts-expect-error A custom generic cannot silently retain the default string schema.
-GenericSchema<v.GenericSchema<number>>();
+genericSchema<GenericSchema<number>>();
 
-test("generated schemas validate representative wire values", () => {
-  expect(v.safeParse(RecursiveSchema, { children: [{ children: [] }] }).success).toBe(true);
-  expect(v.safeParse(GenericSchema(), { first: "one", second: "two" }).success).toBe(true);
-  expect(v.safeParse(GenericSchema(), { first: "😀", second: "value" }).success).toBe(true);
-  expect(v.safeParse(WireTypesSchema, {
-    character: "😀",
-    floating: null,
-    fixed_array: [1, 2],
-    tuple: ["value", true],
-    integer_keys: { "-2": "value" },
-    string_keys: {},
-    boolean_keys: { true: "value" },
-    newtype_keys: { "42": "value" },
-    boolean_newtype_keys: { false: "value" },
-    enum_keys: { First: "value" },
-    generic_finite_keys: { First: "value" },
-    nested_generic_finite_keys: { First: "value" },
-    remote_keys: { "42": "value" },
-  }).success).toBe(true);
-  expect(v.parse(TransformingGenericSchema, transformingInput)).toEqual(transformingOutput);
-  expect(v.parse(LowercaseMapSchema, { values: { UPPER: "first", upper: "last" } })).toEqual({
-    values: { upper: "last" },
-  });
-  expect(v.safeParse(ExternalEnumSchema, { Newtype: "value", Tuple: [1, true] }).success).toBe(false);
-  expect(v.safeParse(ExternalEnumSchema, { Tuple: [1, true, false] }).success).toBe(false);
-  expect(v.safeParse(ContextualExternalWrapperSchema, { kind: "Value", Unit: null }).success).toBe(true);
-  expect(v.safeParse(ContextualExternalWrapperSchema, { kind: "Value", Newtype: 1 }).success).toBe(true);
-  expect(v.safeParse(ContextualExternalWrapperSchema, { kind: "Value", Unit: null, Newtype: 1 }).success).toBe(false);
-  expect(v.safeParse(MapOnlyExternalWrapperSchema, { kind: "Value", First: { value: 1 } }).success).toBe(true);
-  expect(v.safeParse(MapOnlyExternalWrapperSchema, { kind: "Value", Second: { label: "ok" } }).success).toBe(true);
-  expect(v.safeParse(MapOnlyExternalWrapperSchema, { kind: "Value", First: { value: 1 }, Second: { label: "no" } }).success).toBe(false);
-  expect(v.safeParse(UntaggedMatchingFieldSchema, { Variant: "value", extra: true }).success).toBe(true);
-  expect(v.safeParse(UntaggedMatchingFieldSchema, { extra: true }).success).toBe(true);
-  expect(v.parse(OptionalFlattenSchema, { id: "id", inner: "kept" })).toEqual({ id: "id", inner: "kept" });
-  expect(v.safeParse(OptionalFlattenSchema, { id: "id", inner: 1 }).success).toBe(false);
-  expect(v.safeParse(OptionalFlattenSchema, { id: "id", unrelated: 1 }).success).toBe(true);
-  expect(v.parse(ProtoFieldSchema, JSON.parse('{"__proto__":"value"}'))).toEqual(
-    JSON.parse('{"__proto__":"value"}'),
-  );
-  expect(v.safeParse(ProtoFieldSchema, {}).success).toBe(false);
-  expect(v.safeParse(EmptyObjectSchema, []).success).toBe(false);
-  expect(v.safeParse(EmptyObjectSchema, new Date()).success).toBe(false);
-  expect(v.safeParse(OptionalObjectSchema, []).success).toBe(false);
-  expect(v.parse(OptionalObjectSchema, {})).toEqual({});
-  expect(v.parse(OptionalObjectSchema, { value: null })).toEqual({ value: null });
-  expect(v.safeParse(OptionalObjectSchema, { value: undefined }).success).toBe(false);
-  expect(v.safeParse(ReferencedFlattenSchema, { id: "id", First: { value: 1 } }).success).toBe(true);
-  for (const value of [
-    { A: null, B: null },
-    { A: null, D: null },
-    { C: null, B: null },
-    { C: null, D: null },
-  ]) {
-    expect(v.safeParse(FlattenSiblingEnumsSchema, value).success).toBe(true);
+it('validates primitive, recursive, and generic wire values', () => {
+  expect(safeParse(RecursiveSchema, { children: [{ children: [] }] }).success).toBe(true);
+  expect(safeParse(genericSchema(), { first: 'one', second: 'two' }).success).toBe(true);
+  expect(safeParse(genericSchema(), { first: supplementary, second: 'value' }).success).toBe(true);
+  const sample = { ...validWire, ...populatedMaps, character: supplementary } satisfies WireTypes;
+  expect(safeParse(WireTypesSchema, sample)).toMatchObject({ success: true, output: sample });
+  expect(safeParse(GenericMapHolderSchema, genericMaps).success).toBe(true);
+  for (const input of invalidGenericMaps) {
+    expect(safeParse(GenericMapHolderSchema, input).success).toBe(false);
   }
-  expect(
-    v.safeParse(FlattenSiblingEnumsSchema, { A: null, C: null, B: null }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(FlattenSiblingEnumsSchema, { A: null, B: null, D: null }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(FlattenSiblingEnumsSchema, { A: null, B: null, extra: null }).success,
-  ).toBe(false);
-  expect(v.safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, A: null }).success).toBe(true);
-  expect(v.safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, B: null }).success).toBe(true);
-  expect(
-    v.safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, A: null, B: null }).success,
-  ).toBe(false);
-  expect(v.safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, extra: null }).success).toBe(false);
-  const flattenedStringMap = v.parse(FlattenedStringMapSchema, { id: 1, extra: "ok" });
-  deepStrictEqual(flattenedStringMap, { id: 1, extra: "ok" });
-  expect(v.safeParse(FlattenedStringMapSchema, { id: 1 }).success).toBe(true);
-  expect(v.safeParse(FlattenedStringMapSchema, { id: "1", extra: "ok" }).success).toBe(false);
-  expect(v.safeParse(FlattenedStringMapSchema, { id: 1, extra: 2 }).success).toBe(false);
-  const flattenedExternalMap = v.parse(FlattenedExternalMapSchema, {
-    id: 1,
-    wire_a: null,
-    extra: "ok",
-  });
-  deepStrictEqual(flattenedExternalMap, { id: 1, wire_a: null, extra: "ok" });
-  expect(v.safeParse(FlattenedExternalMapSchema, { id: 1, B: null, other: "ok" }).success).toBe(
-    true,
-  );
-  expect(v.safeParse(FlattenedExternalMapSchema, { id: 1, wire_a: null, extra: 2 }).success).toBe(
-    false,
-  );
-  expect(v.safeParse(FlattenedExternalMapSchema, { id: 1, wire_a: null, B: null }).success).toBe(
-    false,
-  );
-  expect(v.safeParse(FlattenedExternalMapSchema, { id: 1, extra: "ok" }).success).toBe(false);
-  expect(
-    v.safeParse(FlattenedExternalMapSchema, { id: 1, wire_a: "wrong", extra: "ok" }).success,
-  ).toBe(false);
-  const flattenedExternalOpenEnum = v.parse(FlattenedExternalOpenEnumSchema, {
-    wire_a: null,
-    kind: "WithMap",
-    extra: "ok",
-  });
-  deepStrictEqual(flattenedExternalOpenEnum, { wire_a: null, kind: "WithMap", extra: "ok" });
-  expect(
-    v.safeParse(FlattenedExternalOpenEnumSchema, {
-      wire_a: null,
-      kind: "WithMap",
-      extra: 2,
-    }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(FlattenedExternalOpenEnumSchema, {
-      wire_a: null,
-      B: null,
-      kind: "WithMap",
-    }).success,
-  ).toBe(false);
-  const flattenedExternalGeneric = v.parse(
-    FlattenedExternalGenericSchema(v.record(v.string(), v.string())),
-    { wire_a: null, extra: "ok" },
-  );
-  deepStrictEqual(flattenedExternalGeneric, { wire_a: null, extra: "ok" });
-  expect(
-    v.safeParse(FlattenedExternalGenericSchema(v.record(v.string(), v.string())), {
-      wire_a: null,
-      extra: 2,
-    }).success,
-  ).toBe(false);
-  const flattenedFiniteMap = v.parse(FlattenedFiniteMapSchema, { wire_id: 1, First: "ok" });
-  deepStrictEqual(flattenedFiniteMap, { wire_id: 1, First: "ok" });
-  expect(v.safeParse(FlattenedFiniteMapSchema, { wire_id: 1, Third: "no" }).success).toBe(false);
-  expect(v.safeParse(FlattenedFiniteMapSchema, { wire_id: "1", First: "ok" }).success).toBe(false);
-  expect(v.safeParse(OptionalFlattenedMapSchema, { id: 1 }).success).toBe(true);
-  expect(v.safeParse(OptionalFlattenedMapSchema, { id: 1, extra: "ok" }).success).toBe(true);
+});
+
+it('distinguishes the input and output of a transforming validator', () => {
+  expectTypeOf<typeof transformingInput>().not.toExtend<typeof transformingOutput>();
+  expect(safeParse(transformingGeneric, transformingInput)).toMatchObject({ success: true, output: transformingOutput });
+  expect(safeParse(transformingGeneric, invalidTransformingInput).success).toBe(false);
+  const upper = 'UPPER';
+  const parsed = safeParse(lowercaseMap, { values: { [upper]: 'first', upper: 'last' } });
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    expect(parsed.output).toEqual({ values: { upper: 'last' } });
+  }
+});
+
+it('validates the selected external tag and payload together', () => {
+  expect(safeParse(ExternalEnumSchema, externalConflict).success).toBe(false);
+  expect(safeParse(ExternalEnumSchema, { [variants.tuple]: [sequence.first, true, false] }).success).toBe(false);
+  for (const [input, accepted] of contextualCases) {
+    expect(safeParse(ContextualExternalWrapperSchema, input).success).toBe(accepted);
+  }
+  for (const [input, accepted] of mapWrapperCases) {
+    expect(safeParse(MapOnlyExternalWrapperSchema, input).success).toBe(accepted);
+  }
+  for (const input of untaggedCases) {
+    expect(safeParse(UntaggedMatchingFieldSchema, input).success).toBe(true);
+  }
+});
+
+it('distinguishes absent optional fields from malformed values', () => {
+  const input = { id: 'id', inner: 'kept' };
+  const parsed = safeParse(OptionalFlattenSchema, input);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    expect(parsed.output).toEqual(input);
+  }
+  expect(safeParse(OptionalFlattenSchema, { ...input, inner: 1 }).success).toBe(false);
+  expect(safeParse(OptionalFlattenSchema, { id: 'id', unrelated: 1 }).success).toBe(true);
+  expect(safeParse(EmptyObjectSchema, []).success).toBe(false);
+  expect(safeParse(EmptyObjectSchema, new Date()).success).toBe(false);
+  expect(safeParse(OptionalObjectSchema, []).success).toBe(false);
+  for (const fields of [{}, { [payloadField]: null }]) {
+    const result = safeParse(OptionalObjectSchema, fields);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.output).toEqual(fields);
+    }
+  }
+  expect(safeParse(OptionalObjectSchema, { [payloadField]: undefined }).success).toBe(false);
+  expect(safeParse(ReferencedFlattenSchema, { id: 'id', [variants.first]: { [payloadField]: 1 } }).success).toBe(true);
+});
+
+// Each sibling contributes one required key to the flattened object. The two choices are independent.
+const leftTags = ['A', 'C'] as const;
+const rightTags = ['B', 'D'] as const;
+const [tagA, tagC] = leftTags;
+const [tagB, tagD] = rightTags;
+
+it('combines one variant from each flattened enum', () => {
+  for (const left of leftTags) {
+    for (const right of rightTags) {
+      expect(safeParse(FlattenSiblingEnumsSchema, { [left]: null, [right]: null }).success).toBe(true);
+    }
+  }
+  const pair = { [tagA]: null, [tagB]: null };
+  for (const extra of [tagC, tagD, 'extra']) {
+    expect(safeParse(FlattenSiblingEnumsSchema, { ...pair, [extra]: null }).success).toBe(false);
+  }
+  for (const tag of [tagA, tagB]) {
+    expect(safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, [tag]: null }).success).toBe(true);
+  }
+  expect(safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, ...pair }).success).toBe(false);
+  expect(safeParse(FlattenedEnumNewtypeHolderSchema, { id: 1, extra: null }).success).toBe(false);
+  expect(safeParse(AllSkippedTupleVariantSchema, { [tagA]: [] }).success).toBe(true);
+  expect(safeParse(AllSkippedTupleVariantSchema, tagA).success).toBe(false);
+});
+
+const wireA = 'wire_a';
+const wireId = 'wire_id';
+const withExtra = { id: 1, extra: 'ok' };
+const invalidExtra = { ...withExtra, extra: 2 };
+
+it('keeps fixed fields outside the flattened map validator', () => {
+  const parsed = safeParse(FlattenedStringMapSchema, withExtra);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    deepStrictEqual(parsed.output, withExtra);
+  }
+  expect(safeParse(FlattenedStringMapSchema, { id: 1 }).success).toBe(true);
+  expect(safeParse(FlattenedStringMapSchema, { ...withExtra, id: '1' }).success).toBe(false);
+  expect(safeParse(FlattenedStringMapSchema, invalidExtra).success).toBe(false);
+  const input = { ...withExtra, [wireA]: null };
+  const external = safeParse(FlattenedExternalMapSchema, input);
+  expect(external.success).toBe(true);
+  if (external.success) {
+    deepStrictEqual(external.output, input);
+  }
+  expect(safeParse(FlattenedExternalMapSchema, { id: 1, [tagB]: null, other: 'ok' }).success).toBe(true);
+  for (const invalid of [{ ...input, extra: 2 }, { id: 1, [wireA]: null, [tagB]: null }, withExtra, { ...input, [wireA]: 'wrong' }]) {
+    expect(safeParse(FlattenedExternalMapSchema, invalid).success).toBe(false);
+  }
+});
+
+it('checks flattened maps with open, generic, and finite key sets', () => {
+  const input = { [wireA]: null, kind: 'WithMap', extra: 'ok' };
+  const open = safeParse(FlattenedExternalOpenEnumSchema, input);
+  expect(open.success).toBe(true);
+  if (open.success) {
+    deepStrictEqual(open.output, input);
+  }
+  expect(safeParse(FlattenedExternalOpenEnumSchema, { ...input, extra: 2 }).success).toBe(false);
+  expect(safeParse(FlattenedExternalOpenEnumSchema, { [wireA]: null, [tagB]: null, kind: input.kind }).success).toBe(false);
+
+  const schema = flattenedExternalGenericSchema(record(string(), string()));
+  const genericInput = { [wireA]: null, extra: 'ok' };
+  const generic = safeParse(schema, genericInput);
+  expect(generic.success).toBe(true);
+  if (generic.success) {
+    deepStrictEqual(generic.output, genericInput);
+  }
+  expect(safeParse(schema, { ...genericInput, extra: 2 }).success).toBe(false);
+
+  const finiteInput = { [wireId]: 1, [variants.first]: 'ok' };
+  const finite = safeParse(FlattenedFiniteMapSchema, finiteInput);
+  expect(finite.success).toBe(true);
+  if (finite.success) {
+    deepStrictEqual(finite.output, finiteInput);
+  }
+  expect(safeParse(FlattenedFiniteMapSchema, { [wireId]: 1, [variants.third]: 'no' }).success).toBe(false);
+  expect(safeParse(FlattenedFiniteMapSchema, { ...finiteInput, [wireId]: '1' }).success).toBe(false);
+});
+
+it('applies the enclosing declaration to nested maps', () => {
+  expect(safeParse(OptionalFlattenedMapSchema, { id: 1 }).success).toBe(true);
+  expect(safeParse(OptionalFlattenedMapSchema, withExtra).success).toBe(true);
   // Serde may treat an invalid optional flattened map as absent and ignore its unknown entries.
-  expect(v.safeParse(OptionalFlattenedMapSchema, { id: 1, extra: 2 }).success).toBe(true);
-  expect(
-    v.safeParse(GenericFlattenHolderSchema, { value: { id: 1, extra: "ok" } }).success,
-  ).toBe(true);
-  expect(
-    v.safeParse(GenericFlattenHolderSchema, { value: { id: 1, extra: 2 } }).success,
-  ).toBe(false);
-  expect(v.safeParse(CrossModuleFlattenedMapSchema, { id: 1, extra: "ok" }).success).toBe(true);
-  expect(v.safeParse(CrossModuleFlattenedMapSchema, { id: 1, extra: 2 }).success).toBe(false);
-  expect(
-    v.safeParse(NestedFlattenedMapSchema, { id: 1, name: "name", extra: "ok" }).success,
-  ).toBe(true);
-  expect(
-    v.safeParse(NestedFlattenedMapSchema, { id: 1, name: "name", extra: 2 }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(OverlappingNestedFlattenedMapSchema, { id: 1, extra: "ok" }).success,
-  ).toBe(true);
-  expect(
-    v.safeParse(OverlappingNestedFlattenedMapSchema, { id: 1, extra: 2 }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(FlattenedMapEnumHolderSchema, { id: 1, kind: "A", extra: "ok" }).success,
-  ).toBe(true);
-  expect(
-    v.safeParse(FlattenedMapEnumHolderSchema, { id: 1, kind: "A", extra: 2 }).success,
-  ).toBe(false);
-  expect(v.safeParse(AllSkippedTupleVariantSchema, { A: [] }).success).toBe(true);
-  expect(v.safeParse(AllSkippedTupleVariantSchema, "A").success).toBe(false);
-  const dangerousFlatten = JSON.parse(
-    '{"__proto__":"proto","constructor":"constructor","prototype":"prototype","First":{"value":1}}',
-  );
-  expect(v.parse(DangerousReferencedFlattenSchema, dangerousFlatten)).toEqual(dangerousFlatten);
-  expect(v.parse(DefaultTupleSchema, [1])).toEqual([1]);
-  expect(v.safeParse(DefaultTupleSchema, [1, undefined]).success).toBe(false);
-  expect(v.safeParse(GenericMapHolderSchema, {
-    booleans: { values: { true: "yes" } },
-    integers: { values: { "-2": "value" } },
-    finite: { values: { First: "value" } },
-    chained: { marker: true, values: { false: "value" } },
-  }).success).toBe(true);
-  expect(v.safeParse(GenericMapHolderSchema, {
-    booleans: { values: { invalid: "no" } },
-    integers: { values: { nope: "no" } },
-    finite: { values: { Third: "no" } },
-    chained: { marker: true, values: { invalid: "no" } },
-  }).success).toBe(false);
-});
-
-test("generated schemas reject invalid primitive wire values", () => {
-  expect(v.safeParse(WireTypesSchema, {
-    character: "too long",
-    floating: null,
-    fixed_array: [1, 2],
-    tuple: ["value", true],
-    integer_keys: { invalid: "value" },
-    string_keys: {},
-    boolean_keys: {},
-    newtype_keys: {},
-    boolean_newtype_keys: {},
-    enum_keys: {},
-    generic_finite_keys: {},
-    nested_generic_finite_keys: {},
-    remote_keys: {},
-  }).success).toBe(false);
-
-  expect(v.safeParse(WireTypesSchema, {
-    character: "x",
-    floating: null,
-    fixed_array: [1, 2],
-    tuple: ["value", true],
-    integer_keys: { "2147483648": "out of range" },
-    string_keys: {},
-    boolean_keys: {},
-    newtype_keys: {},
-    boolean_newtype_keys: {},
-    enum_keys: {},
-    generic_finite_keys: {},
-    nested_generic_finite_keys: {},
-    remote_keys: {},
-  }).success).toBe(false);
-
-  expect(v.safeParse(WireTypesSchema, {
-    character: "\ud800",
-    floating: Infinity,
-    fixed_array: [1, 2, 3],
-    tuple: ["value", true, false],
-    integer_keys: {},
-    string_keys: [],
-    boolean_keys: {},
-    newtype_keys: {},
-    boolean_newtype_keys: {},
-    enum_keys: {},
-    generic_finite_keys: {},
-    nested_generic_finite_keys: {},
-    remote_keys: {},
-  }).success).toBe(false);
-
-  expect(v.safeParse(WireTypesSchema, { ...validWire(), character: "\ud800" }).success).toBe(false);
-  expect(v.safeParse(WireTypesSchema, { ...validWire(), character: "\udc00" }).success).toBe(false);
-  expect(v.safeParse(GenericSchema(), { first: "\ud800", second: "value" }).success).toBe(false);
-  expect(v.safeParse(GenericSchema(), { first: "\udc00", second: "value" }).success).toBe(false);
-  expect(v.safeParse(WireTypesSchema, { ...validWire(), floating: Infinity }).success).toBe(false);
-  expect(v.safeParse(NarrowFloatsSchema, { single: 3.4028235e38 }).success).toBe(true);
-  expect(v.safeParse(NarrowFloatsSchema, { single: 3.4028236e38 }).success).toBe(false);
-  expect(v.safeParse(WireTypesSchema, { ...validWire(), fixed_array: [1, 2, 3] }).success).toBe(false);
-  expect(v.safeParse(WireTypesSchema, { ...validWire(), tuple: ["value", true, false] }).success).toBe(false);
-  expect(v.safeParse(WireTypesSchema, { ...validWire(), string_keys: [] }).success).toBe(false);
-  expect(
-    v.safeParse(WireTypesSchema, { ...validWire(), string_keys: { ["\ud800"]: "value" } }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(WireTypesSchema, { ...validWire(), string_keys: { ["\udc00"]: "value" } }).success,
-  ).toBe(false);
-  expect(
-    v.safeParse(WireTypesSchema, { ...validWire(), string_keys: { ["😀"]: "value" } }).success,
-  ).toBe(true);
-});
-
-test("record schemas preserve and validate prototype-sensitive keys", () => {
-  const stringKeys = JSON.parse(
-    '{"__proto__":"proto","constructor":"constructor","prototype":"prototype"}',
-  );
-  const wire = {
-    character: "x",
-    floating: null,
-    fixed_array: [1, 2],
-    tuple: ["value", true],
-    integer_keys: {},
-    string_keys: stringKeys,
-    boolean_keys: {},
-    newtype_keys: {},
-    boolean_newtype_keys: {},
-    enum_keys: {},
-    generic_finite_keys: {},
-    nested_generic_finite_keys: {},
-    remote_keys: {},
-  };
-  expect(v.parse(WireTypesSchema, wire).string_keys).toEqual(stringKeys);
-
-  for (const key of ["__proto__", "constructor", "prototype"]) {
-    const invalid = JSON.parse(`{"${key}":1}`);
-    expect(v.safeParse(WireTypesSchema, { ...wire, string_keys: invalid }).success).toBe(false);
+  expect(safeParse(OptionalFlattenedMapSchema, invalidExtra).success).toBe(true);
+  for (const [input, accepted] of [
+    [withExtra, true],
+    [invalidExtra, false],
+  ] as const) {
+    expect(safeParse(GenericFlattenHolderSchema, { [payloadField]: input }).success).toBe(accepted);
+    expect(safeParse(CrossModuleFlattenedMapSchema, input).success).toBe(accepted);
+    expect(safeParse(NestedFlattenedMapSchema, { ...input, name: 'name' }).success).toBe(accepted);
+    expect(safeParse(OverlappingNestedFlattenedMapSchema, input).success).toBe(accepted);
+    expect(safeParse(FlattenedMapEnumHolderSchema, { ...input, kind: tagA }).success).toBe(accepted);
   }
 });
 
-test("low-level schemas compose with the public runtime helpers", () => {
-  const value = JSON.parse('{"__proto__":"proto","constructor":"constructor"}');
-  expect(v.parse(LowLevelInlineSchema, value)).toEqual(value);
-  expect(v.parse(LowLevelRecordSchema, value)).toEqual(value);
-  expect(v.safeParse(LowLevelInlineSchema, { ["\ud800"]: "value" }).success).toBe(false);
-  expect(v.safeParse(LowLevelReferenceSchema, {}).success).toBe(true);
-  expect(v.safeParse(LowLevelReferenceSchema, []).success).toBe(false);
+it('applies defaults to omitted tuple entries only', () => {
+  const required = [sequence.first] satisfies [number];
+  const parsed = safeParse(DefaultTupleSchema, required);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    expect(parsed.output).toEqual(required);
+  }
+  expect(safeParse(DefaultTupleSchema, [...required, undefined]).success).toBe(false);
 });
 
-test("manual namespace exports are initialized before framework adapters", () => {
-  expect(v.parse(AdaptedManualNamespaceTypeSchema, "value")).toBe("value");
+it('rejects invalid primitive wire values', () => {
+  const tooMany = [...validWire[fixedArray], sequence.third];
+  const extraElement = ['value', true, false];
+  for (const invalid of [
+    { character: 'too long', [keyFields.integers]: { invalid: 'value' } },
+    { [keyFields.integers]: { [overflowI32]: 'out of range' } },
+    { character: highSurrogate, floating: Infinity, [fixedArray]: tooMany, tuple: extraElement, [keyFields.strings]: [] },
+    { floating: Infinity },
+    { [fixedArray]: tooMany },
+    { tuple: extraElement },
+    { [keyFields.strings]: [] },
+  ]) {
+    expect(safeParse(WireTypesSchema, { ...validWire, ...invalid }).success).toBe(false);
+  }
+  for (const surrogate of [highSurrogate, lowSurrogate]) {
+    expect(safeParse(WireTypesSchema, { ...validWire, character: surrogate }).success).toBe(false);
+    expect(safeParse(genericSchema(), { first: surrogate, second: 'value' }).success).toBe(false);
+    expect(safeParse(WireTypesSchema, { ...validWire, [keyFields.strings]: { [surrogate]: 'value' } }).success).toBe(false);
+  }
+  expect(safeParse(WireTypesSchema, { ...validWire, [keyFields.strings]: { [supplementary]: 'value' } }).success).toBe(true);
+  const largestSingle = 3.4028235e38;
+  const outOfRange = 3.4028236e38;
+  expect(safeParse(NarrowFloatsSchema, { single: largestSingle }).success).toBe(true);
+  expect(safeParse(NarrowFloatsSchema, { single: outOfRange }).success).toBe(false);
 });
 
-test("manual file exports resolve aliases from the runtime module", () => {
-  expect(v.parse(ManualNestedSchema, "value")).toBe("value");
+const reservedKeys = { [protoKey]: 'proto', constructor: 'constructor', prototype: 'prototype' };
+
+it('retains prototype-sensitive fields on direct and flattened records', () => {
+  const proto = safeParse(ProtoFieldSchema, protoField);
+  expect(proto.success).toBe(true);
+  if (proto.success) {
+    expect(proto.output).toEqual(protoField);
+    expect(Object.hasOwn(proto.output, protoKey)).toBe(true);
+  }
+  expect(safeParse(ProtoFieldSchema, {}).success).toBe(false);
+  const flattened = { ...reservedKeys, [variants.first]: { [payloadField]: 1 } };
+  const parsed = safeParse(DangerousReferencedFlattenSchema, flattened);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    expect(parsed.output).toEqual(flattened);
+  }
+});
+
+it('preserves and validates prototype-sensitive map keys', () => {
+  const wire = { ...validWire, [keyFields.strings]: reservedKeys };
+  const parsed = safeParse(WireTypesSchema, wire);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    expect(parsed.output[keyFields.strings]).toEqual(reservedKeys);
+  }
+  for (const key of Object.keys(reservedKeys)) {
+    expect(safeParse(WireTypesSchema, { ...wire, [keyFields.strings]: { [key]: 1 } }).success).toBe(false);
+  }
+});
+
+it('composes low-level schemas with the public runtime helpers', () => {
+  const input = { [protoKey]: 'proto', constructor: 'constructor' };
+  for (const schema of [LowLevelInlineSchema, LowLevelRecordSchema]) {
+    const parsed = safeParse(schema, input);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.output).toEqual(input);
+    }
+  }
+  expect(safeParse(LowLevelInlineSchema, { [highSurrogate]: 'value' }).success).toBe(false);
+  expect(safeParse(LowLevelReferenceSchema, {}).success).toBe(true);
+  expect(safeParse(LowLevelReferenceSchema, []).success).toBe(false);
+});
+
+it('initializes manual namespace exports before framework adapters', () => {
+  expect(safeParse(AdaptedManualNamespaceTypeSchema, 'value')).toMatchObject({ success: true, output: 'value' });
+});
+
+it('resolves manual file aliases from the runtime module', () => {
+  expect(safeParse(ManualNestedSchema, 'value')).toMatchObject({ success: true, output: 'value' });
 });

@@ -75,6 +75,10 @@ pub enum NamingConvention {
 /// Kotlin language exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set Kotlin declaration and serialization options directly. The exporter manages raw source separately."
+)]
 pub struct Kotlin {
     /// Content prepended to every generated file.
     pub header: Cow<'static, str>,

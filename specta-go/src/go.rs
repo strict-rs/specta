@@ -23,6 +23,10 @@ impl fmt::Display for Layout {
 /// Go language exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Go header and layout directly. Package and prelude state stay internal."
+)]
 pub struct Go {
     /// Custom text placed before the generated-file notice.
     pub header: Cow<'static, str>,

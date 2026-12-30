@@ -2,7 +2,7 @@
 name = "specta"
 publish = ["cargo-strict"]
 description = "Easily export your Rust types to other languages"
-version = "2.0.0-rc.29"
+version = "2.0.0-rc.30"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
 edition.workspace = true
 rust-version.workspace = true
@@ -74,7 +74,9 @@ smallvec1 = ["dep:smallvec1"]
 ## [smallvec](https://docs.rs/smallvec) 2.x
 smallvec2 = ["dep:smallvec"]
 ## [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
-ipnetwork021 = ["dep:ipnetwork"]
+ipnetwork021 = ["dep:ipnetwork021"]
+## [ipnetwork](https://docs.rs/ipnetwork) 0.22.x
+ipnetwork022 = ["dep:ipnetwork"]
 ## [mac_address](https://docs.rs/mac_address) 1.x
 mac_address1 = ["dep:mac_address"]
 ## [bit-vec](https://docs.rs/bit-vec) 0.10.x
@@ -133,6 +135,7 @@ smol_str = { workspace = true, optional = true }
 arrayvec = { workspace = true, optional = true }
 smallvec1 = { workspace = true, optional = true }
 smallvec = { workspace = true, optional = true }
+ipnetwork021 = { workspace = true, optional = true }
 ipnetwork = { workspace = true, optional = true }
 mac_address = { workspace = true, optional = true }
 bit-vec = { workspace = true, optional = true }

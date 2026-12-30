@@ -53,6 +53,10 @@ impl fmt::Debug for RuntimeFn {
 /// Effect language exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Effect header and layout directly. The exporter owns raw source and framework callbacks."
+)]
 pub struct Effect {
     /// Custom header prepended to exported files.
     pub header: Cow<'static, str>,
@@ -592,6 +596,10 @@ impl AsMut<Effect> for Effect {
 }
 
 /// Reference to the Effect exporter for framework callbacks.
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Effect callbacks inspect the public registry while the exporter tracks declarations already emitted by the callback."
+)]
 pub struct FrameworkExporter<'a> {
     exporter: &'a Effect,
     format: Option<&'a dyn Format>,
@@ -674,11 +682,11 @@ impl FrameworkExporter<'_> {
             ndts.retain(|ndt| ndt.ty.is_none() || seen.insert(manual_export_identity(ndt)));
         }
 
-        let mapped = ndts.iter().map(|ndt| (*ndt).clone()).collect::<Vec<_>>();
+        // Keep the original borrows. A recursive reference can identify the registered declaration even when multiple declarations share a source location.
         let rendered = if self.layout == Layout::Namespaces {
-            render_manual_namespace_types(self, self.types, &mapped, indent, &already_exported)?
+            render_manual_namespace_types(self, self.types, &ndts, indent, &already_exported)?
         } else {
-            primitives::export(self, self.types, mapped.iter(), indent)?
+            primitives::export(self, self.types, ndts.iter().copied(), indent)?
         };
         self.manually_exported_user_types.borrow_mut().extend(
             ndts.into_iter()
@@ -715,12 +723,12 @@ fn validate_manual_file_type_names<'a>(
 fn render_manual_namespace_types(
     exporter: &Effect,
     types: &Types,
-    ndts: &[NamedDataType],
+    ndts: &[&NamedDataType],
     indent: &str,
     already_exported: &HashSet<(String, String)>,
 ) -> Result<String, Error> {
     let mut modules = BTreeMap::<&str, Vec<&NamedDataType>>::new();
-    for ndt in ndts.iter().filter(|ndt| ndt.ty.is_some()) {
+    for ndt in ndts.iter().copied().filter(|ndt| ndt.ty.is_some()) {
         modules
             .entry(ndt.module_path.as_ref())
             .or_default()
@@ -1092,15 +1100,7 @@ fn render_flat_types<'a>(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut type_render_stack = Vec::new();
-    primitives::export_internal(
-        s,
-        exporter,
-        types,
-        ndts.into_iter(),
-        indent,
-        &mut type_render_stack,
-    )?;
+    primitives::export_internal(s, exporter, types, ndts.into_iter(), indent)?;
 
     Ok(exports)
 }

@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.strict.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "types": ["node"],
+    // The runtime fixtures already install the Node declarations with Bun's types. These two scripts run on Node without installing a package in the repository root.
+    "typeRoots": [
+      "../tests/effect-typecheck/node_modules/@types",
+      "../tests/valibot-typecheck/node_modules/@types",
+      "../tests/zod-typecheck/node_modules/@types"
+    ]
+  },
+  "include": ["features.js", "links.js"]
+}

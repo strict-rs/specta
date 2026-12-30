@@ -1,14 +1,16 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
+    ops::Bound,
 };
 
 use serde_json::{Map, Number, Value};
 use specta::{
     Types,
     datatype::{
-        DataType, Deprecated, Enum, Field, Fields, Generic, List, Map as SpectaMap, NamedDataType,
-        NamedReference, NamedReferenceType, Primitive, Reference, Struct, Tuple, Variant,
+        DataType, Deprecated, Enum, Field, Fields, Generic, LengthUnit, List, Literal,
+        Map as SpectaMap, NamedDataType, NamedReference, NamedReferenceType, Primitive, Reference,
+        Refinement, Struct, Tuple, Variant,
     },
 };
 
@@ -347,7 +349,17 @@ impl<'a> Renderer<'a> {
             DataType::Primitive(primitive) => Ok(self.primitive_schema(primitive)),
             DataType::List(list) => self.render_list(list, generics, path, depth),
             DataType::Map(map) => self.render_map(map, generics, path, depth),
-            DataType::Struct(strct) => self.render_struct(strct, generics, path, depth),
+            DataType::Struct(strct) => self.render_struct(
+                strct,
+                generics,
+                path,
+                depth,
+                self.deny_unknown_fields(
+                    strct
+                        .attributes
+                        .contains_key("serde:container:deny_unknown_fields"),
+                ),
+            ),
             DataType::Enum(enm) => self.render_enum(enm, generics, path, depth),
             DataType::Tuple(tuple) => self.render_tuple(tuple, generics, path, depth),
             DataType::Nullable(inner) => Ok(object([(
@@ -475,9 +487,7 @@ impl<'a> Renderer<'a> {
         has_siblings: bool,
     ) -> Result<Value, Error> {
         match dt {
-            DataType::Struct(strct) => {
-                self.render_fields(&strct.fields, generics, path, depth, false)
-            }
+            DataType::Struct(strct) => self.render_struct(strct, generics, path, depth, false),
             DataType::Enum(group)
                 if has_siblings && group.attributes.contains_key("specta_serde:alias_union") =>
             {
@@ -522,13 +532,9 @@ impl<'a> Renderer<'a> {
                     let resolved_generics =
                         self.resolve_generics(ndt, reference_generics, generics);
                     match &ndt.ty {
-                        Some(DataType::Struct(strct)) => self.render_fields(
-                            &strct.fields,
-                            &resolved_generics,
-                            path,
-                            depth,
-                            false,
-                        ),
+                        Some(DataType::Struct(strct)) => {
+                            self.render_struct(strct, &resolved_generics, path, depth, false)
+                        }
                         _ => self.render_named_reference(reference, generics, path, depth),
                     }
                 }
@@ -717,7 +723,7 @@ impl<'a> Renderer<'a> {
                 _ => false,
             },
             DataType::Enum(enm) => {
-                let untagged = enm.attributes.contains_key("serde:container:untagged");
+                let untagged = untagged(enm);
                 let rewritten = enm
                     .attributes
                     .contains_key("specta_serde:enum_repr_rewritten");
@@ -779,39 +785,12 @@ impl<'a> Renderer<'a> {
                 "enum",
                 Value::Array(vec![string("false"), string("true")]),
             )])),
-            DataType::Primitive(Primitive::i8) => Some(pattern_schema(
-                &signed_integer_key_pattern(i8::MIN.unsigned_abs().into(), i8::MAX as u128),
-            )),
-            DataType::Primitive(Primitive::i16) => Some(pattern_schema(
-                &signed_integer_key_pattern(i16::MIN.unsigned_abs().into(), i16::MAX as u128),
-            )),
-            DataType::Primitive(Primitive::i32) => Some(pattern_schema(
-                &signed_integer_key_pattern(i32::MIN.unsigned_abs().into(), i32::MAX as u128),
-            )),
-            DataType::Primitive(Primitive::i64) => Some(pattern_schema(
-                &signed_integer_key_pattern(i64::MIN.unsigned_abs().into(), i64::MAX as u128),
-            )),
-            DataType::Primitive(Primitive::i128) => Some(pattern_schema(
-                &signed_integer_key_pattern(i128::MIN.unsigned_abs(), i128::MAX as u128),
-            )),
+            DataType::Primitive(primitive) if let Some(limits) = primitive.integer_limits() => {
+                Some(decimal_schema(limits))
+            }
             DataType::Primitive(Primitive::isize) => Some(pattern_schema(
                 &signed_integer_key_pattern(isize::MIN.unsigned_abs() as u128, isize::MAX as u128),
             )),
-            DataType::Primitive(Primitive::u8) => Some(pattern_schema(
-                &unsigned_integer_key_pattern(u8::MAX.into()),
-            )),
-            DataType::Primitive(Primitive::u16) => Some(pattern_schema(
-                &unsigned_integer_key_pattern(u16::MAX.into()),
-            )),
-            DataType::Primitive(Primitive::u32) => Some(pattern_schema(
-                &unsigned_integer_key_pattern(u32::MAX.into()),
-            )),
-            DataType::Primitive(Primitive::u64) => Some(pattern_schema(
-                &unsigned_integer_key_pattern(u64::MAX.into()),
-            )),
-            DataType::Primitive(Primitive::u128) => {
-                Some(pattern_schema(&unsigned_integer_key_pattern(u128::MAX)))
-            }
             DataType::Primitive(Primitive::usize) => Some(pattern_schema(
                 &unsigned_integer_key_pattern(usize::MAX as u128),
             )),
@@ -825,6 +804,12 @@ impl<'a> Renderer<'a> {
                 .map(|ty| self.map_key_schema(ty, generics, path, depth + 1))
                 .transpose()?
                 .flatten(),
+            DataType::Struct(strct) if let Some((rule, payload)) = refinement(strct, path)? => {
+                let inner = self
+                    .map_key_schema(payload, generics, path, depth + 1)?
+                    .unwrap_or_else(|| object([("type", string("string"))]));
+                Some(constrain(inner, rule, payload, path, Position::Key)?)
+            }
             DataType::Struct(strct) => match &strct.fields {
                 Fields::Unnamed(fields) => fields
                     .fields
@@ -837,7 +822,7 @@ impl<'a> Renderer<'a> {
                 Fields::Unit | Fields::Named(_) => None,
             },
             DataType::Enum(enm) => {
-                let untagged = enm.attributes.contains_key("serde:container:untagged");
+                let untagged = untagged(enm);
                 let rewritten = enm
                     .attributes
                     .contains_key("specta_serde:enum_repr_rewritten");
@@ -941,12 +926,12 @@ impl<'a> Renderer<'a> {
         generics: &Generics,
         path: &str,
         depth: usize,
+        deny: bool,
     ) -> Result<Value, Error> {
-        let deny = self.deny_unknown_fields(
-            strct
-                .attributes
-                .contains_key("serde:container:deny_unknown_fields"),
-        );
+        if let Some((rule, payload)) = refinement(strct, path)? {
+            let inner = self.render_datatype(payload, generics, path, depth + 1)?;
+            return constrain(inner, rule, payload, path, Position::Value);
+        }
         self.render_fields(&strct.fields, generics, path, depth, deny)
     }
 
@@ -1100,7 +1085,7 @@ impl<'a> Renderer<'a> {
         path: &str,
         depth: usize,
     ) -> Result<Value, Error> {
-        let untagged = enm.attributes.contains_key("serde:container:untagged");
+        let untagged = untagged(enm);
         let rewritten = enm
             .attributes
             .contains_key("specta_serde:enum_repr_rewritten");
@@ -1699,6 +1684,103 @@ fn number_format(primitive: &Primitive) -> Option<&'static str> {
     }
 }
 
+// The variants of a phase wrapper identify the direction to the caller. Their names never appear on the wire, and both directions may accept the same value.
+fn untagged(enm: &Enum) -> bool {
+    enm.attributes.contains_key("serde:container:untagged")
+        || enm.attributes.contains_key("specta:phase_wrapper")
+}
+
+fn refinement<'a>(
+    st: &'a Struct,
+    path: &str,
+) -> Result<Option<(&'a Refinement, &'a DataType)>, Error> {
+    st.refinement().map_err(|source| Error::InvalidRefinement {
+        path: path.into(),
+        source,
+    })
+}
+
+#[derive(PartialEq, Eq)]
+enum Position {
+    Key,
+    Value,
+}
+
+fn constrain(
+    inner: Value,
+    rule: &Refinement,
+    payload: &DataType,
+    path: &str,
+    position: Position,
+) -> Result<Value, Error> {
+    let unsupported = || Error::InvalidRefinement {
+        path: path.into(),
+        source: rule.unsupported(payload),
+    };
+    let length = |minimum: &str, maximum: &str, min, max| {
+        let mut schema = Map::from_iter([(minimum.into(), number(min))]);
+        if let Some(limit) = max {
+            schema.insert(maximum.into(), number(limit));
+        }
+        Value::Object(schema)
+    };
+    let addition = match rule {
+        Refinement::Brand(_) => return Ok(inner),
+        Refinement::Literal(value) => {
+            let literal = match (position, value) {
+                (Position::Key, value) => string(value.property_name()),
+                (_, Literal::Boolean(value)) => Value::Bool(*value),
+                (_, Literal::String(value)) => string(value),
+                (_, Literal::Integer(value)) => Value::Number((*value).into()),
+            };
+            return Ok(object([("const", literal)]));
+        }
+        Refinement::NonZero => {
+            let zero = if position == Position::Key {
+                string("0")
+            } else {
+                number(0)
+            };
+            object([("not", object([("const", zero)]))])
+        }
+        Refinement::Decimal(width) => {
+            decimal_schema(width.integer_limits().ok_or_else(unsupported)?)
+        }
+        Refinement::Number { min, max } if position == Position::Value => {
+            let mut schema = Map::new();
+            for (bound, inclusive, exclusive) in [
+                (min, "minimum", "exclusiveMinimum"),
+                (max, "maximum", "exclusiveMaximum"),
+            ] {
+                let (name, endpoint) = match bound {
+                    Bound::Included(value) => (inclusive, value),
+                    Bound::Excluded(value) => (exclusive, value),
+                    Bound::Unbounded => continue,
+                };
+                schema.insert(
+                    name.into(),
+                    Value::Number(Number::from_f64(endpoint.get()).ok_or_else(unsupported)?),
+                );
+            }
+            if schema.is_empty() {
+                return Ok(inner);
+            }
+            Value::Object(schema)
+        }
+        Refinement::Cardinality { min, max } => length("minItems", "maxItems", *min, *max),
+        Refinement::Unique => object([("uniqueItems", Value::Bool(true))]),
+        Refinement::Text {
+            unit: LengthUnit::UnicodeScalars,
+            min,
+            max,
+        } => length("minLength", "maxLength", *min, *max),
+        // JSON Schema counts Unicode code points. Numeric keywords have no effect on object keys because the instance at that position is a string.
+        Refinement::Text { .. } | Refinement::Number { .. } => return Err(unsupported()),
+    };
+    // Keep both the payload and the refinement. Replacing `maximum` could otherwise widen an integer beyond its Rust width.
+    Ok(object([("allOf", Value::Array(vec![inner, addition]))]))
+}
+
 fn primitive_schema(primitive: &Primitive) -> Value {
     match primitive {
         Primitive::bool => object([("type", string("boolean"))]),
@@ -1749,22 +1831,33 @@ fn pattern_schema(pattern: &str) -> Value {
     object([("type", string("string")), ("pattern", string(pattern))])
 }
 
+fn decimal_schema((negative, positive): (Option<u128>, u128)) -> Value {
+    let pattern = match negative {
+        Some(negative) => signed_integer_key_pattern(negative, positive),
+        None => unsigned_integer_key_pattern(positive),
+    };
+    pattern_schema(&pattern)
+}
+
 fn unsigned_integer_key_pattern(maximum: u128) -> String {
-    format!("^({})$", bounded_decimal_pattern(maximum))
+    format!("^({})$", bounded_decimal_pattern(maximum, true))
 }
 
 fn signed_integer_key_pattern(negative_maximum: u128, positive_maximum: u128) -> String {
     format!(
         "^({}|-({}))$",
-        bounded_decimal_pattern(positive_maximum),
-        bounded_decimal_pattern(negative_maximum)
+        bounded_decimal_pattern(positive_maximum, true),
+        bounded_decimal_pattern(negative_maximum, false)
     )
 }
 
-fn bounded_decimal_pattern(maximum: u128) -> String {
+fn bounded_decimal_pattern(maximum: u128, include_zero: bool) -> String {
     let maximum = maximum.to_string();
     let digits = maximum.as_bytes();
-    let mut alternatives = vec!["0".to_string()];
+    let mut alternatives = Vec::new();
+    if include_zero {
+        alternatives.push("0".to_string());
+    }
 
     if digits.len() == 2 {
         alternatives.push("[1-9]".to_string());

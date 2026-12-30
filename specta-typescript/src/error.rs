@@ -1,8 +1,66 @@
 use std::{borrow::Cow, error, fmt, io, panic::Location, path::PathBuf};
 
-use specta::datatype::{NamedDataType, OpaqueReference, RecursiveInlineType};
+use specta::{
+    Types,
+    datatype::{
+        DataType, Declaration, NamedDataType, NamedReference, OpaqueReference, Primitive,
+        RecursiveInlineType,
+    },
+};
 
 use crate::Layout;
+
+/// One side of a collision in an exported TypeScript scope.
+#[derive(Debug)]
+pub enum ExportSource {
+    /// A type or value emitted for a Rust declaration.
+    Declaration(Box<Declaration>),
+    /// A module re-export, with its original Rust module path.
+    Namespace(String),
+}
+
+impl ExportSource {
+    /// Capture the declaration only once an exported name conflicts.
+    pub fn declaration(types: &Types, ndt: &NamedDataType) -> Self {
+        Self::Declaration(Box::new(Declaration::capture(types, ndt)))
+    }
+}
+
+impl fmt::Display for ExportSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Declaration(source) => source.datatype.location.fmt(f),
+            Self::Namespace(module) => f.write_str(module),
+        }
+    }
+}
+
+/// The two exports that would bind the same identifier in one scope.
+#[derive(Debug)]
+pub struct NameCollision {
+    /// The identifier after applying the configured naming policy.
+    pub name: String,
+    /// The first binding in the scope.
+    pub first: ExportSource,
+    /// The binding that conflicts with the first.
+    pub second: ExportSource,
+}
+
+impl NameCollision {
+    /// Preserve both registered identities even when source locations coincide.
+    pub fn declarations(
+        name: String,
+        types: &Types,
+        first: &NamedDataType,
+        second: &NamedDataType,
+    ) -> Self {
+        Self {
+            name,
+            first: ExportSource::declaration(types, first),
+            second: ExportSource::declaration(types, second),
+        }
+    }
+}
 
 /// The error type for the TypeScript exporter.
 ///
@@ -105,8 +163,8 @@ use crate::Layout;
 /// | `Fail` | nothing: this error is the default |
 #[non_exhaustive]
 pub struct Error {
-    kind: ErrorKind,
-    named_datatype: Option<Box<NamedDataType>>,
+    kind: Box<ErrorKind>,
+    declaration: Option<Box<Declaration>>,
     trace: Vec<ErrorTraceFrame>,
 }
 
@@ -127,128 +185,177 @@ type FrameworkSource = Box<dyn error::Error + Send + Sync + 'static>;
 const BIGINT_DOCS_URL: &str =
     "https://docs.rs/specta-typescript/latest/specta_typescript/struct.Error.html#bigint-forbidden";
 
-#[allow(dead_code)]
-enum ErrorKind {
+/// The native cause and inputs of a failed TypeScript export.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// A reflected constraint no longer describes its payload.
+    InvalidRefinement {
+        /// The path to the constrained value.
+        path: Vec<Cow<'static, str>>,
+        /// The original rule and rejected datatype.
+        source: Box<specta::datatype::InvalidRefinement>,
+    },
     /// A map key type cannot be represented as a valid Typescript index signature.
     ///
     /// Typescript map keys must resolve to string-like, number-like, symbol-like, or literal key
     /// types. Complex structural values cannot safely be represented as object keys.
     InvalidMapKey {
-        path: String,
-        reason: Cow<'static, str>,
+        /// The complete path, including the key position.
+        path: Vec<Cow<'static, str>>,
+        /// The rejected key and the rule it violates.
+        reason: Box<crate::MapKeyError>,
     },
     /// Attempted to export a bigint type but the configuration forbids it.
     BigIntForbidden {
-        path: String,
+        /// The original primitive, before any JavaScript conversion.
+        primitive: Primitive,
+        /// Path segments from the declaration to the primitive.
+        path: Vec<Cow<'static, str>>,
     },
     /// A type's name conflicts with a reserved keyword in Typescript.
     ForbiddenName {
+        /// The Rust declaration.
         path: String,
+        /// The reserved word.
         name: &'static str,
     },
     /// A type's name contains invalid characters or is not valid.
     InvalidName {
+        /// The Rust declaration.
         path: String,
+        /// The rejected name.
         name: Cow<'static, str>,
     },
     /// A type's name is empty and cannot be emitted as a Typescript type name.
     EmptyName {
+        /// The Rust declaration.
         path: String,
     },
     /// Anonymous enum variants cannot be represented by the Typescript exporter.
     UnsupportedAnonymousEnumVariant {
+        /// The enclosing enum.
         path: String,
+        /// The unsupported variant representation.
         variant_kind: &'static str,
     },
     /// Detected multiple items within the same scope with the same name.
     /// Typescript doesn't support this so we error out.
     ///
     /// Using anything other than [Layout::FlatFile] should make this basically impossible.
-    DuplicateTypeName {
-        name: Cow<'static, str>,
-        first: String,
-        second: String,
-    },
+    DuplicateTypeName(NameCollision),
     /// The namespace layout would re-export two items under the same name.
     ///
     /// TypeScript rejects the duplicate `export import` declarations (TS2300).
-    DuplicateExportName {
-        name: Cow<'static, str>,
-    },
+    DuplicateExportName(NameCollision),
     /// An filesystem IO error.
     /// This is possible when using `Typescript::export_to` when writing to a file or formatting the file.
     Io(io::Error),
     /// Failed to read a directory while exporting files.
     ReadDir {
+        /// The directory being read.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// Failed to inspect filesystem metadata while exporting files.
     Metadata {
+        /// The entry being inspected.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// The files layout requires a directory, but the output path is an
     /// ordinary file. That file is left untouched rather than deleted.
     ExpectedDirectory {
+        /// The occupied output path.
         path: PathBuf,
     },
     /// Failed to remove a stale file while exporting files.
     RemoveFile {
+        /// The stale file.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// Failed to remove an empty directory while exporting files.
     RemoveDir {
+        /// The empty directory.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// Failed to create an output directory while exporting files.
     CreateDir {
+        /// The requested directory.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// Failed to write an output file while exporting files.
     WriteFile {
+        /// The output file.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// Failed to read a generated file while exporting files.
     ReadFile {
+        /// The generated file.
         path: PathBuf,
+        /// The filesystem error.
         source: io::Error,
     },
     /// Found an opaque reference which the Typescript exporter doesn't know how to handle.
     /// You may be referencing a type which is not supported by the Typescript exporter.
     UnsupportedOpaqueReference {
-        path: String,
+        /// The path to the opaque value.
+        path: Vec<Cow<'static, str>>,
+        /// The original opaque value.
         reference: OpaqueReference,
     },
     /// Found a named reference that cannot be resolved from the provided
     /// [`Types`](specta::Types).
     DanglingNamedReference {
-        path: String,
-        reference: String,
+        /// The path to the use site.
+        path: Vec<Cow<'static, str>>,
+        /// The unresolved handle and its generic arguments.
+        reference: NamedReference,
     },
+    /// A declaration supplied for export has no body.
+    MissingBody(Box<Declaration>),
     /// Found a recursive named reference marked by core inline resolution.
     InfiniteRecursiveInlineType {
-        path: String,
-        reference: String,
+        /// The path to the recursive edge.
+        path: Vec<Cow<'static, str>>,
+        /// The rejected inline reference.
+        reference: NamedReference,
+        /// The original cycle recorded during reflection.
         cycle: RecursiveInlineType,
     },
     /// Reached the recursion limit while rendering an anonymous Typescript type.
     InlineRecursionLimitExceeded {
-        path: String,
+        /// The path at the depth limit.
+        path: Vec<Cow<'static, str>>,
+        /// The value the renderer would have expanded next.
+        datatype: Box<DataType>,
+        /// The number of expansions, including references that add no path segment.
+        depth: usize,
     },
     /// An error occurred in your exporter framework.
     Framework {
+        /// The framework's description of the operation.
         message: Cow<'static, str>,
+        /// The original framework error.
         source: FrameworkSource,
     },
     /// An error occurred in a format callback.
     Format {
+        /// The failed formatting operation.
         message: Cow<'static, str>,
+        /// The datatype path, when available.
         path: Option<String>,
+        /// The original formatter error.
         source: FrameworkSource,
     },
     /// The requested export layout is not supported by the current exporter configuration.
@@ -256,13 +363,16 @@ enum ErrorKind {
     /// Some layouts require the higher-level [`Exporter`](crate::Exporter) APIs so imports,
     /// file paths, and module boundaries can be coordinated correctly.
     ExportRequiresExportTo(Layout),
+    /// JSDoc cannot express a namespace layout.
     JsdocNamespacesUnsupported,
     /// The type is part of a recursive type-alias cycle (e.g. through
     /// `#[serde(untagged)]` newtype variants) that TypeScript rejects
     /// (TS2456) and that the exporter could not collapse into an
     /// equivalent non-recursive alias.
     UnrepresentableAliasCycle {
+        /// The recursive declaration.
         path: String,
+        /// Why a finite alias could not be generated.
         reason: Cow<'static, str>,
     },
     /// A runtime semantic transform is required beneath a construct whose
@@ -271,22 +381,59 @@ enum ErrorKind {
     /// would risk the exported type and the runtime value diverging, so the
     /// request is rejected instead.
     UnsupportedSemanticTransform {
+        /// Why the runtime transform cannot select a branch safely.
         reason: Cow<'static, str>,
     },
 }
 
 impl Error {
-    fn new(kind: ErrorKind) -> Self {
+    /// Inspect the original failure without parsing its diagnostic.
+    pub const fn kind(&self) -> &ErrorKind {
+        &self.kind
+    }
+
+    /// The path of a rejected datatype, or `None` for failures outside a datatype walk.
+    ///
+    /// An empty path denotes an inline root. A field named `a.b` occupies one segment. Keep the original segments when reporting errors to another tool.
+    pub fn path(&self) -> Option<&[Cow<'static, str>]> {
+        match self.kind() {
+            ErrorKind::InvalidRefinement { path, .. }
+            | ErrorKind::InvalidMapKey { path, .. }
+            | ErrorKind::BigIntForbidden { path, .. }
+            | ErrorKind::UnsupportedOpaqueReference { path, .. }
+            | ErrorKind::DanglingNamedReference { path, .. }
+            | ErrorKind::InfiniteRecursiveInlineType { path, .. }
+            | ErrorKind::InlineRecursionLimitExceeded { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The conflicting bindings, if two exports introduced the same name.
+    pub const fn collision(&self) -> Option<&NameCollision> {
+        match self.kind() {
+            ErrorKind::DuplicateTypeName(collision) | ErrorKind::DuplicateExportName(collision) => {
+                Some(collision)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn new(kind: ErrorKind) -> Self {
         Self {
-            kind,
-            named_datatype: None,
+            kind: Box::new(kind),
+            declaration: None,
             trace: Vec::new(),
         }
     }
 
     /// The named Rust type being exported when this error occurred, if known.
     pub fn named_datatype(&self) -> Option<&NamedDataType> {
-        self.named_datatype.as_deref()
+        self.declaration().map(|declaration| &declaration.datatype)
+    }
+
+    /// The original declaration and its identity, if this failure occurred inside a declaration.
+    pub fn declaration(&self) -> Option<&Declaration> {
+        self.declaration.as_deref()
     }
 
     /// TypeScript exporter traversal context for this error.
@@ -294,9 +441,9 @@ impl Error {
         &self.trace
     }
 
-    pub(crate) fn with_named_datatype(mut self, ndt: &NamedDataType) -> Self {
-        self.named_datatype
-            .get_or_insert_with(|| Box::new(ndt.clone()));
+    pub(crate) fn with_named_datatype(mut self, types: &Types, ndt: &NamedDataType) -> Self {
+        self.declaration
+            .get_or_insert_with(|| Box::new(Declaration::capture(types, ndt)));
         self
     }
 
@@ -313,13 +460,10 @@ impl Error {
     }
 
     pub(crate) fn invalid_map_key(
-        path: impl Into<String>,
-        reason: impl Into<Cow<'static, str>>,
+        path: Vec<Cow<'static, str>>,
+        reason: Box<crate::MapKeyError>,
     ) -> Self {
-        Self::new(ErrorKind::InvalidMapKey {
-            path: path.into(),
-            reason: reason.into(),
-        })
+        Self::new(ErrorKind::InvalidMapKey { path, reason })
     }
 
     /// Construct an error for framework-specific logic.
@@ -357,8 +501,8 @@ impl Error {
         })
     }
 
-    pub(crate) fn bigint_forbidden(path: String) -> Self {
-        Self::new(ErrorKind::BigIntForbidden { path })
+    pub(crate) fn bigint_forbidden(primitive: Primitive, path: Vec<Cow<'static, str>>) -> Self {
+        Self::new(ErrorKind::BigIntForbidden { primitive, path })
     }
 
     pub(crate) fn invalid_name(path: String, name: impl Into<Cow<'static, str>>) -> Self {
@@ -383,20 +527,12 @@ impl Error {
         Self::new(ErrorKind::ForbiddenName { path, name })
     }
 
-    pub(crate) fn duplicate_export_name(name: Cow<'static, str>) -> Self {
-        Self::new(ErrorKind::DuplicateExportName { name })
+    pub(crate) fn duplicate_export_name(collision: NameCollision) -> Self {
+        Self::new(ErrorKind::DuplicateExportName(collision))
     }
 
-    pub(crate) fn duplicate_type_name(
-        name: Cow<'static, str>,
-        first: Location<'static>,
-        second: Location<'static>,
-    ) -> Self {
-        Self::new(ErrorKind::DuplicateTypeName {
-            name,
-            first: format_location(first),
-            second: format_location(second),
-        })
+    pub(crate) fn duplicate_type_name(collision: NameCollision) -> Self {
+        Self::new(ErrorKind::DuplicateTypeName(collision))
     }
 
     pub(crate) fn read_dir(path: PathBuf, source: io::Error) -> Self {
@@ -431,17 +567,29 @@ impl Error {
         Self::new(ErrorKind::ReadFile { path, source })
     }
 
-    pub(crate) fn unsupported_opaque_reference(path: String, reference: OpaqueReference) -> Self {
+    pub(crate) fn unsupported_opaque_reference(
+        path: Vec<Cow<'static, str>>,
+        reference: OpaqueReference,
+    ) -> Self {
         Self::new(ErrorKind::UnsupportedOpaqueReference { path, reference })
     }
 
-    pub(crate) fn dangling_named_reference(path: String, reference: String) -> Self {
+    pub(crate) fn missing_body(types: &Types, ndt: &NamedDataType) -> Self {
+        Self::new(ErrorKind::MissingBody(Box::new(Declaration::capture(
+            types, ndt,
+        ))))
+    }
+
+    pub(crate) fn dangling_named_reference(
+        path: Vec<Cow<'static, str>>,
+        reference: NamedReference,
+    ) -> Self {
         Self::new(ErrorKind::DanglingNamedReference { path, reference })
     }
 
     pub(crate) fn infinite_recursive_inline_type(
-        path: String,
-        reference: String,
+        path: Vec<Cow<'static, str>>,
+        reference: NamedReference,
         cycle: RecursiveInlineType,
     ) -> Self {
         Self::new(ErrorKind::InfiniteRecursiveInlineType {
@@ -451,8 +599,16 @@ impl Error {
         })
     }
 
-    pub(crate) fn inline_recursion_limit_exceeded(path: String) -> Self {
-        Self::new(ErrorKind::InlineRecursionLimitExceeded { path })
+    pub(crate) fn inline_recursion_limit_exceeded(
+        path: Vec<Cow<'static, str>>,
+        datatype: &DataType,
+        depth: usize,
+    ) -> Self {
+        Self::new(ErrorKind::InlineRecursionLimitExceeded {
+            path,
+            datatype: Box::new(datatype.clone()),
+            depth,
+        })
     }
 
     pub(crate) fn export_requires_export_to(layout: Layout) -> Self {
@@ -488,13 +644,19 @@ impl From<io::Error> for Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            ErrorKind::InvalidMapKey { path, reason } => {
-                write!(f, "Invalid map key at '{path}': {reason}")
-            }
-            ErrorKind::BigIntForbidden { path } => write!(
+        match self.kind() {
+            ErrorKind::InvalidRefinement { path, source } => write!(
                 f,
-                "Attempted to export {path:?} but Specta forbids exporting BigInt-style types (usize, isize, i64, u64, i128, u128) to avoid precision loss. See {BIGINT_DOCS_URL} for a full explanation."
+                "Invalid refinement at {}: {source}",
+                display_path(&path.join("."))
+            ),
+            ErrorKind::InvalidMapKey { path, reason } => {
+                write!(f, "Invalid map key at '{}': {reason}", path.join("."))
+            }
+            ErrorKind::BigIntForbidden { path, .. } => write!(
+                f,
+                "Attempted to export {:?} but Specta forbids exporting BigInt-style types (usize, isize, i64, u64, i128, u128) to avoid precision loss. See {BIGINT_DOCS_URL} for a full explanation.",
+                path.join(".")
             ),
             ErrorKind::ForbiddenName { path, name } => write!(
                 f,
@@ -516,15 +678,15 @@ impl fmt::Display for Error {
                 "Attempted to export {} but anonymous {variant_kind} enum variants cannot be exported to Typescript. Try giving the variant a name or changing the enum representation.",
                 display_path(path)
             ),
-            ErrorKind::DuplicateTypeName {
+            ErrorKind::DuplicateTypeName(NameCollision {
                 name,
                 first,
                 second,
-            } => write!(
+            }) => write!(
                 f,
                 "Detected multiple types with the same name: {name:?} at {first} and {second}"
             ),
-            ErrorKind::DuplicateExportName { name } => write!(
+            ErrorKind::DuplicateExportName(NameCollision { name, .. }) => write!(
                 f,
                 "Detected multiple items exported as {name:?} in the same namespace scope"
             ),
@@ -571,12 +733,17 @@ impl fmt::Display for Error {
                 f,
                 "Found unsupported opaque reference '{}' at {}. It is not supported by the Typescript exporter.",
                 reference.type_name(),
-                display_path(path)
+                display_path(&path.join("."))
+            ),
+            ErrorKind::MissingBody(declaration) => write!(
+                f,
+                "Missing declaration body for {}",
+                declaration.datatype.name
             ),
             ErrorKind::DanglingNamedReference { path, reference } => write!(
                 f,
-                "Found dangling named reference {reference} at {}. The referenced type is missing from the resolved type collection.",
-                display_path(path)
+                "Found dangling named reference {reference:?} at {}. The referenced type is missing from the resolved type collection.",
+                display_path(&path.join("."))
             ),
             ErrorKind::InfiniteRecursiveInlineType {
                 path,
@@ -585,21 +752,31 @@ impl fmt::Display for Error {
             } => {
                 write!(
                     f,
-                    "Found infinitely recursive inline named reference {reference} at {}. Recursive inline types cannot be expanded because they would produce an infinite Typescript type.",
-                    display_path(path)
+                    "Found infinitely recursive inline named reference {reference:?} at {}. Recursive inline types cannot be expanded because they would produce an infinite Typescript type.",
+                    display_path(&path.join("."))
                 )?;
                 write!(f, "\nInline cycle:\n  {cycle:?}")?;
                 Ok(())
             }
-            ErrorKind::InlineRecursionLimitExceeded { path } if path.is_empty() => write!(
-                f,
-                "Type recursion limit exceeded while expanding the provided inline type. Recursive inline types cannot be expanded because they would produce an infinite Typescript type."
-            ),
-            ErrorKind::InlineRecursionLimitExceeded { path } => write!(
-                f,
-                "Type recursion limit exceeded while expanding an inline Typescript type at {}. Recursive inline types cannot be expanded because they would produce an infinite Typescript type.",
-                display_path(path)
-            ),
+            ErrorKind::InlineRecursionLimitExceeded { path, depth, .. } => {
+                write!(
+                    f,
+                    "Type recursion limit exceeded after {depth} inline expansions"
+                )?;
+                // A chain of nullable values can fill the entire path with the same marker. Keep every step in Error::path and summarize runs only for the reader.
+                for (index, run) in path.chunk_by(|a, b| a == b).enumerate() {
+                    if let Some(segment) = run.first() {
+                        f.write_str(if index == 0 { " at " } else { "." })?;
+                        write!(f, "{segment:?}")?;
+                        if run.len() > 1 {
+                            write!(f, " ({} times)", run.len())?;
+                        }
+                    }
+                }
+                f.write_str(
+                    ". Use a named reference to stop expanding a deeply nested or recursive type.",
+                )
+            }
             ErrorKind::Framework { message, source } => {
                 let source = source.to_string();
                 if message.is_empty() && source.is_empty() {
@@ -689,7 +866,9 @@ impl fmt::Debug for Error {
 
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
-        match &self.kind {
+        match self.kind() {
+            ErrorKind::InvalidRefinement { source, .. } => Some(source.as_ref()),
+            ErrorKind::InvalidMapKey { reason, .. } => Some(reason.as_ref()),
             ErrorKind::Io(error) => Some(error),
             ErrorKind::ReadDir { source, .. }
             | ErrorKind::Metadata { source, .. }

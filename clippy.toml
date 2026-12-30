@@ -1,0 +1,8 @@
+# Exporters expose typed failures. Applications can decide how to report those failures at their own boundary.
+disallowed-types = [
+    { path = "anyhow::Error", reason = "Keep the caller's concrete error and rejected subject." },
+    { path = "anyhow::Result", reason = "Use Result with the operation's own error type." },
+    { path = "std::sync::Mutex", reason = "Use parking_lot for internal synchronization. The Type implementation only reflects the caller's lock." },
+    { path = "std::sync::RwLock", reason = "Use parking_lot for internal synchronization. The Type implementation only reflects the caller's lock." },
+    { path = "std::sync::Condvar", reason = "Use parking_lot for synchronous coordination." },
+]

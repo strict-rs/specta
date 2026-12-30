@@ -2,46 +2,52 @@
 //!
 //! # Usage
 //!
-//! Add `specta`, `specta-serde`, and `specta-typescript` to your project:
+//! Add `specta`, `specta-serde`, and `specta-typescript` to your project. This example also derives `serde::Serialize` so you can see how a Rust field name becomes a TypeScript property.
+//!
+//! Set `REGISTRY` to the Cargo registry alias that provides all three Specta packages. Cargo treats copies of `specta` from different registries as distinct crates, so a `Types` value from one cannot be passed to an exporter built with the other.
 //!
 //! ```bash
-//! cargo add specta@2.0.0-rc.29 --features derive,collect
-//! cargo add specta-serde@0.0.16
-//! cargo add specta-typescript@0.0.16
+//! cargo add specta@=2.0.0-rc.30 --registry "$REGISTRY" --features derive
+//! cargo add specta-serde@=0.1.0 specta-typescript@=0.1.0 --registry "$REGISTRY"
+//! cargo add serde --features derive
 //! ```
 //!
-//! Next copy the following into your `main.rs` file:
+//! In `main.rs`, register the root type and export the registry with the same naming rules the serializer uses.
 //!
 //! ```rust
+//! use serde::Serialize;
 //! use specta::{Type, Types};
-//! use specta_typescript::Typescript;
+//! use specta_typescript::{ObjectDeclaration, Typescript};
 //!
-//! #[derive(Type)]
+//! #[derive(Type, Serialize)]
 //! pub struct MyType {
 //!     pub field: MyOtherType,
 //! }
 //!
-//!
-//! #[derive(Type)]
+//! #[derive(Type, Serialize)]
+//! #[serde(rename_all = "camelCase")]
 //! pub struct MyOtherType {
 //!     pub other_field: String,
 //! }
 //!
-//! let mut types = Types::default()
-//!     // We don't need to specify `MyOtherType` because it's referenced by `MyType`
-//!     .register::<MyType>();
-//! Typescript::default()
-//!     .export_to(
-//!         "./bindings.ts",
-//!         &types,
-//!         specta_serde::Format,
-//!     )
-//!     .unwrap();
+//! fn main() -> Result<(), specta_typescript::Error> {
+//!     // Registering MyType also discovers MyOtherType through its field.
+//!     let types = Types::default().register::<MyType>();
+//!     Typescript::default()
+//!         .object_declaration(ObjectDeclaration::Interface)
+//!         .export_to("./bindings.ts", &types, specta_serde::Format)
+//! }
 //! ```
 //!
-//! Now your setup with Specta!
+//! Run `cargo run` and open `bindings.ts`. Both named records appear as interfaces. The default is a type alias, which also works for shapes such as unions. Serde writes `other_field` as `otherField`, so TypeScript reads that same property.
 //!
-//! If you get tired of listing all your types manually? Checkout [`specta::collect`]!
+//! ```ts
+//! import type { MyType } from "./bindings";
+//!
+//! const example: MyType = { field: { otherField: "hello" } };
+//! ```
+//!
+//! Removing the rename rule restores `other_field` on the wire and in the generated declaration. If you prefer automatic registration, the `collect` feature enables [`specta::collect`]. Explicit registration needs only `derive` and the default features.
 //!
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc(
@@ -65,9 +71,10 @@ mod typescript;
 #[doc(hidden)]
 pub use branded::BRAND_ATTRIBUTE;
 pub use branded::Branded;
-pub use error::{Error, ErrorTraceFrame};
+pub use error::{Error, ErrorKind, ErrorTraceFrame, ExportSource, NameCollision};
 pub use exporter::{BrandedTypeExporter, Exporter, FrameworkExporter, Layout, ObjectDeclaration};
 pub use jsdoc::JSDoc;
+pub use map_keys::{MapKeyError, MapKeyIssue};
 pub use opaque::define;
 pub use references::{collect_references, with_module_path};
 pub use types::{Any, BigInt, Never, Number, Unknown};

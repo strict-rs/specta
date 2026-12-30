@@ -1,6 +1,7 @@
 use std::{borrow::Cow, error, fmt, io, panic::Location, path::PathBuf};
 
 use specta::datatype::OpaqueReference;
+use specta_typescript::primitives::validation;
 
 use crate::Layout;
 
@@ -14,6 +15,7 @@ type FrameworkSource = Box<dyn error::Error + Send + Sync + 'static>;
 
 #[allow(dead_code)]
 enum ErrorKind {
+    Validation(validation::Error),
     InvalidMapKey {
         path: String,
         reason: Cow<'static, str>,
@@ -77,6 +79,14 @@ enum ErrorKind {
 }
 
 impl Error {
+    /// Inspect a rejected key, constraint, or generic bound. A framework error can wrap the same cause and remains a separate failure.
+    pub fn validation_error(&self) -> Option<&validation::Error> {
+        match &self.kind {
+            ErrorKind::Validation(source) => Some(source),
+            _ => None,
+        }
+    }
+
     /// Construct an error for framework-specific logic.
     pub fn framework(
         message: impl Into<Cow<'static, str>>,
@@ -225,6 +235,14 @@ impl Error {
     }
 }
 
+impl From<validation::Error> for Error {
+    fn from(source: validation::Error) -> Self {
+        Self {
+            kind: ErrorKind::Validation(source),
+        }
+    }
+}
+
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self {
@@ -247,6 +265,7 @@ impl From<std::fmt::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
+            ErrorKind::Validation(source) => source.fmt(f),
             ErrorKind::InvalidMapKey { path, reason } => {
                 write!(f, "Invalid map key at '{path}': {reason}")
             }
@@ -349,6 +368,7 @@ impl fmt::Debug for Error {
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match &self.kind {
+            ErrorKind::Validation(source) => Some(source),
             ErrorKind::Io(error) => Some(error),
             ErrorKind::ReadDir { source, .. }
             | ErrorKind::Metadata { source, .. }

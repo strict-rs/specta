@@ -34,8 +34,36 @@ pub enum Reference {
 /// declaration, so references to one declaration with different generic
 /// arguments are not equal. [`NamedReference::with_generics`] with no
 /// arguments gives a key for the declaration alone.
+///
+/// You can move `inner` out of an owned reference to inspect the use site. The registry owns the identity. Use [`Self::with_generics`] to keep that identity when supplying different arguments.
+///
+/// ```rust
+/// use specta::{Types, datatype::{NamedDataType, NamedReferenceType}};
+///
+/// let mut types = Types::default();
+/// let first = types.declare(NamedDataType::new("Item"));
+/// let second = types.declare(NamedDataType::new("Item"));
+/// assert_ne!(first, second);
+/// let use_site = first.inner;
+/// assert!(matches!(use_site, NamedReferenceType::Reference { .. }));
+/// ```
+///
+/// A caller cannot replace the registry's identity even when both declarations have the same name.
+///
+/// ```compile_fail,E0616
+/// use specta::{Types, datatype::NamedDataType};
+///
+/// let mut types = Types::default();
+/// let mut first = types.declare(NamedDataType::new("Item"));
+/// let second = types.declare(NamedDataType::new("Item"));
+/// first.id = second.id;
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers can move or edit inner at a use site. Only the registry can assign the declaration identity."
+)]
 pub struct NamedReference {
     pub(crate) id: NamedId,
     /// How this named type should be referenced at the use site.
@@ -43,6 +71,31 @@ pub struct NamedReference {
 }
 
 impl NamedReference {
+    /// The ordered parameters and arguments at this use of the declaration.
+    ///
+    /// An inline body already contains its substitutions. The reference that closes an inline cycle still needs arguments to call the right factory, even when two positions have identical concrete types. Borrow those arguments from the original cycle so a projection can retarget a copy without changing the diagnostic trace.
+    pub fn generics(&self) -> &[(Generic, DataType)] {
+        match &self.inner {
+            NamedReferenceType::Reference { generics, .. } => generics,
+            NamedReferenceType::Recursive(cycle) => cycle.generics(),
+            NamedReferenceType::Inline { .. } => &[],
+        }
+    }
+
+    /// Visit the arguments at this use site in parameter order.
+    ///
+    /// This can change an argument's wire representation without changing the parameter name, declaration identity, or diagnostic frames of a recursive reference. An inline reference carries its substitutions in the body instead.
+    pub fn arguments_mut(&mut self) -> impl Iterator<Item = &mut DataType> {
+        let arguments = match &mut self.inner {
+            NamedReferenceType::Reference { generics, .. } => generics.as_mut_slice(),
+            NamedReferenceType::Recursive(cycle) if !cycle.generics().is_empty() => {
+                Arc::make_mut(&mut cycle.inner).generics.as_mut_slice()
+            }
+            NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &mut [],
+        };
+        arguments.iter_mut().map(|(_, argument)| argument)
+    }
+
     /// Constructs a use-site [`Reference`] to this declaration.
     ///
     /// The reference will error in the language exporter if the declaration's
@@ -84,14 +137,14 @@ pub enum NamedReferenceType {
     },
 }
 
-/// Debug-only description of a type in a recursive inline cycle.
+/// The original diagnostic frames and the type arguments at the reference that closes an inline cycle.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct RecursiveInlineType {
     inner: Arc<RecursiveInlineTypeInner>,
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct RecursiveInlineTypeInner {
     cycle: Vec<RecursiveInlineFrame>,
     generics: Vec<(Generic, DataType)>,

@@ -356,7 +356,7 @@ fn zod_generic_maps_receive_serialized_key_schemas() {
         "{out}"
     );
     assert!(
-        out.contains("GenericMapSchema(z.int().min(-2147483648).max(2147483647), z.string().regex(/^-?\\d+$/)"),
+        out.contains("GenericMapSchema(z.int().min(-2147483648).max(2147483647), z.string().regex(/^(?:0|-?[1-9][0-9]*)$/)"),
         "{out}"
     );
     assert!(
@@ -493,7 +493,10 @@ fn zod_accepts_variant_untagged_scalar_map_keys() {
 
     let rendered = export_for::<MixedMap>().unwrap();
     assert!(rendered.contains("z.literal(\"Unit\")"), "{rendered}");
-    assert!(rendered.contains("Number(value) <= 255"), "{rendered}");
+    assert!(
+        rendered.contains(r#"value.length === 3 && value <= "255""#),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1213,7 +1216,7 @@ fn zod_char_and_json_map_key_wire_schemas() {
         r"character: z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))"
     ));
     assert!(rendered.contains(
-        r"z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
+        r#"z.record(z.string().regex(/^(?:0|-?[1-9][0-9]*)$/).refine((value) => value.startsWith("-") ? (value.length < 11 || (value.length === 11 && value <= "-2147483648")) : (value.length < 10 || (value.length === 10 && value <= "2147483647"))), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"#
     ));
     assert!(rendered.contains(
         r#"z.partialRecord(z.enum(["true", "false"]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"#
@@ -1625,6 +1628,62 @@ fn zod_files_framework_runtime_deduplicates_body_imports() {
         1,
         "{index}"
     );
+}
+
+#[test]
+fn a_type_only_import_becomes_a_single_value_import_when_a_framework_needs_its_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    use specta::datatype::{GenericDefinition, Struct};
+    let mut types = Types::default();
+    let mut name = NamedDataType::new("Name");
+    name.module_path = "labels".into();
+    name.ty = Some(Primitive::str.into());
+    let name = types.declare(name);
+    let bound = Struct::named()
+        .field("name", DataType::from(name.reference(vec![])))
+        .build();
+    let parameter = GenericDefinition::new("T".into(), None).with_bound(bound);
+    let mut root = NamedDataType::new("Named");
+    root.module_path = "".into();
+    root.ty = Some(parameter.reference().into());
+    root.generics = vec![parameter].into();
+    let original = types.declare(root);
+    let exporter = Zod::default().checked_factories(true).layout(Layout::Files);
+    let temp = temp_dir();
+    let index = temp.path().join("index.ts");
+    exporter.export_to(temp.path(), &types, specta_serde::Format)?;
+    let declarations = std::fs::read_to_string(&index)?;
+    assert!(declarations.contains("import type * as labels from \"./labels\";"));
+    assert!(declarations.contains("name: labels.Name"));
+    let reference = name.reference(vec![]);
+    let framework = exporter.clone().framework_runtime(move |mut renderer| {
+        let output = renderer.render_types()?;
+        let schema = renderer.reference(&reference)?;
+        Ok(Cow::Owned(format!(
+            "{output}\nexport const validator = {schema};"
+        )))
+    });
+    framework.export_to(temp.path(), &types, specta_serde::Format)?;
+    let generated = std::fs::read_to_string(&index)?;
+    assert!(generated.contains("import * as labels from \"./labels\";"));
+    assert_eq!(generated.matches("from \"./labels\"").count(), 1);
+    assert!(generated.contains("labels.NameSchema"));
+
+    // A namespace import occupies both binding spaces. Detect a conflicting local name before writing any file.
+    types.get_mut(&original).ok_or("missing root")?.name = "labels".into();
+    let error = exporter
+        .export_to(temp.path(), &types, specta_serde::Format)
+        .expect_err("shadowed import");
+    let collision = error.collision().ok_or("missing name collision")?;
+    assert_eq!(collision.name, "labels");
+    assert!(
+        matches!(&collision.first, specta_zod::ExportSource::Declaration(source) if source.reference.as_ref() == Some(&original))
+    );
+    assert!(
+        matches!(&collision.second, specta_zod::ExportSource::Namespace(module) if module == "labels")
+    );
+    assert_eq!(std::fs::read_to_string(index)?, generated);
+    Ok(())
 }
 
 #[test]

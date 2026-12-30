@@ -2,14 +2,15 @@
 
 [Serde](https://serde.rs) support for [Specta](https://github.com/specta-rs/specta).
 
-This applies Serde macro attributes on your types to the Specta generated types.
+This crate applies the Serde attributes on your Rust types to the type graph an exporter reads.
 
 ## Using with Specta TypeScript
 
-`specta-serde` exposes two format implementations for usage with any of the exporter crates, like `specta-typescript`:
+Choose the graph that describes the values your application sends or receives. The same choice works with other Specta exporters.
 
 - `specta_serde::Format` produces a shared shape for serialization and deserialization.
 - `specta_serde::PhasesFormat` separates the two wire shapes when they differ.
+- `specta_serde::Phase::Serialize` and `specta_serde::Phase::Deserialize` each select one direction for the entire export.
 
 ## `Format` (unified shape)
 
@@ -74,3 +75,19 @@ assert!(output.contains("Filters_Serialize"));
 assert!(output.contains("Filters_Deserialize"));
 assert!(output.contains("OneOrManyString"));
 ```
+
+## Export one direction
+
+In the `Filters` example, pass `specta_serde::Phase::Deserialize` to `export` to describe requests that Rust can read. Pass `specta_serde::Phase::Serialize` for responses Rust writes. Both exports keep the name `Filters` and the original declaration handles. A directional container rename still applies. Select the direction before export if a generic parameter has different bounds or defaults on input and output.
+
+| Rust field | Rust serializes | Rust accepts on input |
+| --- | --- | --- |
+| `value: Option<String>` | A required key with a string or `null` | An omitted key, a string, or `null` |
+| `#[serde(skip_serializing_if = "Option::is_none")] value: Option<String>` | An omitted key or a string | An omitted key, a string, or `null` |
+| `#[serde(default)] value: String` | A required string | An omitted key or a string |
+
+A schema for the request validates the wire value. Rust still constructs defaults and applies custom decoding logic. For a custom codec, supply its wire type with `#[specta(type = ...)]`. Use `Phased` when the codec reads and writes different types.
+
+To inspect a failure before rendering, call the selected formatter's `resolve_types(&types)`. Match `Error::kind()` and follow `declaration()`, `subject()`, and `path()` on the same error. For incompatible conversions, `conversion(Conversion::Into)`, `conversion(Conversion::From)`, and `conversion(Conversion::TryFrom)` expose the resolved wire targets. Keep the original registry to resolve a rejected handle.
+
+When several rules can cause the same failure, inspect `Error::issue()`. For example, `ProjectionIssue::FieldAliasCollision` identifies the alias and the field that already accepts it. The last `ProjectionStep::Field` identifies the other field by its original Rust name. A key containing a dot still occupies one step. See the [alias and tuple tests](../tests/tests/serde_conversions.rs) for the corresponding Serde inputs and diagnostics.

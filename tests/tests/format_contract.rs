@@ -9,7 +9,7 @@ use std::{
 };
 
 use specta::{
-    Format, FormatError, Type, Types,
+    Format, FormatContext, FormatError, FormatRoot, FormatStep, Type, Types,
     datatype::{DataType, GenericDefinition, NamedDataType, Primitive},
 };
 
@@ -459,25 +459,6 @@ fn generic_defaults_are_formatted() {
 /// https://github.com/specta-rs/specta/pull/645
 #[test]
 fn a_generic_default_error_names_its_declaration() {
-    struct RejectI8;
-
-    impl Format for RejectI8 {
-        fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
-            Ok(Cow::Borrowed(types))
-        }
-
-        fn map_type<'a>(
-            &'a self,
-            _: &'a Types,
-            dt: &'a DataType,
-        ) -> Result<Cow<'a, DataType>, FormatError> {
-            match dt {
-                DataType::Primitive(Primitive::i8) => Err("i8 is rejected".into()),
-                dt => Ok(Cow::Borrowed(dt)),
-            }
-        }
-    }
-
     let mut types = Types::default();
     let mut ndt = NamedDataType::new("Defaulted");
     ndt.generics = vec![GenericDefinition::new(
@@ -486,19 +467,41 @@ fn a_generic_default_error_names_its_declaration() {
     )]
     .into();
     ndt.ty = Some(specta::datatype::Generic::new("T".into()).into());
-    types.declare(ndt);
+    let handle = types.declare(ndt);
 
     let err = types
-        .format(&RejectI8)
+        .format(&RejectI8Paths)
         .expect_err("the default is rejected");
     assert_eq!(
         err.to_string(),
         "while formatting tests::tests::format_contract::Defaulted<T> default: i8 is rejected"
     );
+    let context = err.downcast_ref::<FormatContext>().expect("node failure");
+    assert!(
+        matches!(&context.root, FormatRoot::Declaration(declaration) if declaration.reference.as_ref() == Some(&handle))
+    );
+    assert_eq!(context.subject, Primitive::i8.into());
+    assert_eq!(
+        context.path,
+        [FormatStep::Default(specta::datatype::Generic::new(
+            "T".into()
+        ))]
+    );
 }
 
 /// Rejects `i8` wherever it appears, so the walk has to report where it was.
 struct RejectI8Paths;
+
+#[derive(Debug)]
+struct Rejected(Primitive);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} is rejected", self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
 
 impl Format for RejectI8Paths {
     fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
@@ -511,10 +514,85 @@ impl Format for RejectI8Paths {
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
         match dt {
-            DataType::Primitive(Primitive::i8) => Err("i8 is rejected".into()),
+            DataType::Primitive(p @ Primitive::i8) => Err(Box::new(Rejected(*p))),
             dt => Ok(Cow::Borrowed(dt)),
         }
     }
+}
+
+#[test]
+fn formatting_preserves_field_boundaries_and_the_original_cause() -> Result<(), FormatError> {
+    use specta::datatype::{Generic, Map, Struct};
+    let mut graph = Types::default();
+    let mut ty = NamedDataType::new("Outer");
+    let constraint = Struct::named()
+        .field(
+            "a.b",
+            DataType::Map(Map::new(
+                Primitive::str.into(),
+                DataType::Nullable(Box::new(Primitive::i8.into())),
+            )),
+        )
+        .build();
+    ty.generics = vec![GenericDefinition::new("Value".into(), None).with_bound(constraint)].into();
+    let handle = graph.declare(ty);
+    let err = graph.format(&RejectI8Paths).expect_err("bound is rejected");
+    let context = err
+        .downcast_ref::<FormatContext>()
+        .ok_or("missing format context")?;
+    assert!(
+        matches!(&context.root, FormatRoot::Declaration(declaration) if declaration.reference.as_ref() == Some(&handle))
+    );
+    assert_eq!(
+        context.path,
+        [
+            FormatStep::Bound(Generic::new("Value".into())),
+            FormatStep::Field("a.b".into()),
+            FormatStep::MapValue,
+            FormatStep::Nullable,
+        ]
+    );
+    assert!(matches!(
+        err.source()
+            .and_then(|cause| cause.downcast_ref::<Rejected>()),
+        Some(Rejected(Primitive::i8))
+    ));
+    Ok(())
+}
+
+#[test]
+fn formatting_identifies_the_rejected_root_and_argument() -> Result<(), FormatError> {
+    let graph = Types::default()
+        .register::<Generic<u8>>()
+        .register::<Generic<i8>>();
+    let err = graph
+        .format(&RejectI8Paths)
+        .expect_err("the second instantiation fails");
+    let context = err
+        .downcast_ref::<FormatContext>()
+        .ok_or("missing root context")?;
+    let FormatRoot::Explicit {
+        index,
+        datatype,
+        declaration: Some(declaration),
+    } = &context.root
+    else {
+        return Err("expected a registered generic root".into());
+    };
+    assert_eq!(*index, 1);
+    assert_eq!(
+        datatype.as_ref(),
+        &Generic::<i8>::definition(&mut graph.clone())
+    );
+    assert_eq!(declaration.datatype.name, "Generic");
+    assert_eq!(
+        context.path,
+        [FormatStep::Argument(specta::datatype::Generic::new(
+            "T".into()
+        ))]
+    );
+    assert_eq!(context.subject, Primitive::i8.into());
+    Ok(())
 }
 
 fn path_error<T: std::fmt::Debug>(result: Result<T, FormatError>) -> String {

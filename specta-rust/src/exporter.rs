@@ -80,6 +80,10 @@ impl Format for Identity {
 /// Rust language exporter.
 #[derive(Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Rust header and layout directly. Derives, attributes, and opaque renderers use the exporter methods."
+)]
 pub struct Rust {
     /// Content written before generated declarations.
     pub header: Cow<'static, str>,

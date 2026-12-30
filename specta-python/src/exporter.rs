@@ -39,6 +39,10 @@ impl fmt::Display for Layout {
 /// Python 3.13 type-hint exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers set the Python header and layout directly. The exporter manages raw source separately."
+)]
 pub struct Python {
     /// Custom content emitted before the generated-file notice.
     pub header: Cow<'static, str>,

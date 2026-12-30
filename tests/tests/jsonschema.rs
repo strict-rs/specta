@@ -42,6 +42,141 @@ fn jsonschema_export() {
     );
 }
 
+#[test]
+fn phase_wrappers_accept_the_actual_set_values() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Type, Serialize, serde::Deserialize)]
+    #[specta(collect = false)]
+    struct Group {
+        names: std::collections::BTreeSet<String>,
+    }
+    let types = Types::default().register::<Group>();
+    let repeated = serde_json::json!({ "names": ["x", "x"] });
+    let decoded: Group = serde_json::from_value(repeated.clone())?;
+    let encoded = serde_json::to_value(decoded)?;
+    assert_eq!(encoded, serde_json::json!({ "names": ["x"] }));
+    for (name, accepts_duplicates) in [
+        ("Group", true),
+        ("Group_Serialize", false),
+        ("Group_Deserialize", true),
+    ] {
+        let schema =
+            JsonSchema::default().export_ref_value(&types, specta_serde::PhasesFormat, name)?;
+        let validator = jsonschema::validator_for(&schema)?;
+        assert!(validator.is_valid(&encoded));
+        assert_eq!(validator.is_valid(&repeated), accepts_duplicates);
+        assert!(!validator.is_valid(&serde_json::json!({ "Serialize": encoded })));
+        assert!(!validator.is_valid(&serde_json::json!({ "Deserialize": repeated })));
+    }
+    Ok(())
+}
+
+#[test]
+fn json_schema_validates_the_payload_and_each_declared_constraint()
+-> Result<(), Box<dyn std::error::Error>> {
+    use specta::datatype::{
+        LengthUnit, List, Literal, Map, NamedDataType, Primitive, Refinement, Struct,
+    };
+    let mut types = Types::default();
+    let mut record = NamedDataType::new("Record");
+    record.ty = Some(
+        Struct::named()
+            .field("ready", DataType::from(Literal::Boolean(true)))
+            .field(
+                "count",
+                DataType::from(Primitive::u8).refined(Refinement::range(1..300)),
+            )
+            .field(
+                "ratio",
+                DataType::from(Primitive::f64).refined(Refinement::range(0..1)),
+            )
+            .field(
+                "offset",
+                DataType::from(Primitive::str).refined(Refinement::Decimal(Primitive::i64)),
+            )
+            .field(
+                "key",
+                DataType::from(Primitive::str)
+                    .refined(Refinement::Text {
+                        unit: LengthUnit::UnicodeScalars,
+                        min: 1,
+                        max: Some(1),
+                    })
+                    .refined(Refinement::Brand("Key".into())),
+            )
+            .field(
+                "data",
+                DataType::from(List::new(Primitive::u8.into()))
+                    .refined(Refinement::Cardinality {
+                        min: 1,
+                        max: Some(2),
+                    })
+                    .refined(Refinement::Unique),
+            )
+            .field(
+                "labels",
+                DataType::Map(Map::new(
+                    DataType::from(Primitive::u16).refined(Refinement::NonZero),
+                    DataType::from(Primitive::u8).refined(Refinement::NonZero),
+                )),
+            )
+            .build(),
+    );
+    types.declare(record);
+    let schema = JsonSchema::default().export_ref_value(&types, specta_serde::Format, "Record")?;
+    let validator = jsonschema::validator_for(&schema)?;
+    let valid = serde_json::json!({
+        "ready": true, "count": 255, "ratio": 0, "offset": i64::MIN.to_string(),
+        "data": [1, 2], "key": "🦀", "labels": {"65535": 255},
+    });
+    assert!(validator.is_valid(&valid));
+    for (key, value) in [
+        ("ready", serde_json::json!(false)),
+        ("count", serde_json::json!(0)),
+        ("count", serde_json::json!(256)),
+        ("ratio", serde_json::json!(1)),
+        ("offset", serde_json::json!("-0")),
+        ("offset", serde_json::json!("-9223372036854775809")),
+        ("offset", serde_json::json!("9223372036854775808")),
+        ("offset", serde_json::json!("01")),
+        ("key", serde_json::json!("e\u{301}")),
+        ("data", serde_json::json!([])),
+        ("data", serde_json::json!([1, 1])),
+        ("data", serde_json::json!([1, 2, 3])),
+        ("labels", serde_json::json!({"0": 1})),
+        ("labels", serde_json::json!({"1": 0})),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[key] = value;
+        assert!(!validator.is_valid(&invalid), "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
+fn json_schema_refuses_a_length_unit_it_cannot_measure() -> Result<(), Box<dyn std::error::Error>> {
+    use specta::datatype::{LengthUnit, NamedDataType, Primitive, Refinement, RefinementIssue};
+    let mut types = Types::default();
+    let mut value = NamedDataType::new("Key");
+    let rule = Refinement::Text {
+        unit: LengthUnit::Utf8Bytes,
+        min: 1,
+        max: Some(4),
+    };
+    value.ty = Some(DataType::from(Primitive::str).refined(rule.clone()));
+    types.declare(value);
+    let err = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect_err("a scalar count would admit four multibyte characters");
+    let specta_jsonschema::Error::InvalidRefinement { path, source } = err else {
+        return Err("missing JSON Schema refinement error".into());
+    };
+    assert!(path.ends_with("Key"));
+    assert_eq!(source.rule, rule);
+    assert_eq!(source.subject, Primitive::str.into());
+    assert_eq!(source.issue, RefinementIssue::UnsupportedRepresentation);
+    Ok(())
+}
+
 // Regression test for https://github.com/specta-rs/specta/issues/491
 
 #[derive(Type, Serialize)]

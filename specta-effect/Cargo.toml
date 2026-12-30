@@ -2,7 +2,7 @@
 name = "specta-effect"
 publish = ["cargo-strict"]
 description = "Export your Rust types to Effect Schema for TypeScript"
-version = "0.0.2"
+version = "0.1.0"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>", "Takumi Shimada <hello@takumi.earth>"]
 edition.workspace = true
 rust-version.workspace = true
@@ -27,6 +27,7 @@ serde = ["dep:serde"]
 
 [dependencies]
 specta.workspace = true
+specta-typescript.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -82,6 +82,10 @@ impl fmt::Debug for BrandedTypeImpl {
 /// Typescript language exporter.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Callers configure the header, layout, and object syntax directly. Only the exporter manages callbacks and emission state."
+)]
 pub struct Exporter {
     /// Custom header prepended to exported files.
     pub header: Cow<'static, str>,
@@ -534,18 +538,12 @@ impl Exporter {
 
 fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<String>, Error> {
     match &r.inner {
-        NamedReferenceType::Reference { .. } => types
-            .get(r)
-            .map(|ndt| Some(ndt.module_path.as_ref().to_string()))
-            .ok_or_else(|| {
-                Error::dangling_named_reference("import resolution".to_string(), format!("{r:?}"))
-            }),
         NamedReferenceType::Inline { .. } => Ok(None),
-        NamedReferenceType::Recursive(_) => types
+        NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => types
             .get(r)
             .map(|ndt| Some(ndt.module_path.as_ref().to_string()))
             .ok_or_else(|| {
-                Error::dangling_named_reference("import resolution".to_string(), format!("{r:?}"))
+                Error::dangling_named_reference(vec!["import resolution".into()], r.clone())
             }),
     }
 }
@@ -922,6 +920,10 @@ impl AsMut<Exporter> for Exporter {
 }
 
 /// Reference to Typescript language exporter for branded type callbacks.
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Brand callbacks inspect the public registry while the exporter retains its formatter."
+)]
 pub struct BrandedTypeExporter<'a> {
     pub(crate) exporter: &'a Exporter,
     pub(crate) format: Option<&'a dyn Format>,
@@ -966,6 +968,10 @@ impl BrandedTypeExporter<'_> {
 }
 
 /// Reference to Typescript language exporter for framework
+#[allow(
+    clippy::partial_pub_fields,
+    reason = "Framework callbacks inspect the public registry while the exporter tracks which types it emitted."
+)]
 pub struct FrameworkExporter<'a> {
     exporter: &'a Exporter,
     format: Option<&'a dyn Format>,
@@ -1170,22 +1176,36 @@ fn render_types(
 
             let reexports = {
                 let mut reexports = String::new();
-                let mut reexport_names = HashSet::new();
-                for name in module
+                let mut reexport_names = HashMap::new();
+                for (raw_name, declaration) in module
                     .children
                     .iter()
-                    .filter_map(|(name, module)| has_renderable_content(module).then_some(*name))
+                    .filter_map(|(name, module)| {
+                        has_renderable_content(module).then_some((*name, None))
+                    })
                     .chain(
                         module
                             .types
                             .iter()
                             .filter(|ndt| ndt.ty.is_some())
-                            .map(|ndt| ndt.name.as_ref()),
+                            .map(|ndt| (ndt.name.as_ref(), Some(*ndt))),
                     )
                 {
-                    let name = namespace_segment(name);
-                    if !reexport_names.insert(name.to_string()) {
-                        return Err(Error::duplicate_export_name(Cow::Owned(name.into_owned())));
+                    let name = namespace_segment(raw_name);
+                    if let Some((first, previous)) =
+                        reexport_names.insert(name.clone(), (raw_name, declaration))
+                    {
+                        let origin = |raw: &str, declaration: Option<&NamedDataType>| {
+                            declaration.map_or_else(
+                                || crate::ExportSource::Namespace(raw.to_owned()),
+                                |ndt| crate::ExportSource::declaration(types, ndt),
+                            )
+                        };
+                        return Err(Error::duplicate_export_name(crate::NameCollision {
+                            name: name.into_owned(),
+                            first: origin(first, previous),
+                            second: origin(raw_name, declaration),
+                        }));
                     }
                     reexports.push_str("export import ");
                     reexports.push_str(&name);
@@ -1234,25 +1254,22 @@ fn render_flat_types<'a>(
 ) -> Result<usize, Error> {
     // Keys borrow the exported name, so the common layouts do not allocate a
     // String per type just to detect duplicates.
-    let mut locations = HashMap::with_capacity(ndts.len());
+    let mut declarations = HashMap::with_capacity(ndts.len());
     let mut exported = Vec::with_capacity(ndts.len());
 
     for ndt in ndts.filter(|ndt| ndt.ty.is_some()) {
         let export_name = exported_type_name(exporter, ndt);
-        if let Some(other) = locations.get(export_name.as_ref()) {
+        if let Some(other) = declarations.insert(export_name.clone(), ndt) {
             return Err(Error::duplicate_type_name(
-                Cow::Owned(export_name.as_ref().to_string()),
-                ndt.location,
-                *other,
+                crate::NameCollision::declarations(export_name.into_owned(), types, other, ndt),
             ));
         }
-        locations.insert(export_name, ndt.location);
         exported.push(ndt);
     }
 
     primitives::export_internal(s, exporter, format, types, exported.into_iter(), indent)?;
 
-    Ok(locations.len())
+    Ok(declarations.len())
 }
 
 /// Collect all TypeScript/JavaScript files in a directory recursively

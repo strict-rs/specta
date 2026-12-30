@@ -8,7 +8,10 @@
 
 #![allow(missing_docs)]
 
-use std::{borrow::Cow, panic::Location, sync::atomic::AtomicU8};
+use std::{borrow::Cow, panic::Location};
+
+#[cfg(any(test, specta_builtin))]
+use std::sync::atomic::AtomicU8;
 
 use crate::{
     Type, Types,
@@ -26,12 +29,14 @@ use crate::{
 /// The 1-byte [`AtomicU8`] makes it a non-zero-sized, interior-mutable global
 /// that LLVM and linkers cannot merge with another. `#[derive(Type)]` uses a
 /// `static mut _M: u8` marker instead, which rustc checks far more cheaply.
+#[cfg(any(test, specta_builtin))]
 pub struct Id {
     #[allow(dead_code)]
     pin: AtomicU8,
     pub(crate) name: &'static str,
 }
 
+#[cfg(any(test, specta_builtin))]
 impl Id {
     pub const fn new(name: &'static str) -> Self {
         Self {
@@ -133,9 +138,37 @@ pub fn generic(name: &'static str) -> DataType {
 
 /// Compact parameter descriptor for built-in `impl_ndt!` implementations.
 #[derive(Copy, Clone)]
+#[cfg(any(test, specta_builtin))]
 pub(crate) enum BuiltinParam {
+    #[cfg(any(test, specta_resolved_param))]
     Resolved(&'static str, TypeNameFn, ResolveFn),
+    #[cfg(any(test, specta_opaque_param))]
     Generic(&'static str, TypeNameFn),
+}
+
+#[cfg(any(test, specta_builtin))]
+impl BuiltinParam {
+    /// Resolve the identity once, even when the parameter itself stays opaque. The identity list and the substitution list must advance together.
+    pub(crate) fn bind(&self) -> (&'static str, crate::InstantiationParam) {
+        match *self {
+            #[cfg(any(test, specta_resolved_param))]
+            Self::Resolved(name, identity_fn, definition) => {
+                let identity = identity_fn();
+                (
+                    identity,
+                    crate::InstantiationParam::Resolved {
+                        name,
+                        identity,
+                        definition,
+                    },
+                )
+            }
+            #[cfg(any(test, specta_opaque_param))]
+            Self::Generic(name, identity_fn) => {
+                (identity_fn(), crate::InstantiationParam::Generic { name })
+            }
+        }
+    }
 }
 
 /// Runtime attribute keys the derive emits, addressed by their index.
